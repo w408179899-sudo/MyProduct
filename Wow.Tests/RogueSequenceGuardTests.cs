@@ -50,6 +50,34 @@ internal static class RogueSequenceGuardTests
             "retain configured ready ranks and order");
         Check(RoguePlanner.SequenceCandidates(current, [.. Skills, Skills[0], new(99, "刺骨")], Rules, Style)
             .SequenceEqual([1757u,6760u,2098u,1752u]), "deduplicate and refuse unverified IDs");
+        ConfiguredSkill[] upgraded = [new(6761,"刺骨"), new(1758,"邪恶攻击"), new(5171,"切割")];
+        var rankThree = Frame(2,37) with
+        {
+            Keys=upgraded.ToImmutableDictionary(s=>s.SpellId,s=>(string?)$"K{s.SpellId}"),
+            RangedReadiness=upgraded.ToImmutableDictionary(s=>s.SpellId,_=>new RangedSkillStatus(SkillReadiness.Ready,2))
+        };
+        Check(RoguePlanner.CanCompare(rankThree,upgraded,Rules) &&
+            RoguePlanner.SequenceCandidates(rankThree,upgraded,Rules,Style).SequenceEqual([1758u,6761u]) &&
+            RoguePlanner.Choose(rankThree,upgraded,Rules,Suggest(rankThree,6761)).SpellId==6761,
+            "current rank and an ineligible buff must not block learning");
+        ConfiguredSkill[] withGouge = [upgraded[0],new(1776,"凿击"),upgraded[1],upgraded[2]];
+        Check(RoguePlanner.CanCompare(rankThree,withGouge,Rules),
+            "inactive gouge between finisher and builder must not disable comparison");
+        var controlling = rankThree with { Keys=rankThree.Keys.Add(1776,"D4"), PlayerHealth=new(35,100) };
+        Check(!RoguePlanner.CanCompare(controlling,withGouge,Rules) &&
+            RoguePlanner.Choose(controlling,withGouge,Rules,Suggest(controlling,6761)).SpellId==1776,
+            "a live control choice must not be replaced by a damage trial");
+        var reactive = current with { Keys=current.Keys.SetItem(14251,"D5"),
+            RangedReadiness=current.RangedReadiness!.SetItem(14251,new(SkillReadiness.Ready,2)) };
+        ConfiguredSkill[] reaction = [Skills[0], Skills[1], new(14251,"Riposte")];
+        var proposal = Suggest(reactive,14251);
+        Check(RoguePlanner.SequenceCandidates(reactive,reaction,Rules,Style).SequenceEqual([1757u,14251u]) &&
+            RoguePlanner.Choose(reactive,reaction,Rules,proposal).Action==RogueAction.Riposte,
+            "compare ready reactive skill with builder");
+        var reactionPlan = new AccountSkillSettings { Enabled=true, Priority=reaction, Rogue=Rules };
+        Check(RoguePlanner.RecheckSequence(reactive,reactive,reactionPlan,proposal,14251) &&
+            !RoguePlanner.RecheckSequence(reactive,current,reactionPlan,proposal,14251),
+            "reactive window must remain open through dispatch");
         var plan2 = Skills[..2];
         var learned = Suggest(current, 6760);
         void Refuse(SkillCombatFrame frame, ConfiguredSkill[]? selected = null, RogueSettings? rules = null,

@@ -100,10 +100,31 @@ internal static class CombatTrainingValidation
             }
         }
         int i=0;
+        bool rogue=row.GetProperty("ClassId").GetByte()==4;
         foreach(var a in actions.EnumerateArray())
         {
             CheckFields(a,"Before","After","StepIndex","SpellDamage","DamageSource","ReadySpells");
             var step=steps[i];
+            bool grouped=a.TryGetProperty("SkillGroup",out var group);
+            if (grouped && (rogue || group.ValueKind!=JsonValueKind.String ||
+                group.GetString() is not {Length:16} token || !token.All(char.IsAsciiHexDigitUpper)) ||
+                a.TryGetProperty("RecentSkillLossPercent",out var recent) &&
+                    (!grouped || recent.ValueKind!=JsonValueKind.Number || recent.GetDouble() is not (>0 and <=100)) ||
+                a.TryGetProperty("DelayedCast",out var delayed) &&
+                    delayed.ValueKind is not (JsonValueKind.True or JsonValueKind.False))
+                throw new InvalidDataException("Invalid skill loss forecast.");
+            if (a.TryGetProperty("RecentLoss",out var forecast))
+            {
+                CheckFields(forecast,"BuilderPercent","FinisherPercent");
+                var build=forecast.GetProperty("BuilderPercent");
+                var finish=forecast.GetProperty("FinisherPercent");
+                static bool Valid(JsonElement p) => p.ValueKind==JsonValueKind.Null ||
+                    p.ValueKind==JsonValueKind.Number && p.GetDouble() is >0 and <=100;
+                if (!rogue || !Valid(build) || !Valid(finish) ||
+                    build.ValueKind==JsonValueKind.Null && finish.ValueKind==JsonValueKind.Null ||
+                    finish.ValueKind!=JsonValueKind.Null && step.GetProperty("Points").GetInt32()<=0)
+                    throw new InvalidDataException("Invalid recent health loss forecast.");
+            }
             CheckFields(step,"Tick","SpellId","Acknowledged","Feedback","PlayerHealth","AfterHealth",
                 "AfterEnergy","AfterPoints","Energy","Points","MaxEnergy","Health","MaxHealth");
             var before=a.GetProperty("Before");
@@ -145,7 +166,6 @@ internal static class CombatTrainingValidation
                 }
             }
             ValidateFrame(before);
-            bool rogue=row.GetProperty("ClassId").GetByte()==4;
             bool hasAfter=after.ValueKind!=JsonValueKind.Null;
             bool validRogue=rogue && row.GetProperty("Clean").GetBoolean();
             if(hasAfter) ValidateFrame(after);

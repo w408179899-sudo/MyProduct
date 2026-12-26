@@ -22,6 +22,7 @@ internal sealed partial class CombatLearningStore : ICombatSink, IAsyncDisposabl
         _directory = directory;
         _logger = logger;
         _writer = DrainAsync();
+        _huntWriter = DrainHuntAsync();
     }
 
     // Old installs have only bounded replay. The first profiled save commits the current
@@ -106,7 +107,8 @@ internal sealed partial class CombatLearningStore : ICombatSink, IAsyncDisposabl
     public ValueTask DisposeAsync()
     {
         _queue.Writer.TryComplete();
-        return new ValueTask(_writer);
+        _frames.Writer.TryComplete();
+        return new ValueTask(Task.WhenAll(_writer, _huntWriter));
     }
 
     private async Task DrainAsync()
@@ -210,6 +212,8 @@ internal sealed partial class CombatLearningStore : ICombatSink, IAsyncDisposabl
                 """;
             schema.ExecuteNonQuery();
             schema.CommandText = ProfileSchema;
+            schema.ExecuteNonQuery();
+            schema.CommandText = HuntSchema;
             schema.ExecuteNonQuery();
             return connection;
         }

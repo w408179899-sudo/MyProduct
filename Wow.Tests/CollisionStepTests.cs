@@ -240,6 +240,7 @@ internal static class CollisionStepTests
                 log, npcFile: file) { SmoothNavigation = true };
             Check(new(-5345.445m,-2933.259m,324.361m), new(-4963.188m,-904.619m,505.0881m), 38, 1572, 1573);
             Check(new(-4960.676m,-908.723m,503.8368m), new(-5138.221m,-2774.372m,332.4728m), 2.25, 1573, 1572);
+            Check(new(-4959.707m,-908.5015m,503.8369m), new(-5005.441m,-3621.24m,298.898m), 2.25, 1573, 1572);
             var hub = TaxiStation.Catalog.Single(s => s.EntryId == 1573);
             var exact = hub.Landing with { X = hub.Landing.X + 196.8m, Y = hub.Landing.Y + 262.4m };
             var far = hub.Landing with { X = hub.Landing.X + 228, Y = hub.Landing.Y + 304 };
@@ -284,7 +285,7 @@ internal static class CollisionStepTests
 
             void Check(HuntRoutePoint start, HuntRoutePoint end, double reach, uint from, uint to)
             {
-                using var budget = new CancellationTokenSource(TimeSpan.FromSeconds(25));
+                using var budget = new CancellationTokenSource(PointTaxiRoute.SelectionBudgetMs);
                 var timer = Stopwatch.StartNew();
                 var plan = PointTaxiRoute.Choose(nav, new(0, start, DateTimeOffset.UtcNow), end, RouteArrival.Ground(reach),
                     800, null, HuntMonsterObstacles.Empty, budget.Token, out var reason, Guid.NewGuid(), (stage, fields) =>
@@ -294,15 +295,16 @@ internal static class CollisionStepTests
                 Console.WriteLine($"Choose {from} -> {to} {reason} elapsedMs={timer.ElapsedMilliseconds}");
                 if (plan?.From.EntryId != from || plan.To.EntryId != to || plan.To.Verified || File.Exists(Path.ChangeExtension(file, ".db")))
                     throw new InvalidOperationException($"缺少本地资料时接驳失败 {from} -> {to} {reason}");
-                // The worker replans both walks from fresh coordinates, outside PointTaxiRoute.Choose.
+                // Plan each walk from the observed position. Only the departure has a preflight grid.
                 Walk($"departure {from}", start, plan.From.Master, RouteArrival.FlightMaster);
                 Walk($"landing {to}", plan.To.Landing, end, RouteArrival.Ground(reach));
-                Console.WriteLine($"Verified {from} -> {to}, estimated travel {plan.Seconds:F1}s");
+                Console.WriteLine($"Verified {from} -> {to}, estimated flight {plan.Seconds:F1}s");
             }
 
             void Walk(string stage, HuntRoutePoint origin, HuntRoutePoint to, RouteArrival limit)
             {
-                using var budget = new CancellationTokenSource(TimeSpan.FromSeconds(8));
+                var departure = stage.StartsWith("departure", StringComparison.Ordinal);
+                using var budget = new CancellationTokenSource(PointTaxiRoute.LegBudgetMs);
                 var timer = Stopwatch.StartNew();
                 var first = cursor;
                 try
@@ -311,7 +313,8 @@ internal static class CollisionStepTests
                     var leg = nav.PlanArrival(new(0, actual, DateTimeOffset.UtcNow), to, limit, budget.Token, taxiLeg: true);
                     if (leg is not { Waypoints.Count: > 0 } || leg.Start != actual || !limit.Contains(leg.Waypoints[^1], to))
                         throw new InvalidOperationException($"实际步行阶段接驳失败 {stage} {actual} -> {to}");
-                    if (!log.Entries.Skip(first).Any(e => e.EventName == "hunt.navigation.collision_grid" &&
+                    if (departure &&
+                        !log.Entries.Skip(first).Any(e => e.EventName == "hunt.navigation.collision_grid" &&
                         e.Fields["cached"] is true && e.Fields["result"] is "planned"))
                         throw new InvalidOperationException($"接驳重规划未复用选站的静态网格 {stage}");
                 }

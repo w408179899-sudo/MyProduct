@@ -7,7 +7,7 @@ internal sealed partial class CombatLearningSession
 {
     internal bool PendingSequenceChange(SkillCombatFrame combat) =>
         ReferenceEquals(_sequenceExpected, combat) && _sequencePending is { Selected: > 0 } trace &&
-        trace.Selected != trace.Baseline;
+        trace.Selected != trace.Baseline || PendingClose(combat);
 
     internal bool ConfirmSequenceSafety(SkillCombatFrame combat, HuntWorld current, HuntMonsters? survey) =>
         ConfirmInterventionSafety(combat, current, survey, "combat.learning.sequence_blocked");
@@ -33,7 +33,9 @@ internal sealed partial class CombatLearningSession
         if (target is not { Tapped: false, IsElite: false } || current.Target.BlockedByClaim)
             return Block("target_unsafe");
         if (current.PlayerCastingOrChanneling || current.PlayerHealth is not { Maximum: > 0 } hp ||
-            hp.Current > hp.Maximum || hp.Below(75) || !SafeToExperiment(combat)) return Block("player_unsafe");
+            hp.Current > hp.Maximum || hp.Below(75) ||
+            !(PendingClose(combat) ? SafeClose(combat) && !current.HasActivePet : SafeToExperiment(combat)))
+            return Block("player_unsafe");
         return true;
 
         bool Block(string reason)

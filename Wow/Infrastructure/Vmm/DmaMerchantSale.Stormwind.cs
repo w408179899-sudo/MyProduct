@@ -45,7 +45,7 @@ internal sealed partial class DmaMerchantSale
         if (!city.InCity(frame.Position.Point))
             frame = await DmaPointTaxi.BeforeGroundWalkAsync("city_in", game, game, navigation, frame, flight,
                 RouteArrival.FlightMaster, 0, null, log, token).ConfigureAwait(false);
-        if (!city.InCity(frame.Position.Point)) throw new InvalidOperationException("未确认抵达整备城市。");
+        if (!Ready(start, frame)) throw new InvalidOperationException("前往整备城市时角色状态已变化。");
         if (!RouteArrival.FlightMaster.Contains(frame.Position.Point, flight))
             frame = await WalkCityAsync(city, game, navigation, frame, flight, RouteArrival.FlightMaster, log, token,
                 navigationReach: navigationReach, fixedLeg: RouteArrival.Auctioneer.Contains(frame.Position.Point, city.Auction.Position!.Value))

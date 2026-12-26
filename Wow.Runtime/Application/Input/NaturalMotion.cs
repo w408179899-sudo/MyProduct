@@ -25,10 +25,15 @@ internal static class NaturalMotion
         if (s.Spread == 0 || s.MinSpeed == s.MaxSpeed) return s.Mean / 100d;
         while (true)
         {
-            var z = Math.Sqrt(-2 * Math.Log(1 - random.NextDouble())) * Math.Cos(Math.Tau * random.NextDouble());
-            var speed = s.Mean + s.Spread * z;
+            var speed = SampleNormal(random, s.Mean, s.Spread);
             if (speed >= s.MinSpeed && speed <= s.MaxSpeed) return speed / 100;
         }
+    }
+
+    internal static double SampleNormal(Random random, double mean, double standardDeviation)
+    {
+        var z = Math.Sqrt(-2 * Math.Log(1 - random.NextDouble())) * Math.Cos(Math.Tau * random.NextDouble());
+        return mean + standardDeviation * z;
     }
 
     // Minimum-jerk progress, with zero speed and acceleration at both ends.

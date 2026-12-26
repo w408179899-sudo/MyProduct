@@ -11,9 +11,11 @@ internal sealed partial class HuntController
     private Guid _clearedLowAggressor;
 
     private FreeCandidate? FindFreeTargetWithLowAggressor(HuntWorld frame, IReadOnlyList<NearbyMonster> candidates,
-        IReadOnlyList<NearbyMonster> nearby, CancellationToken token, HuntMonsterObstacles obstacles, MonsterView? view, bool excludeUnreachable = true)
+        IReadOnlyList<NearbyMonster> nearby, CancellationToken token, HuntMonsterObstacles obstacles, MonsterView? view,
+        bool excludeUnreachable = true, bool scoreTargets = false)
     {
-        while (FindFreeTarget(frame, candidates, token, obstacles, view, excludeUnreachable) is { } choice)
+        while (FindFreeTarget(frame, candidates, token, obstacles, view, excludeUnreachable,
+            environment:scoreTargets ? nearby : null) is { } choice)
         {
             var original = choice.Monster;
             if (frame.CombatPriority(original) > 0) return choice;

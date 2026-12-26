@@ -2350,8 +2350,8 @@
   <data name="联通测试完成。请根据实际接线核对 USB 设备与读取编号。" xml:space="preserve">
     <value>Connection test complete. Verify the USB device and read index against your wiring.</value>
   </data>
-  <data name="自动挂机需要启用技能释放并配置至少一个技能。" xml:space="preserve">
-    <value>Auto hunt requires skill casting and at least one configured skill.</value>
+  <data name="请启用技能释放，并配置技能或绑定当前模式支持的快捷栏技能。" xml:space="preserve">
+    <value>Enable skill casting and configure a skill or bind one supported by this mode.</value>
   </data>
   <data name="获取地图资源 {0} 长度" xml:space="preserve">
     <value>Get length of map asset {0}</value>
@@ -2961,14 +2961,13 @@
     <value>Set the client directory in Global Settings</value>
   </data>
   <data name="维护" xml:space="preserve"><value>Upkeep</value></data>
-  <data name="脱战后坐地恢复" xml:space="preserve"><value>Sit to recover out of combat</value></data>
-  <data name="坐下 / 起身按键" xml:space="preserve"><value>Sit / stand key</value></data>
-  <data name="坐地恢复" xml:space="preserve"><value>Rest on the ground</value></data>
+  <data name="脱战后原地恢复" xml:space="preserve"><value>Wait in place after combat</value></data>
+  <data name="原地恢复" xml:space="preserve"><value>Recovery</value></data>
   <data name="血量低于 %" xml:space="preserve"><value>Health below %</value></data>
   <data name="蓝量低于 %" xml:space="preserve"><value>Mana below %</value></data>
   <data name="宝宝血量低于 %" xml:space="preserve"><value>Pet health below %</value></data>
   <data name="恢复至 %" xml:space="preserve"><value>Resume at %</value></data>
-  <data name="填 0 可关闭该项坐地判断。请在游戏内绑定同一个坐下 / 起身按键。" xml:space="preserve"><value>Enter 0 to disable that rest trigger. Bind the same key to sit and stand in the game.</value></data>
+  <data name="填 0 可关闭该项判断。恢复时原地等待，无需按键。" xml:space="preserve"><value>Enter 0 to disable a trigger. Recovery requires no key presses.</value></data>
   <data name="添加规则" xml:space="preserve"><value>Add rule</value></data>
   <data name="血蓝、状态与消耗品" xml:space="preserve"><value>Health, mana, effects and consumables</value></data>
   <data name="从上到下执行。战斗后可在脱战时使用，食品只在脱战时使用。" xml:space="preserve"><value>Rules run from top to bottom. After-combat rules and food apply when out of combat.</value></data>
@@ -3066,8 +3065,8 @@
   <data name="品质处理" xml:space="preserve"><value>Item quality</value></data>
   <data name="自动出售白色装备" xml:space="preserve"><value>Automatically sell common equipment</value></data>
   <data name="自动出售绿色装备" xml:space="preserve"><value>Automatically sell uncommon equipment</value></data>
-  <data name="低于此值坐下（%）" xml:space="preserve"><value>Sit below (%)</value></data>
-  <data name="恢复到此值起身（%）" xml:space="preserve"><value>Stand at (%)</value></data>
+  <data name="低于此值等待（%）" xml:space="preserve"><value>Wait below (%)</value></data>
+  <data name="恢复到此值继续（%）" xml:space="preserve"><value>Resume at (%)</value></data>
   <data name="填好设备信息后，先点「联通测试」，通过后再保存。" xml:space="preserve"><value>Enter the device details, test the connection, then save if it passes.</value></data>
   <data name="鼠标移动" xml:space="preserve"><value>Pointer movement</value></data>
   <data name="现有移动" xml:space="preserve"><value>Standard</value></data>
@@ -3145,9 +3144,9 @@
   <data name="请填写物品全名，英文不区分大小写。填「厚皮」只匹配「厚皮」，不会匹配「厚皮帽」。" xml:space="preserve"><value>Enter the full item name. Matching ignores case. Linen Cloth will not match Bolt of Linen Cloth.</value></data>
   <data name="同一物品碰上多条规则时，顺序是保留、丢弃、拍卖行、出售。比如「厚皮」同时在保留和出售名单里，就会留在包里。" xml:space="preserve"><value>Multiple matches use this order: Keep, Discard, Auction, Sell. If Linen Cloth appears under both Keep and Sell, it stays in your bag.</value></data>
   <data name="「出售」交给商人处理。「丢弃」会在开始挂机和拾取后销毁同名物品，整组一起删除。任务物品也会自动点「是」，可能同时放弃相关任务。" xml:space="preserve"><value>Sell sends items to a vendor. Discard destroys matching stacks when hunting starts and after looting. The script also selects Yes for quest items, which may abandon related quests.</value></data>
-  <data name="比如角色血量填「低于 40% 坐下，恢复到 90% 起身」，打完后血量只剩 35% 就会坐下，补到 90% 达到起身条件。" xml:space="preserve"><value>If you set health to sit below 40% and stand at 90%, ending a fight at 35% triggers sitting. At 90%, your health is ready for standing.</value></data>
-  <data name="只想看血量的话，把蓝量那行的「低于此值坐下」填 0。宝宝血量也可以用同样的方法单独关掉。" xml:space="preserve"><value>Set Sit below to 0 for any row you want to ignore, such as mana or pet health.</value></data>
-  <data name="在游戏里先确认哪个键可以坐下和起身，再在这里选同一个键。" xml:space="preserve"><value>Pick the same key you use to sit and stand in the game.</value></data>
+  <data name="例如，角色血量设为低于 80% 等待，恢复到 90% 继续。脱战时血量为 75%，角色就会原地等到 90%。" xml:space="preserve"><value>With thresholds of 80% and 90%, a character at 75% health after combat waits in place until health reaches 90%.</value></data>
+  <data name="只看角色血量时，将角色蓝量和宝宝血量的等待阈值设为 0。" xml:space="preserve"><value>To check only player health, set the mana and pet health triggers to 0.</value></data>
+  <data name="多项同时触发时，等各项都达到恢复线再继续。" xml:space="preserve"><value>If several triggers apply, wait until each reaches its target.</value></data>
   <data name="起手技能放每场战斗开头要用的技能。技能执行顺序放战斗中反复使用的技能，把想优先放的排在上面。" xml:space="preserve"><value>Opening skills go at the start of a fight. Skill order is for ongoing combat. Put your favorites at the top.</value></data>
   <data name="比如把标记放在起手，把主要攻击技能排在执行顺序最上面。战斗中它冷却时，会检查下面还有什么能放。" xml:space="preserve"><value>For example, open with a mark. Put your main attack first in Skill order. While it cools down, the system checks the skills below it.</value></data>
   <data name="在游戏里换了技能或按键，可以点「刷新技能栏」查看。要用读到的新信息更新已经加进列表的技能，点「刷新全部已配置技能」。" xml:space="preserve"><value>Use Refresh Action Bar to see new abilities or keys. Use Refresh Configured Skills to update the skills already in your lists.</value></data>
@@ -3427,4 +3426,11 @@
   <data name="已保存设备（只读）" xml:space="preserve"><value>Saved device (read-only)</value></data>
   <data name="自然鼠标模式沿用清包的移动设置。对准后只点击一次，松开左键后继续跟随，直到游戏确认选中。点击前后共用 3 秒，鼠标总时限更短时以该时限为准。最多吸附次数限制点击前重新对准的轮数。" xml:space="preserve"><value>Natural mode uses the bag cleanup motion settings. Once aligned, it clicks once and resumes tracking after release until the game confirms selection. Tracking shares a 3-second limit before and after the click, or the mouse time limit if shorter. Max aim moves limits alignment attempts before clicking.</value></data>
   <data name="普通鼠标模式的最多吸附次数包含首次移动。默认 20 次，首次移动后最多再修正 19 次。对准就点击一次，次数用完仍未对准时，混合模式改用 Tab。" xml:space="preserve"><value>In standard mouse mode, the attempt limit includes the first move. The default is 20, allowing up to 19 corrections. Click once when aligned. Hybrid mode falls back to Tab after the limit.</value></data>
+  <data name="技能模式" xml:space="preserve"><value>Skill mode</value></data>
+  <data name="智能增强" xml:space="preserve"><value>Assisted</value></data>
+  <data name="手动模式" xml:space="preserve"><value>Manual</value></data>
+  <data name="AI 全自动" xml:space="preserve"><value>AI automatic</value></data>
+  <data name="禁用技能" xml:space="preserve"><value>Disabled skills</value></data>
+  <data name="智能增强保留配置顺序并补充快捷栏技能。手动模式只用已配置技能。AI 全自动为盗贼和猎人生成支持的攻击列表。" xml:space="preserve"><value>Assisted adds bound skills after your choices. Manual uses your list. AI automatic builds a supported attack list for rogues and hunters.</value></data>
+  <data name="禁用技能优先于攻击、起手和状态列表。同名技能的其他等级也会排除。" xml:space="preserve"><value>Disabled skills override attacks, openers and status skills, including other ranks with the same name.</value></data>
 </root>

@@ -60,8 +60,88 @@ internal static partial class HuntTests
         finally { folder.Delete(true); }
     }
 
+    internal static async Task IronforgeAuctionReturnAsync(bool restart = false, bool stationBlocked = false)
+    {
+        var folder = Directory.CreateTempSubdirectory();
+        try
+        {
+            var store = new WorkerWorkflowStore(folder.FullName);
+            var resume = new HuntRoutePoint(-5005.441m, -3621.24m, 298.898m);
+            var counter = new HuntRoutePoint(-4959.707m, -908.5015m, 503.8369m);
+            var auctioneer = new CleanupNpcBinding(8720, "拍卖师雷姆斯", 0) { Position = counter, CanAuction = true };
+            var trip = new HuntController.TripCheckpoint(resume, [], auctioneer, HuntController.MaintenancePhase.Return,
+                UsedTaxi: true, ReturnStation: 1572);
+            var session = Scope with { Map = 0 };
+            store.Save("hunt", new HuntController.Checkpoint(session.Player, 0, HuntMode.Free, trip, FreeStarted: true));
+            var clock = new Clock();
+            var game = MaintenanceGame();
+            game.World = game.World with { Session = session, Position = new(0, counter, clock.GetUtcNow()), OnTaxi = false };
+            game.WorldRead = _ => Task.FromResult(game.World with { Position = game.World.Position with { CapturedAt = clock.GetUtcNow() } });
+            game.Monsters = new(session, []) { Incomplete = true };
+            var taxi = new TaxiFake(game, true);
+            var log = new InMemoryAppLogger();
+            var landed = false;
+            var attempts = 0;
+            CoordinateRoute? Walk(RoutePosition from, HuntRoutePoint to, double reach)
+            {
+                if (stationBlocked) return to == resume ? GroundRoute(from, to) : null;
+                if (to != resume) return GroundRoute(from, to);
+                Check(landed, "未落地时不能预先规划挂机点路线。");
+                return ++attempts == 1 ? null : GroundRoute(from, to);
+            }
+            var nav = new FakeHuntNavigation
+            {
+                Near = Walk,
+                MaintenanceLeg = Walk
+            };
+            HuntController Launch() => new(Settings with { Mode = HuntMode.Free }, game, log, [], [], clock, nav,
+                new MaintenanceFake(game), taxi: taxi, workflows: store);
+            var bot = Launch();
+            if (stationBlocked)
+            {
+                await TickUntilAsync(bot, clock, () => log.Entries.Any(e => e.EventName == "hunt.maintenance.resumed"));
+                Check(taxi.Attempts == 0 && game.World.Position.Point == resume &&
+                    log.Entries.Any(e => e.EventName == "hunt.travel.taxi_plan_exhausted"),
+                    "连续无法走到飞行师时允许沿可达的地面路线返回。");
+                return;
+            }
+            await TickUntilAsync(bot, clock, () => taxi.Attempts > 0 || bot.State == HuntState.MaintenanceBlocked);
+            Check(taxi.Tickets.SingleOrDefault() == (1573u, 1572u) &&
+                !log.Entries.Any(e => e.EventName == "hunt.maintenance.return_blocked"),
+                "恢复铁炉堡拍卖返程时，即使城内怪物快照不完整，也应走到飞行师并购票返回塞尔萨玛。");
+            await bot.TickAsync(default);
+            if (restart) bot = Launch();
+            var landing = TaxiStation.Catalog.Single(station => station.EntryId == 1572).Landing;
+            game.World = game.World with { OnTaxi = false, Position = new(0, landing, clock.GetUtcNow()) };
+            landed = true;
+            if (restart)
+            {
+                await TickUntilAsync(bot, clock, () => store.Read<HuntController.Checkpoint>("hunt") is
+                    { Flight: null, Trip.ReturnTaxi: true });
+                bot = Launch();
+            }
+            await TickUntilAsync(bot, clock, () => log.Entries.Any(e => e.EventName == "hunt.maintenance.resumed"));
+            Check(game.World.Position.Point == resume && taxi.Attempts == 1 && attempts >= 2,
+                "落地后寻路失败应原地重算，怪物快照不完整也要走回挂机点，只购票一次。");
+        }
+        finally { folder.Delete(true); }
+    }
+
     internal static void AuctionFlightDirectory()
     {
+        var a = TaxiStation.Catalog.Single(s => s.EntryId == 1572) with { Master = Start, Landing = Start };
+        var b = TaxiStation.Catalog.Single(s => s.EntryId == 1573) with { Master = new(500,0,0), Landing = new(500,0,0) };
+        var planner = new FakeHuntNavigation { Taxis = new NamedStations([a, b]) };
+        PointTaxiRoute? Select(HuntRoutePoint goal) => PointTaxiRoute.Choose(planner, new(0, Start, DateTimeOffset.UnixEpoch),
+            goal, RouteArrival.Ground(2), 800, null, HuntMonsterObstacles.Empty, default, out _);
+        Check(Select(b.Landing)?.To.EntryId == b.EntryId, "跨站不足800码仍乘机");
+        Check(Select(new(-1800,0,0)) is null, "同站超过800码仍步行");
+        var nearVillage = a with { EntryId = 999, Master = new(250, 0, 0), Landing = new(250, 0, 0) };
+        var returnPlanner = new FakeHuntNavigation { Taxis = new NamedStations([a, nearVillage, b]) };
+        var preferred = PointTaxiRoute.Choose(returnPlanner, new(0, b.Master, DateTimeOffset.UnixEpoch),
+            nearVillage.Landing, RouteArrival.Ground(2), 800, null, HuntMonsterObstacles.Empty, default,
+            out _, preferred: a.EntryId);
+        Check(preferred?.To.EntryId == a.EntryId, "返程优先使用来程站，忽略离挂机点更近的备选站。");
         var field = new HuntRoutePoint(-5345.445m, -2933.259m, 324.361m);
         var auction = new HuntRoutePoint(-4963.188m, -904.619m, 505.0881m);
         var resume = new HuntRoutePoint(-5138.221m, -2774.372m, 332.4728m);

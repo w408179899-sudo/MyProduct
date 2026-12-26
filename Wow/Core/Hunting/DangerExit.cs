@@ -113,7 +113,7 @@ internal sealed class DangerExit
     }
 
     internal CoordinateRoute? Choose(uint map, IReadOnlyList<CoordinateRoute?> routes, HuntMonsterObstacles obstacles,
-        HuntRoutePoint? preferred = null)
+        HuntRoutePoint? preferred = null, List<(CoordinateRoute Route, ExitOption Option)>? options = null)
     {
         var limits = Limits(obstacles);
         CoordinateRoute? best = null;
@@ -144,6 +144,12 @@ internal sealed class DangerExit
             var change = preferred is { } prior ? Math.Min(Buffer, Distance(prior, route.Waypoints[^1]) / 4) : 0;
             var cost = (risk.Along, risk.AtExit, route.Length + 10 * loss + change +
                 obstacles.PatrolPenalty(_start, route.Waypoints[^1]) + (route.AtFootOfSlope ? 0 : 8));
+            if (options != null && double.IsFinite(cost.Item3))
+            {
+                var end = route.Waypoints[^1];
+                options.Add((route,new((float)end.X,(float)end.Y,(float)end.Z,route.Length,risk.Along,risk.AtExit,cost.Item3)
+                    { Turns = route.Waypoints.Count - 1, Patrol = obstacles.Patrols.Count > 0 }));
+            }
             if (cost.CompareTo(score) >= 0) continue;
             best = route;
             score = cost;

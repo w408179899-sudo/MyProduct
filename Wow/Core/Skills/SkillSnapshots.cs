@@ -13,7 +13,19 @@ internal sealed record SkillBarEntry(int Slot, bool PetBar, SkillBarActionKind K
 internal sealed record SkillCatalog(int MainPage, ImmutableArray<LearnedSkill> Learned, ImmutableArray<SkillBarEntry> Slots)
 {
     public SkillGameSession? Session { get; init; }
-    internal StartupSkillRanks StartupRanks { get; init; } = new(ImmutableHashSet<uint>.Empty, []);
+    private static readonly StartupSkillRanks NoStartupRanks = new(ImmutableHashSet<uint>.Empty, []);
+    internal StartupSkillRanks StartupRanks { get; init; } = NoStartupRanks;
+
+    internal IEnumerable<ConfiguredSkill> BoundPlayerSkills()
+    {
+        // A published startup plan already excludes inactive action pages and unresolved keys.
+        var ids = ReferenceEquals(StartupRanks, NoStartupRanks)
+            ? Slots.Where(s => !s.PetBar && s.Kind == SkillBarActionKind.Spell && !s.Keys.IsDefaultOrEmpty)
+                .Select(s => s.Id).ToImmutableHashSet()
+            : StartupRanks.BoundSpells;
+        return Learned.Where(s => !s.Pet && ids.Contains(s.SpellId)).DistinctBy(s => s.SpellId)
+            .Select(s => new ConfiguredSkill(s.SpellId, s.Name));
+    }
 }
 
 internal sealed record StartupSkillRanks(ImmutableHashSet<uint> BoundSpells, ImmutableArray<LearnedSkill> Candidates);
@@ -42,7 +54,10 @@ internal readonly record struct SkillCooldown(uint SpellId, uint Start, uint Dur
 
 internal readonly record struct SkillActionState(int Slot, byte Requirements, byte Resources);
 internal readonly record struct RangedSkillStatus(SkillReadiness Reason, float Distance,
-    SkillCooldown? BlockingCooldown = null, SkillActionState? Action = null);
+    SkillCooldown? BlockingCooldown = null, SkillActionState? Action = null)
+{
+    internal bool TargetedRange { get; init; }
+}
 internal readonly record struct OpeningSkillStatus(string? Key, SkillReadiness Reason, float? ApproachRange = null);
 
 internal enum HunterRange { InRange, TooClose, TooFar, Pending }

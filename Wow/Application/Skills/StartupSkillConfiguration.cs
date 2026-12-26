@@ -10,29 +10,81 @@ internal static class StartupSkillConfiguration
     internal static AccountAutomationSettings ForClass(AccountAutomationSettings account, byte classId, SkillCatalog? catalog)
     {
         account = account with { HunterEnabled = classId == 3 };
-        var skills = account.Skills;
+        var skills = ExcludeDisabled(account.Skills);
         if (classId != 4 || !skills.Enabled)
-            return !skills.Rogue.Enabled ? account : account with
-            {
-                Skills = skills with { Rogue = skills.Rogue with { Enabled = false } }
-            };
+        {
+            if (skills.Rogue.Enabled) skills = skills with { Rogue = skills.Rogue with { Enabled = false } };
+            if (classId == 3 && skills.Enabled && catalog != null && skills.SelectionMode != SkillSelectionMode.Manual)
+                skills = HunterPlan(skills, catalog);
+            return account with { Skills = skills };
+        }
 
         ArgumentNullException.ThrowIfNull(catalog);
-        var bound = RoguePlanner.BoundSkills(catalog);
-        var configured = skills.Priority.Where(s => RoguePlanner.Identify(s) != RogueAction.Unknown).ToArray();
-        // Preserve an explicit subset and its order, including after a rank upgrade.
-        var priority = configured.Length == 0 ? bound : configured.Select(s =>
-            bound.FirstOrDefault(b => b.SpellId == s.SpellId) ??
-            bound.FirstOrDefault(b => RoguePlanner.Identify(b) == RoguePlanner.Identify(s)))
+        var bound = RoguePlanner.BoundSkills(catalog).Where(s => !skills.IsDisabled(s)).ToArray();
+        var configured = skills.Priority.Select(skill =>
+            bound.FirstOrDefault(b => b.SpellId == skill.SpellId) ??
+            bound.FirstOrDefault(b => b.Name == skill.Name && b.Name != "技能" &&
+                !b.Name.StartsWith("技能 #", StringComparison.Ordinal)) ??
+            bound.FirstOrDefault(b => RoguePlanner.Identify(skill) is not RogueAction.Unknown &&
+                RoguePlanner.Identify(b) == RoguePlanner.Identify(skill)))
             .OfType<ConfiguredSkill>().DistinctBy(s => s.SpellId).ToArray();
-        return account with
+        var plan = skills with { Rogue = skills.Rogue with { Enabled = true }, Priority = configured, Melee = [] };
+        if (skills.SelectionMode != SkillSelectionMode.Manual)
         {
-            HunterEnabled = false,
-            Skills = skills with
+            plan = Supplement(plan, bound, []);
+            var throwing = catalog.BoundPlayerSkills().FirstOrDefault(s => s.SpellId == 2764);
+            if (throwing != null && !Reserved(plan, throwing) &&
+                (!plan.OpeningEnabled || plan.Opening.Count == 0))
+                plan = plan with { OpeningEnabled = true, Opening = [throwing],
+                    Discovered = plan.Discovered.Append(throwing.SpellId).ToHashSet() };
+        }
+        return account with { Skills = plan };
+    }
+
+    private static AccountSkillSettings HunterPlan(AccountSkillSettings skills, SkillCatalog catalog)
+    {
+        var bound = catalog.BoundPlayerSkills().ToArray();
+        var ranged = bound.Where(s => s.SpellId == 3044 || s.Name is "奥术射击" or "Arcane Shot");
+        var melee = bound.Where(s => s.SpellId is 2973 or 1495 ||
+            s.Name is "猛禽一击" or "Raptor Strike" or "猫鼬撕咬" or "Mongoose Bite");
+        return Supplement(skills, ranged, melee);
+    }
+
+    private static bool Reserved(AccountSkillSettings skills, ConfiguredSkill skill) =>
+        skills.IsDisabled(skill) || skills.Status.Any(s => s.SpellId == skill.SpellId || s.Name == skill.Name) ||
+        skills.OpeningEnabled && skills.Opening.Any(s => s.SpellId == skill.SpellId || s.Name == skill.Name);
+
+    private static AccountSkillSettings Supplement(AccountSkillSettings skills,
+        IEnumerable<ConfiguredSkill> ranged, IEnumerable<ConfiguredSkill> melee)
+    {
+        var discovered = new HashSet<uint>();
+        IReadOnlyList<ConfiguredSkill> Merge(IReadOnlyList<ConfiguredSkill> configured, IEnumerable<ConfiguredSkill> bound)
+        {
+            var automatic = skills.SelectionMode == SkillSelectionMode.Automatic;
+            var list = automatic ? new List<ConfiguredSkill>() : configured.ToList();
+            foreach (var skill in bound)
             {
-                Rogue = skills.Rogue with { Enabled = true }, Priority = priority,
-                Melee = []
+                if (Reserved(skills, skill) || list.Any(s => s.SpellId == skill.SpellId || s.Name == skill.Name)) continue;
+                list.Add(skill);
+                discovered.Add(skill.SpellId);
             }
+            return list;
+        }
+        var priority = Merge(skills.Priority, ranged);
+        var close = Merge(skills.Melee, melee);
+        if (discovered.Count == 0 && skills.SelectionMode == SkillSelectionMode.Enhanced) return skills;
+        return skills with { Priority = priority, Melee = close, Discovered = discovered };
+    }
+
+    private static AccountSkillSettings ExcludeDisabled(AccountSkillSettings skills)
+    {
+        if (skills.Disabled.Count == 0) return skills;
+        return skills with
+        {
+            Priority = skills.Priority.Where(s => !skills.IsDisabled(s)).ToArray(),
+            Opening = skills.Opening.Where(s => !skills.IsDisabled(s)).ToArray(),
+            Melee = skills.Melee.Where(s => !skills.IsDisabled(s)).ToArray(),
+            Status = skills.Status.Where(s => !skills.IsDisabled(new(s.SpellId, s.Name))).ToArray()
         };
     }
 
@@ -68,12 +120,12 @@ internal static class StartupSkillConfiguration
             .Select(skill => skill.SpellId).Distinct().ToDictionary(id => id);
         return automation with
         {
-            Skills = settings with
+            Skills = ExcludeDisabled(settings with
             {
                 Opening = settings.OpeningEnabled ? ResolveList(settings.Opening) : settings.Opening,
                 Priority = ResolveList(settings.Priority),
                 Melee = automation.UsesHunterMelee ? ResolveList(settings.Melee) : settings.Melee
-            }
+            })
         };
 
         ConfiguredSkill[] ResolveList(IReadOnlyList<ConfiguredSkill> skills) => skills.Select(Resolve).ToArray();

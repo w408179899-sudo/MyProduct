@@ -76,6 +76,35 @@ internal static partial class HuntTests
             .Select(entry => (Guid)entry.Fields["targetId"]!).ToArray();
     }
 
+    internal static async Task PressureSurveyTimingAsync()
+    {
+        foreach (var enabled in new[] { false, true })
+        {
+            var clock = new Clock();
+            var id = Guid.NewGuid();
+            var game = new Fake { Combat = Frame(id) };
+            game.World = game.World with { Target = new(id, 80, true, false, Point1, Defending: true) };
+            var logger = new InMemoryAppLogger();
+            var bot = new HuntController(Settings, game, logger, [], [], clock, supplementPressureSurvey: enabled);
+            var reads = 0;
+            game.CurrentMonsterRead = _ =>
+            {
+                clock.Advance(20);
+                return Task.FromResult<HuntMonsters?>(new(Scope, []) { Publication = ++reads });
+            };
+            await bot.TickAsync(default);
+            await bot.TickAsync(default);
+            clock.Advance(1000);
+            await bot.TickAsync(default);
+            clock.Advance(250);
+            await bot.TickAsync(default);
+            var samples = logger.Entries.Where(e => e.EventName == "hunt.pressure.survey").ToArray();
+            Check(samples.Length == (enabled ? 2 : 0) && samples.All(e =>
+                Equals(e.Fields["elapsedMs"], 20d) && Equals(e.Fields["complete"], true)),
+                "补采开关、间隔和耗时记录");
+        }
+    }
+
     internal static async Task AcquireFightAndLootAsync()
     {
         var clock = new Clock();
@@ -669,8 +698,13 @@ internal static partial class HuntTests
             Pose = new(new(Scope, new(Position(Point1), null, false)), false)
         };
         using var provider = new WowSkillSnapshotProvider(reader, NoOpAppLogger.Instance);
-        var initial = await provider.ReadWorldAsync(default);
         var original = await provider.ReadMonstersAsync(default);
+        var subsequent = await provider.ReadHuntWorldPublicationAsync(default);
+        var initial = subsequent.Value;
+        Check(ReferenceEquals(provider.SurveyFor(subsequent).Survey,original) &&
+            provider.SurveyFor(subsequent with { Stamp=subsequent.Stamp with { Generation=Guid.NewGuid() } }).Survey==null &&
+            provider.SurveyFor(subsequent with { Stamp=subsequent.Stamp with { Version=1 } }).Survey==null,
+            "承压观测只能用同代且早于当前人物版本的怪物列表");
         var originalPosition = await provider.ReadPositionAsync(default);
         reader.Fail = true;
         Check(ReferenceEquals(initial, await provider.ReadWorldAsync(default)) &&
@@ -682,6 +716,7 @@ internal static partial class HuntTests
         reader.Fail = false;
         reader.Monsters = new(new(Scope, [one with { Position = Point3 }]), false);
         var merged = await provider.ReadMonstersAsync(default);
+        Check(!original.Incomplete && merged.Incomplete, "合并的怪物列表不能用于确认脱战");
         Check(merged.Units.Count == 2 && merged.Units.Single(unit => unit.Id == one.Id).Position == Point3, "部分扫描合并位置并保留漏读成员");
         reader.Monsters = new(new(Scope, []), false) { Removed = [one.Id] };
         Check((await provider.ReadMonstersAsync(default)).Units.Single().Id == two.Id, "已证实不存在的成员立即移除");
@@ -1091,6 +1126,14 @@ internal static partial class HuntTests
         internal Func<SpiritHealerProgress, SpiritHealerProgress>? AdvanceHealer;
         internal int HealerInteractions;
         internal HuntMonsters Monsters = new(Scope, []);
+        public CombatPressure? CurrentPressure { get; set; }
+        internal HuntTrainingRecorder? ClearanceRecorder;
+        public ClearanceChoice? CaptureClearance(HuntWorld world,long survey,long observed,TargetChoice pick,Guid[] candidates)=>
+            ClearanceRecorder?.CaptureClearance(world,WorldGeneration,survey,observed,pick,candidates);
+        public PackSignal? CurrentPack { get; set; }
+        public ChainSignal? CurrentChain { get; set; }
+        public Guid WorldGeneration { get; set; }
+        internal bool EnforceShotGuard;
         internal SkillCombatFrame Combat = Frame(Guid.Empty);
         internal HuntLoot? Loot;
         internal readonly Dictionary<Guid, HuntLootCorpse> Corpses = [];
@@ -1128,21 +1171,14 @@ internal static partial class HuntTests
         internal int Releases;
         internal HuntCareSnapshot Care = null!;
         internal readonly List<CareRule> CareActions = [];
-        internal readonly List<bool> CarePosture = [];
-        internal bool AcceptCarePosture = true;
+        internal bool CareAccepted=true;
 
         public Task<HuntCareSnapshot> ReadCareAsync(CancellationToken token) => Task.FromResult(Care);
         public Task<bool> TryCareActionAsync(HuntCareSnapshot expected, CareRule rule, CancellationToken token)
         {
             CareActions.Add(rule);
-            return Task.FromResult(true);
+            return Task.FromResult(CareAccepted);
         }
-        public Task<bool> TryCarePostureAsync(HuntCareSnapshot expected, CareRestSettings rest, bool sit, CancellationToken token)
-        {
-            CarePosture.Add(sit);
-            return Task.FromResult(AcceptCarePosture);
-        }
-
         public Task<HuntWorld> ReadWorldAsync(CancellationToken token) => WorldRead?.Invoke(token) ?? Task.FromResult(World);
         public Task<bool?> TryReadBrokenEquipmentForRecoveryAsync(HuntWorld expected, CancellationToken token) =>
             Task.FromResult(RecoveryEquipmentBroken);
@@ -1208,6 +1244,9 @@ internal static partial class HuntTests
             Action? onSelectionOutOfRange = null, Action? onMouseMiss = null, Action? onSelectionBlocked = null)
         {
             LastSelectionReach = selectionReach;
+            if (EnforceShotGuard && shotGuard!=null &&
+                (Monsters.Units.FirstOrDefault(u=>u.Id==candidate)?.Position is not { } point ||
+                 !shotGuard(World,SelectionView,point,token))) return false;
             if (SimulateMouseMiss && action == HuntInput.SelectEnemy)
             {
                 onMouseMiss?.Invoke();

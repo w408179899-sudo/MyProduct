@@ -9,6 +9,7 @@ internal sealed partial class HuntController
 {
     private bool PausePursuit()
     {
+        FinishPull("interrupted");
         learning?.InvalidateGap();
         return true;
     }

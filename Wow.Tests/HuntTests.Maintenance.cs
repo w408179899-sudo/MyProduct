@@ -346,7 +346,8 @@ internal static partial class HuntTests
             {
                 if (!taxiLeg && target == auctionPoint) searches++;
             };
-            navigation.MaintenanceLeg = (from, to, _) => to == auctionPoint ? null : GroundRoute(from, to);
+            navigation.MaintenanceLeg = (from, to, _) => to == Start || to == merchant.Position || to == repair.Position
+                ? GroundRoute(from, to) : null;
             bot = new HuntController(config, game, logger, [], [], clock, navigation, service, taxi: taxi);
             for (var i = 0; i < 40 && !logger.Entries.Any(e => e.EventName == "hunt.maintenance.resumed"); i++)
             {
@@ -357,7 +358,7 @@ internal static partial class HuntTests
                 logger.Entries.Count(e => e.EventName == "hunt.maintenance.taxi_plan_exhausted") == 1 &&
                 logger.Entries.Any(e => e.EventName == "hunt.maintenance.auction_route_deferred") &&
                 game.World.Position.Point == Start && !service.Events.Contains("auction:8673") &&
-                taxi.Attempts == 0 && searches == 3, $"航线缺失时应暂缓拍卖并返回，实际规划 {searches} 次");
+                taxi.Attempts == 0 && searches == 0, $"航线缺失时应暂缓拍卖并返回，实际规划 {searches} 次");
             return;
         }
         if (scenario is "restart" or "restart_empty" or "restart_unbound")
@@ -512,12 +513,12 @@ internal static partial class HuntTests
             "去交易下一站前，在无交易窗口时先治疗低血量的宝宝。");
         game.Care = depleted with { Pet = healthy.Pet };
         await bot.TickAsync(default);
-        Check(game.CarePosture.SequenceEqual([true]) && game.World.Position.Point == restPoint,
-            "宝宝回血后，角色蓝量不足时在同一位置坐下恢复。");
+        Check(bot.IsRecovering && game.World.Position.Point == restPoint,
+            "宝宝回血后，角色蓝量不足时在同一位置原地恢复。");
         game.Care = healthy;
         await TickUntilAsync(bot, clock, () => log.Entries.Any(entry => entry.EventName == "hunt.maintenance.resumed"));
         string[] merchantEvents = ["open:3488", "service:3488", "close:3488"];
-        Check(game.CarePosture.SequenceEqual([true, false]) && game.World.Position.Point == Start &&
+        Check(!bot.IsRecovering && game.World.Position.Point == Start &&
             service.Events.SequenceEqual(toAuction ? [.. merchantEvents, "auction:8673"] : merchantEvents) &&
             !log.Entries.Any(entry => entry.EventName == "hunt.maintenance.route_stalled"),
             "恢复后继续同一趟整备，交易只执行一次并回到原挂机点。");
@@ -580,34 +581,60 @@ internal static partial class HuntTests
 
         clock.Advance(1000);
         await bot.TickAsync(default);
-        Check(game.CareActions.SequenceEqual([heal]) && game.CarePosture.Count == 0 && game.World.Position.Point == restingAt,
+        Check(game.CareActions.SequenceEqual([heal]) && !bot.IsRecovering && game.World.Position.Point == restingAt,
             "血量恢复尚未确认时，等原动作结果，不重复使用药水或重新走路。");
 
         SetVitals(90, 35);
         await bot.TickAsync(default);
-        Check(game.CarePosture.SequenceEqual([true]) && game.World.Position.Point == restingAt,
-            "回血确认后，蓝量不足仍需坐地恢复。");
+        Check(bot.IsRecovering && game.World.Position.Point == restingAt,
+            "回血确认后，蓝量不足仍需原地恢复。");
         for (var mana = 40; mana <= 75; mana += 5)
         {
             clock.Advance(5000);
             SetVitals(90, mana);
             await bot.TickAsync(default);
         }
-        Check(game.CarePosture.SequenceEqual([true]) && game.World.Position.Point == restingAt &&
+        Check(bot.IsRecovering && game.World.Position.Point == restingAt &&
             !log.Entries.Any(entry => entry.EventName == "hunt.maintenance.return_blocked"),
-            "蓝量逐步恢复时保持坐地，恢复用时不计为返程卡点。");
+            "蓝量逐步恢复时保持等待，恢复用时不计为返程卡点。");
 
         SetVitals(90, 86);
         await TickUntilAsync(bot, clock, () => log.Entries.Any(entry => entry.EventName == "hunt.maintenance.resumed"));
-        Check(game.World.Position.Point == Start && game.CarePosture.SequenceEqual([true, false]) &&
+        Check(game.World.Position.Point == Start && !bot.IsRecovering &&
             game.CareActions.SequenceEqual([heal]) && service.Events.SequenceEqual(["open:3488", "service:3488", "close:3488"]) &&
             plans.SequenceEqual(duringWalk ? [merchant.Position!.Value, halfway] : [merchant.Position!.Value]),
-            "达标起身后，从实际恢复的位置继续回原挂机点且不重开整备。");
+            "恢复达标后，从实际恢复的位置继续回原挂机点且不重开整备。");
 
         void SetVitals(long health, long mana) => game.Care = initialCare with
         {
             Player = initialCare.Player with { Health = new(health, 100), Mana = new(mana, 100) }
         };
+    }
+
+    internal static async Task MaintenanceReturnSurveyDiagnosticsAsync()
+    {
+        var game = MaintenanceGame();
+        var clock = new Clock();
+        var log = new InMemoryAppLogger();
+        var service = new MaintenanceFake(game) { Supplies = Supplies(free: 0, arrows: 2000) };
+        service.OnService = (_, _, _) =>
+        {
+            service.Supplies = Supplies(free: 5, arrows: 2000);
+            game.Monsters = new(Scope, []) { Incomplete = true, Publication = 42 };
+            return Task.FromResult(new MerchantSaleResult(1, [], [], null));
+        };
+        var navigation = new FakeHuntNavigation { MaintenanceLeg = (from, to, _) => GroundRoute(from, to) };
+        var hunt = new HuntController(Settings with { Maintenance = new() { CleanupNpc = Merchant(3488, 40) } },
+            game, log, [], [], clock, navigation, service);
+        for (var i = 0; i < 60; i++)
+        {
+            clock.Advance(1000);
+            await hunt.TickAsync(default);
+        }
+        Check(game.World.Position.Point == Start &&
+            log.Entries.Any(entry => entry.EventName == "hunt.maintenance.resumed") &&
+            !log.Entries.Any(entry => entry.EventName == "hunt.maintenance.return_blocked"),
+            "怪物快照持续不完整也应走回挂机点。");
     }
 
     internal static async Task MaintenanceReturnStopsRepeatingRecoveryStepsAsync()
@@ -1018,9 +1045,10 @@ internal static partial class HuntTests
             Check(service.Events.SequenceEqual(["open:3488", "service:3488", "close:3488"]), "商人关窗后继续去拍卖师。");
     }
 
-    internal static async Task MaintenanceReturnIgnoresDangerAsync(string scenario)
+    internal static async Task MaintenanceReturnIgnoresDangerAsync(string scenario,HuntLossModel? returnModel=null)
     {
         var game = MaintenanceGame();
+        game.WorldGeneration=Guid.NewGuid();
         var clock = new Clock();
         var log = new InMemoryAppLogger();
         var merchant = Merchant(3488, 150);
@@ -1034,6 +1062,9 @@ internal static partial class HuntTests
             service.Supplies = Supplies(free: 5, arrows: 2000);
             game.Monsters = new(Scope, scenario switch
             {
+                "mixed" => [highLevel,highLevel with {Id=Guid.NewGuid(),Level=1,Position=new(30,0,0)}],
+                "low" or "narrow" or "clears" => [highLevel with {Level=1}],
+                "other_floor" => [highLevel with {Level=1, Position=new(100,0,20)}],
                 "multiple" => [highLevel, elite],
                 "recovery" => [highLevel],
                 _ => []
@@ -1046,6 +1077,10 @@ internal static partial class HuntTests
         };
         navigation.Near = (from, to, _) =>
         {
+            if (scenario=="mixed" && to==Start && navigation.NearObstacles[^1]?.Circles.Count==1)
+                return GroundRoute(from,to,270) with {Waypoints=[new(150,60,0),new(30,60,0),new(30,0,0),Start]};
+            if (scenario=="low" && to==Start && navigation.NearObstacles[^1]?.Blocks(GroundRoute(from,to))==true)
+                return GroundRoute(from,to,220) with {Waypoints=[new(145,35,0),new(50,35,0),Start]};
             if (scenario == "recovery" && to == Start && from.Point == merchantPoint) return null;
             var route = GroundRoute(from, to);
             return navigation.NearObstacles[^1]?.Blocks(route) == true ? null : route;
@@ -1063,7 +1098,7 @@ internal static partial class HuntTests
                 pausedInDanger = true;
                 return HuntMove.Interrupted;
             }
-            if (goal == Start && scenario is "new_blocker" or "attacked" or "group")
+            if (goal == Start && !stopped && scenario is "new_blocker" or "attacked" or "group")
             {
                 Check(await keepMoving(game.World, token), "返程开始时可以正常走路。");
                 game.World = game.World with { Position = Position(new(115, 0, 0)) };
@@ -1089,12 +1124,32 @@ internal static partial class HuntTests
         };
         var settings = Settings with { Maintenance = new() { CleanupNpc = merchant } };
         if (scenario is "multiple" or "group") settings = settings with { Mode = HuntMode.Free };
-        var hunt = new HuntController(settings, game, log, [], [], clock, navigation, service);
+        var hunt = new HuntController(settings, game, log, [], [], clock, navigation, service,returnModel:returnModel);
 
         await TickUntilAsync(hunt, clock, () => stopped || log.Entries.Any(entry => entry.EventName == "hunt.maintenance.resumed"));
-        if (scenario is "attacked" or "group")
+        if (scenario is "low" or "narrow" or "clears" or "other_floor" or "mixed" or "new_blocker" or "group")
         {
-            Check(stopped && game.World.Position.Point != Start, "受击或遇主动怪抱团时仍需停步。");
+            var decision = hunt.TrainingContext().ReturnPath!;
+            Check(!stopped && game.World.Position.Point == Start && decision.Valid &&
+                game.Moves.Last().Route.Points.SequenceEqual([Start]) && decision.Step == 1,
+                "未受攻击时直接按地形路线返程，不因怪物暂停或绕行 " + scenario);
+            var records=new List<HuntTrainingFrame>();
+            if (returnModel!=null)
+                Check(decision.Forecast is not null && hunt.TrainingPolicy(null).ReturnModel==returnModel.Revision,
+                    "return delay predicted before movement "+decision);
+            var recorder=new HuntTrainingRecorder(Scope.Player,4,"Adaptive",records.Add,hunt.TrainingContext,clock,
+                policy:hunt.TrainingPolicy(null));
+            recorder.Observe(game.World,game.WorldGeneration,1,false);
+            clock.Advance(5000);
+            recorder.Observe(game.World,game.WorldGeneration,2,false);
+            Check(records.Count==2 && HuntTrainingFrame.Unpack(records[0].Pack()).ReturnPath==decision &&
+                records[1].ReturnPath==null && records[0].ReturnResult is {Valid:true} done &&
+                done.Trip==decision.Trip && done.Plans==decision.Step && done.Waits==0 &&
+                records[1].ReturnResult==null,"return training record "+scenario);
+        }
+        else if (scenario == "attacked")
+        {
+            Check(stopped && game.World.Position.Point != Start, "受击时仍需停步。");
             if (scenario == "attacked")
             {
                 await hunt.TickAsync(default);

@@ -36,6 +36,7 @@ internal sealed class CombatLearningForm : Form
     private readonly Button _reset = DesktopTheme.Button(T("重置此档案", "Reset profile"), "combatReset");
     private readonly Button _export = DesktopTheme.Button(T("导出诊断", "Export report"), "combatExport", primary: true);
     private readonly Button _training = DesktopTheme.Button(T("导出训练数据", "Export training data"), "combatTrainingExport");
+    private readonly Button _hunt = DesktopTheme.Button(T("挂机数据", "Hunt data"), "huntTrainingExport");
     private readonly Label _heading = Line("combatHeading");
     private readonly Label _model = Line("combatModel");
     private readonly Label _latest = Line("combatLatest");
@@ -87,6 +88,7 @@ internal sealed class CombatLearningForm : Form
         _reset.Click += async (_, _) => await ChangeAsync("reset");
         _export.Click += async (_, _) => await ExportAsync();
         _training.Click += async (_, _) => await ExportTrainingAsync();
+        _hunt.Click += async (_, _) => await ExportHuntAsync();
         _poll.Tick += async (_, _) =>
         {
             UpdateButtons();
@@ -112,11 +114,15 @@ internal sealed class CombatLearningForm : Form
             root.RowStyles.Add(new RowStyle(SizeType.Absolute, height));
         root.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
         root.RowStyles.Add(new RowStyle(SizeType.Absolute, 44));
-        var filter = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 2, Margin = Padding.Empty };
+        var filter = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 3, Margin = Padding.Empty };
         filter.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
         filter.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
         filter.Controls.Add(_profiles, 0, 0);
         filter.Controls.Add(_refresh, 1, 0);
+        filter.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+        var models=DesktopTheme.Button(T("模型管理","Models"),"combatModels");
+        models.Click+=(_,_)=>{using var center=new ModelCenterForm();center.ShowDialog(this);};
+        filter.Controls.Add(models,2,0);
         root.Controls.Add(filter, 0, 0);
         static TableLayoutPanel Pair(Control left, Control right)
         {
@@ -163,7 +169,7 @@ internal sealed class CombatLearningForm : Form
         _notice.ForeColor = SettingsPalette.Muted;
         root.Controls.Add(_notice, 0, 7);
         var operations = new FlowLayoutPanel { Dock = DockStyle.Fill, WrapContents = false, Margin = Padding.Empty };
-        operations.Controls.AddRange([_freeze, _rollback, _reset, _export, _training]);
+        operations.Controls.AddRange([_freeze, _rollback, _reset, _export, _training, _hunt]);
         root.Controls.Add(operations, 0, 8);
         Controls.Add(root);
     }
@@ -245,7 +251,8 @@ internal sealed class CombatLearningForm : Form
                     $"Policy {policy.Revision}    Stable contexts {policy.StableContexts} / {policy.Contexts}    Trials {policy.Trials}    Promotions {policy.Promotions}    Rollbacks {policy.Rollbacks}") +
                     Environment.NewLine + T($"周期样本 {progress.ControlCount} / {progress.AlternativeCount}，仅供观察，不能直接证明改招收益。",
                     $"Cycle counts {progress.ControlCount} / {progress.AlternativeCount}. These observations alone do not establish a benefit.");
-                _canRollback = policy.StableContexts > 0 && row.Version == CombatProgress.BaselineVersion;
+                _canRollback = policy.StableContexts > 0 && row.Version ==
+                    (row.ClassId==4 ? CombatProgress.BaselineVersion : CombatProgress.BuiltInVersion);
             }
             else _model.Text = T("当前档案没有已保存的策略参数。", "This profile has no saved policy.");
         }
@@ -380,6 +387,7 @@ internal sealed class CombatLearningForm : Form
     {
         if (IsDisposed) return;
         _refresh.Enabled = !_busy;
+        _hunt.Enabled = !_busy;
         _profiles.Enabled = _training.Enabled = _export.Enabled = !_busy && Selected is not null;
         _recent.Enabled = !_busy && _battles.Count > 0;
         _steps.Enabled = !_busy && _traces.Length > 0;
@@ -418,6 +426,45 @@ internal sealed class CombatLearningForm : Form
         await ReloadAsync();
         if (!changed && !IsDisposed)
             _notice.Text = T("档案未更改，请确认任务已停止并重新刷新。", "No changes saved. Check the worker is stopped and refresh.");
+    }
+
+    private async Task ExportHuntAsync()
+    {
+        if (_busy) return;
+        var choice = MessageBox.Show(this, T("导出近七天的挂机轨迹、血量和怪物环境。选“是”仅导出当前账号，选“否”导出所有账号。",
+            "Export up to seven days of movement, health and monster observations. Yes for this account, No for all accounts."),
+            T("挂机训练数据", "Hunt training"), MessageBoxButtons.YesNoCancel, MessageBoxIcon.Question);
+        if (choice == DialogResult.Cancel) return;
+        using var dialog = new SaveFileDialog
+        {
+            Filter = "JSON Lines + GZip (*.jsonl.gz)|*.jsonl.gz", DefaultExt = "jsonl.gz",
+            FileName = $"hunt-training-{DateTime.Now:yyyyMMdd-HHmmss}.jsonl.gz"
+        };
+        if (dialog.ShowDialog(this) != DialogResult.OK) return;
+        var file = dialog.FileName;
+        _busy = true;
+        UpdateButtons();
+        try
+        {
+            using var preview = await Task.Run(() => _store.PrepareHuntExport(choice == DialogResult.Yes ? _account : null, file));
+            if (IsDisposed) return;
+            if (preview.Count==0) { _notice.Text=T("暂无挂机数据。","No hunt data yet."); return; }
+            var scope = choice==DialogResult.Yes ? T("当前账号","This account") : T("所有账号","All accounts");
+            var details = $"{scope}   {preview.First:yyyy-MM-dd HH:mm} – {preview.Last:yyyy-MM-dd HH:mm}\n" +
+                T($"{preview.Count:N0} 条记录，已关联 {preview.Battles:N0} 场战斗，压缩后 {preview.Bytes:N0} 字节。",
+                  $"{preview.Count:N0} observations, {preview.Battles:N0} linked battles, {preview.Bytes:N0} compressed bytes.") +
+                "\n\n" + T("用于离线训练和验证。包含随机安装与角色编号、版本、时间、位置、战斗和宠物状态、周围怪物、技能编号及反馈、血量变化、决策及结果。仅保存文件，不自动上传。确认导出？",
+                  "For offline training and validation. Includes random installation and role identifiers, versions, timestamps, positions, combat and pet status, nearby monsters, spell IDs and feedback, health changes, decisions and outcomes. Saves a file without uploading. Export?");
+            if (MessageBox.Show(this,details,T("确认挂机数据范围","Review hunt export"),MessageBoxButtons.OKCancel,
+                MessageBoxIcon.Information)!=DialogResult.OK) return;
+            var count = preview.Save();
+            _notice.Text = T($"已导出 {count} 条挂机记录。", $"Exported {count} hunt observations.");
+        }
+        catch (Exception)
+        {
+            if (!IsDisposed) _notice.Text = T("挂机数据导出失败，请检查数据库和目标目录。", "Hunt export failed. Check database and destination.");
+        }
+        finally { _busy = false; if (!IsDisposed) UpdateButtons(); }
     }
 
     private async Task ExportTrainingAsync()

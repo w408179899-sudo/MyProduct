@@ -3,7 +3,13 @@ using System.Text.Json.Serialization;
 
 namespace Wow.Core.Hunting;
 
-internal sealed record SequenceDiscovery(int LocalBuilders, int LocalFinishers, int Followups, bool Eligible);
+internal sealed record SequenceDiscovery(int LocalBuilders, int LocalFinishers, int Followups, bool Eligible)
+{
+    [JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingDefault)]
+    public int AdjacentChains {get;init;}
+    [JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingDefault)]
+    public bool AdjacentDraw {get;init;}
+}
 
 internal sealed record CombatSequenceEstimate
 {
@@ -43,6 +49,18 @@ internal sealed class CombatSequenceModel
     internal const string Resource = "Wow.RogueSequences.json";
     internal const int Limit = 384;
     internal const int Horizon = 20000;
+    // Identify the embedded artifact, even when a session never consults the sequence learner.
+    private static readonly Lazy<string?> EmbeddedDigest=new(()=>
+    {
+        using var stream=typeof(CombatSequenceModel).Assembly.GetManifestResourceStream(Resource);
+        if (stream==null || stream.Length>512*1024) return null;
+        return Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(stream));
+    });
+    internal static string? SeedSha256=>
+#if WINDOWS
+        ModelLibrary.Current?.Manifest.Files.GetValueOrDefault("Sequence") ??
+#endif
+        EmbeddedDigest.Value;
     internal static CombatSequenceModel LoadSeed()
     {
         using var stream = typeof(CombatSequenceModel).Assembly.GetManifestResourceStream(Resource)
@@ -150,7 +168,7 @@ internal sealed class CombatSequenceModel
         while (start>0 && end-start<3 && Confirmed(steps[start-1]) && Fresh(steps,start-1) &&
             (start==steps.Count || Consecutive(steps[start-1],steps[start]))) start--;
         var result=new uint[end-start];
-        for (int k=start;k<end;k++) result[k-start]=steps[k].SpellId;
+        for (int k=start;k<end;k++) result[k-start]=steps[k].TrainingSpell;
         return result;
     }
 
@@ -168,15 +186,15 @@ internal sealed class CombatSequenceModel
             while (next<steps.Length && next<=i+2 && Confirmed(steps[next]) &&
                    steps[next].OffsetMs<duration && Fresh(steps,next) && Consecutive(steps[next-1],steps[next])) ++next;
             uint[] after = new uint[next-i-1];
-            for(int k=i+1;k<next;++k) after[k-i-1]=steps[k].SpellId;
+            for(int k=i+1;k<next;++k) after[k-i-1]=steps[k].TrainingSpell;
             int hp=(int)((s.Health-1)/10), max=(int)(s.MaxHealth/100), energy=s.Energy/20;
-            var cell = Cells.Find(c=>c.Spell==s.SpellId && c.Kit==kit && c.Stars==s.Points &&
+            var cell = Cells.Find(c=>c.Spell==s.TrainingSpell && c.Kit==kit && c.Stars==s.Points &&
                 c.HP==hp && c.Max==max && c.Energy==energy && c.Prefix.AsSpan().SequenceEqual(prefix) &&
                 c.Next.AsSpan().SequenceEqual(after));
             if(cell is null)
             {
                 if(Cells.Count>=Limit) Cells.Remove(Cells.MinBy(x=>x.Last)!);
-                Cells.Add(cell=new() { Kit=kit, Prefix=prefix, Spell=s.SpellId, Next=after,
+                Cells.Add(cell=new() { Kit=kit, Prefix=prefix, Spell=s.TrainingSpell, Next=after,
                     HP=hp, Max=max, Energy=energy, Stars=s.Points });
             }
             cell.Last=++Samples;
@@ -200,7 +218,9 @@ internal sealed class CombatSequenceModel
         if (stars is not (2 or 3) || prefix.Length == 0 || prefix[^1] != builder ||
             builder is not (1752 or 1757) || finisher is not (2098 or 6760) || kit == "seed")
             return new(0,0,0,false);
-        int builders=0, finishers=0, followups=0;
+        int builders=0, finishers=0, followups=0, adjacent=0;
+        bool low=stars==3 && builder==1757 && finisher==6760 && maxHealth is >=200 and <400 &&
+            health is >0 and <=48 && health<=maxHealth/5 && energy>=45;
         foreach (var c in Cells)
         {
             if (!MatchesKit(c.Kit,kit) || c.Count <= c.TimingCount) continue;
@@ -215,20 +235,29 @@ internal sealed class CombatSequenceModel
             }
             else if (c.Spell==builder && c.Stars==stars && c.Max==maxHealth/100 &&
                 c.Prefix is [..,var previous] && previous==builder &&
-                Math.Abs(c.HP-(health-1)/10)<=2 && Math.Abs(c.Energy-energy/20)<=1)
-                builders+=confirmed;
+                Math.Abs(c.Energy-energy/20)<=1)
+            {
+                long gap=c.HP-(health-1)/10;
+                if (Math.Abs(gap)<=2) builders+=confirmed;
+                // One bucket beyond normal matching, on the higher-health side only.
+                // Next contains confirmed continuations. Never transfer a reward or prediction.
+                else if (low && gap==3 && c.TimingCount==0 && c.Time>=1200 &&
+                    c.Next is [6760,..]) adjacent+=confirmed;
+            }
         }
-        return new(builders,finishers,followups,builders>0 && finishers>=3 && followups>0);
+        return new(builders,finishers,followups,builders>0 && finishers>=3 && followups>0)
+            {AdjacentChains=adjacent};
     }
 
     internal CombatSequenceEstimate[] Rank(string kit,uint[] prefix,long health,long maxHealth,int energy,
-        int stars,uint[] legal, CombatSequenceModel? prior=null)
+        int stars,uint[] legal, CombatSequenceModel? prior=null, Func<uint,uint>? trainingLabel=null)
     {
         // Back off to shorter suffixes only when the longer match is sparse.
         // Continuation describes an observed path, never a queue of future inputs.
         var results=new List<CombatSequenceEstimate>();
         foreach(var spell in legal.Where(x=>x!=0).Distinct().Take(8))
         {
+            var label = trainingLabel?.Invoke(spell) ?? spell;
             var best = new CombatSequenceEstimate { SpellId=spell };
             for (var depth=Math.Min(3,prefix.Length);depth>=0;--depth)
             {
@@ -246,7 +275,7 @@ internal sealed class CombatSequenceModel
                 {
                     foreach(var c in cells)
                     {
-                        if(c.Spell!=spell || c.Stars!=stars || c.Max!=maxHealth/100 ||
+                        if(c.Spell!=label || c.Stars!=stars || c.Max!=maxHealth/100 ||
                             (seed ? c.Kit!=scope : !MatchesKit(c.Kit,scope)) ||
                             c.Prefix.Length<depth || !c.Prefix.AsSpan(c.Prefix.Length-depth)
                                 .SequenceEqual(prefix.AsSpan(prefix.Length-depth))) continue;

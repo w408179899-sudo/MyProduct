@@ -30,7 +30,7 @@ internal sealed partial class WowSkillUnits(WowSkillMemory memory)
         uint ChannelEnd, float Distance, float Reach, RogueState? Rogue, CareResource? PlayerHealth,
         CareResource? EnemyHealth, CombatPower? Power, CombatEffects? Effects) Read(
         SkillGameSession session, CancellationToken token, bool contest = true, WowHuntLayout? hunt = null,
-        WowPetCombatLayout? petCombat = null, uint? rogueClock = null, uint[]? sliceIds = null, uint? detailTick = null, bool sampleEffects = false)
+        WowPetCombatLayout? petCombat = null, uint? rogueClock = null, uint[]? sliceIds = null, uint? detailTick = null, bool sampleEffects = false, bool watchTargetCast = false, bool verifyEffects = false)
     {
         var selector = memory.Relative(memory.Layout.SelectedTarget, 20);
         var target = new Guid(selector.AsSpan(0, 16));
@@ -72,7 +72,12 @@ internal sealed partial class WowSkillUnits(WowSkillMemory memory)
         if (attackable && rogueClock is { } tick && ManaLayout.ReadRogue(player.Object, memory) is { } power)
         {
             var active = sliceIds is { Length: > 0 } && ReadCareAuras(player.Object, tick, true).Overlaps(sliceIds);
-            rogue = new(power.Energy, power.Maximum, power.Points, hp.Current, hp.Maximum, active);
+            var targetCast = watchTargetCast ? Observe<uint?>(() =>
+            {
+                var spell = ReadUInt32LittleEndian(memory.Read(unit.Object + memory.Layout.CastSpellOffset, 4));
+                return spell != 0 ? spell : ReadUInt32LittleEndian(memory.Read(unit.Object + memory.Layout.ChannelSpellOffset, 4));
+            }, null) : 0u;
+            rogue = new(power.Energy, power.Maximum, power.Points, hp.Current, hp.Maximum, active) { TargetCast = targetCast };
         }
         CombatPower? resource=null;
         CombatEffects? effects=null;
@@ -80,7 +85,7 @@ internal sealed partial class WowSkillUnits(WowSkillMemory memory)
         {
             if (rogue is null)
                 resource=Observe<CombatPower?>(()=>ManaLayout.ActivePower(player.Object,memory),null);
-            if (sampleEffects && (_effectSource!=(session,target) || unchecked(clock-_effectTick)>=1500))
+            if (verifyEffects || sampleEffects && (_effectSource!=(session,target) || unchecked(clock-_effectTick)>=1500))
             {
                 _effectSource=(session,target);
                 _effectTick=clock;
@@ -116,8 +121,9 @@ internal sealed partial class WowSkillUnits(WowSkillMemory memory)
         var health = ghost ? default : Health(player.Object);
         var life = ghost ? HuntLife.Ghost : health.Alive ? HuntLife.Alive : HuntLife.Dead;
         var hasActivePet = false;
+        PetVitals? observedPets = null;
         var pets = life == HuntLife.Alive && petCombat is not null
-            ? ReadLocalPets(session, manager, petCombat, token, out hasActivePet) : [];
+            ? ReadLocalPets(session, manager, petCombat, token, out hasActivePet, out observedPets) : [];
         var playerLevel = life == HuntLife.Alive ? levels?.Observe(player.Object, memory.Read) : null;
         var readPetRecovery = checkPetSummon && !hasActivePet && life == HuntLife.Alive;
         var busy = readPetRecovery &&
@@ -148,7 +154,8 @@ internal sealed partial class WowSkillUnits(WowSkillMemory memory)
             var lootable = hp.Current == 0 && HasLoot(flags, layout);
             target = new(id, hp.Alive ? hp.Current : 0, attackable, lootable,
                 attackable || lootable ? ToPoint(Position(unit)) : null,
-                readTargetLevel && attackable && hp.Alive ? levels?.Observe(unit.Object, memory.Read) : null);
+                readTargetLevel && attackable && hp.Alive ? levels?.Observe(unit.Object, memory.Read) : null)
+                { MaximumHealth = hp.Maximum };
             if (attackable && hp.Alive && pets.Any(pet => pet.Target == id))
             {
                 try { target = target with { Name = ReadMonsterName(unit.Object, guidHigh) }; }
@@ -172,7 +179,7 @@ internal sealed partial class WowSkillUnits(WowSkillMemory memory)
             life, target, life == HuntLife.Ghost ? layout.ReadCorpse(memory.Relative) : null,
             playerLevel)
         {
-            LocalPets = pets, HasActivePet = hasActivePet, PlayerCastingOrChanneling = busy,
+            LocalPets = pets, HasActivePet = hasActivePet, ObservedPets = observedPets, PlayerCastingOrChanneling = busy,
             PlayerHealth = ghost ? null : new CareResource(health.Current, health.Maximum),
             PlayerMana = readPetRecovery && !busy ? ObservePlayerMana(player.Object) : null,
             OnTaxi = ReadTaxiFlag(player, taxi), PlayerInCombat = inCombat

@@ -229,22 +229,19 @@ internal sealed partial class DmaMerchantSale(DmaGameSnapshotReader reader, Devi
         var interaction = auctioneerDestination ? arrival : RouteArrival.Ground(MerchantInteraction.Reach);
         if (arrival.Contains(start.Position.Point, destination)) return start;
 
-        var route = TaxiStation.RequiresOrgrimmarFlight(start.Position, destination)
-            ? null : navigation.PlanArrival(start.Position, destination, arrival, token);
         var departure = start;
         var taxiLeg = false;
         if (game is IHuntTaxiSession taxi)
         {
             departure = await DmaPointTaxi.BeforeGroundWalkAsync(auctioneerDestination ? "manual_auction" : "manual_merchant",
-                game, taxi, navigation, start, destination, arrival, taxiThreshold, route,
+                game, taxi, navigation, start, destination, arrival, taxiThreshold, null,
                 logger ?? NoOpAppLogger.Instance, token).ConfigureAwait(false);
             if (departure.OnTaxi == true)
                 throw new InvalidOperationException(auctioneerDestination ? "角色仍在飞行中。" : "角色仍在飞行中，无法打开商人。");
             if (arrival.Contains(departure.Position.Point, destination)) return departure;
             taxiLeg = departure.Position.Point != start.Position.Point;
-            if (taxiLeg)
-                route = navigation.PlanArrival(departure.Position, destination, arrival, token, taxiLeg: true);
         }
+        var route = navigation.PlanArrival(departure.Position, destination, arrival, token, taxiLeg: taxiLeg);
 
         for (var attempt = 0; ; attempt++)
         {

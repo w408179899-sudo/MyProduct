@@ -34,9 +34,9 @@ if (args is ["--probe-client", var buildOutput])
     await UpdateSmokeTests.RealManagerStartupProbeAsync(buildOutput);
     Console.WriteLine("PASS Real WOWwow apphost startup probe");
 }
-if (args is ["--upgrade-client", var oldBuild, var newBuild])
+if (args is ["--upgrade-client", _, _] or ["--upgrade-hunt-client", _, _, _])
 {
-    await RealUpgradeScenario.RunAsync(oldBuild, newBuild);
+    await RealUpgradeScenario.RunAsync(args[1], args[2], args.Length == 4 ? Path.GetFullPath(args[3]) : null);
     Console.WriteLine("PASS Real signed upgrade, rollback and configuration retention");
 }
 

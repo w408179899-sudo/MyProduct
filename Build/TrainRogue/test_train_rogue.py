@@ -13,6 +13,187 @@ from pathlib import Path
 
 
 class TrainerTest(unittest.TestCase):
+    def test_sequence_trials(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp)
+            path=root/"combat-training.jsonl.gz"
+            db=sqlite3.connect(root/"hunt.db")
+            db.executescript("CREATE TABLE Samples(Run TEXT,Frame BLOB);CREATE TABLE Runs(Run TEXT,Source TEXT);INSERT INTO Runs VALUES('one','A');")
+            rows=[]
+            role=str(uuid.uuid4())
+            install=str(uuid.uuid4())
+            def add(trial,duration,loss,other=False,death=False,pending=False,retry=False,linked=True):
+                battle=str(uuid.uuid4())
+                selected=6760 if trial else 1757
+                accepted=not (death or pending)
+                result="kill_pending" if pending else "confirmed"
+                steps=self.terminal(300,Feedback=result,SpellId=selected,Points=3)
+                action=dict(DecisionGroup=3,Guided=True,Stage="sequence",Probability=.5,Trial=trial,
+                    Baseline="1757",Selected=str(selected),Candidates=["1757","6760"],AtMs=950,
+                    Reason="trial" if trial else "control",Compared=accepted,Result=result,
+                    ObservedMs=duration-950+50 if accepted else None)
+                trace=dict(ActionIndex=0,StepIndex=1,TimingOnly=pending,Actual=selected,
+                    Baseline=1757,Selected=selected,StateChanged=False,Result=result)
+                timeline=dict(GearGroup=1,SkillsGroup=2,Actions=[action],Sequences=[trace],Complete=True,
+                    ObservationVersion=None,Observations=[],Effects=[],MaximumHealth=200,HealthLoss=loss,
+                    CareMs=50,AddedEnemy=death,Exclusion=None)
+                rows.append(dict(Format="combat-training-v2",BattleId=battle,ClassId=4,DurationMs=duration,
+                    EndedAt=1700000000000+len(rows)*10000,EntryId=10,PlayerLevel=14,Contested=False,
+                    Clean=not death,Outcome="death" if death else "kill",Steps=steps,Timeline=timeline))
+                skill=dict(Battle=battle,Step=1,Spell=selected,OffsetMs=1000,Intervened=trial,
+                    Acknowledged=True,Feedback=result,Retries=int(retry),Mixed=False,
+                    Sequence=dict(AdjacentDraw=True,Baseline=1757,Selected=selected,StateChanged=False))
+                frame=dict(ClassId=4,Policy=dict(HuntMode="free"),Map=1,Mode="Adaptive",Skills=[skill],
+                    Origin=dict(Installation=install,Role=str(uuid.uuid4()) if other else role,
+                                Client="1.0.68.1226",SequenceSha256="A"*64))
+                if linked:
+                    db.execute("INSERT INTO Samples VALUES('one',?)",(json.dumps(frame).encode(),))
+            add(True,1400,20)
+            add(False,1900,10)
+            add(False,9000,100,other=True)
+            add(True,1250,200,death=True)
+            add(True,1300,None,pending=True)
+            add(True,1500,100,retry=True)
+            add(True,2100,200,linked=False,death=True)
+            def run():
+                db.commit()
+                end=dict(Format="combat-training-end-v2",Count=len(rows))
+                path.write_bytes(gzip.compress(b"".join(json.dumps(r).encode()+b"\n" for r in rows+[end])))
+                return subprocess.run(["dotnet",trainer,"--sequence-trials",path,root/"hunt.db"],capture_output=True)
+            with contextlib.closing(db):
+                result=run()
+                self.assertEqual(result.returncode,0,result.stderr)
+                report=json.loads(result.stdout)
+                a=report["Adjacent"]
+                self.assertEqual((a["MatchedGroups"],a["MatchedWeight"],a["ChangeMs"],a["ChangeBattleLossPoints"]),(1,1,-500,5))
+                self.assertEqual((a["Trial"]["Assigned"],a["Trial"]["Verified"],a["Trial"]["PendingKills"]),(4,1,1))
+                self.assertEqual((report["UnknownBranch"],report["All"]["Trial"]["Deaths"],a["Trial"]["AddedEnemy"]),(1,2,1))
+                self.assertEqual((a["RiskWeight"],a["ChangeDeathPoints"],a["ChangeAddedEnemyPoints"]),(1,25,25))
+                rows[0]["Timeline"]["Actions"][0].update(Result="expired",Compared=False)
+                rows[0]["Timeline"]["Sequences"][0]["Selected"]=1757
+                expired=json.loads(run().stdout)
+                self.assertEqual(expired["ExpiredTrials"],1)
+                self.assertIsNone(expired["All"]["ChangeMs"])
+                rows[0]["Timeline"]["Actions"][0].update(Result="confirmed",Compared=True)
+                rows[0]["Timeline"]["Sequences"][0]["Selected"]=6760
+                rows[0]["Timeline"]["Actions"][0]["ObservedMs"]+=100
+                self.assertEqual(run().returncode,2)
+                rows[0]["Timeline"]["Actions"][0]["ObservedMs"]-=100
+                rows[0]["Steps"][1]["OffsetMs"]+=1
+                self.assertEqual(run().returncode,2)
+                rows[0]["Steps"][1]["OffsetMs"]-=1
+                db.execute("INSERT INTO Samples SELECT * FROM Samples LIMIT 1")
+                self.assertEqual(run().returncode,2)
+                db.execute("DELETE FROM Samples")
+                empty=json.loads(run().stdout)
+                self.assertIsNone(empty["All"]["ChangeMs"])
+                self.assertEqual(empty["All"]["Trial"]["Unlinked"],5)
+
+    def test_baseline_opportunities_and_exclusions(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path=Path(tmp)/"samples.jsonl.gz"
+            rows=[]
+            for i,change in enumerate([{},dict(Health=48),dict(Feedback="no_effect"),
+                dict(SpellId=1757,Feedback="confirmed"),dict(Candidates=[6760]),dict(Points=4),
+                dict(Feedback="confirmed"),dict(Energy=35)]):
+                steps=self.terminal(300,**change)
+                for s in steps:s["MaxHealth"]=239
+                rows.append(dict(Format="combat-training-v1", BattleId=str(uuid.uuid4()), ClassId=4,
+                    EndedAt=1700000000000+i*10000, DurationMs=1300, Outcome="kill", Clean=True,
+                    Contested=i==6, Timeline=dict(AddedEnemy=False,Exclusion=None), Steps=steps))
+            rows.append(dict(Format="combat-training-end-v1",Count=8))
+            path.write_bytes(gzip.compress(b"".join(json.dumps(r).encode()+b"\n" for r in rows)))
+            result=subprocess.run(["dotnet",trainer,"--baseline-opportunities",path,path],capture_output=True)
+            self.assertEqual(result.returncode,0,result.stderr)
+            r=json.loads(result.stdout)
+            self.assertEqual((r["AdmittedBattles"],r["Steps"],r["BucketSteps"],r["ExactPair"]),(7,14,5,4))
+            self.assertEqual((r["TrainedPairSteps"],r["WithinTwentyPercent"],r["TimingOnly"]),(3,2,1))
+            self.assertEqual((r["Builders"],r["Finishers"],r["FilteredPairSteps"]),(1,1,1))
+            self.assertEqual(r["StepGroups"]["aboveTwentyPercent"],1)
+            self.assertEqual(sum(r["StepGroups"].values()),r["Steps"])
+            self.assertEqual(r["WindowCoverage"]["Samples"],2)
+
+    def test_sequence_compare_independent_customers(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp)
+            db=sqlite3.connect(root/"hunt.db")
+            self.addCleanup(db.close)
+            db.executescript("CREATE TABLE Runs(Run TEXT,Source TEXT); CREATE TABLE Samples(Run TEXT,Seq INTEGER,Frame BLOB);")
+            def cli(*args):
+                return subprocess.run(["dotnet",trainer,*args],cwd=root,capture_output=True)
+            def batch(alias,duration,count,installation=None,missing=False,points=2):
+                run=str(uuid.uuid4())
+                db.execute("INSERT INTO Runs VALUES(?,?)",(run,alias))
+                install=installation or str(uuid.uuid4())
+                rows=[]
+                for i in range(count):
+                    steps=self.terminal(300,Feedback="confirmed",Points=points)
+                    battle=str(uuid.uuid4())
+                    rows.append(dict(Format="combat-training-v1",BattleId=battle,ClassId=4,
+                        EndedAt=1700000000000+i*10000,DurationMs=duration,Outcome="kill",Clean=True,
+                        Contested=False,Timeline=dict(AddedEnemy=False,Exclusion=None),Steps=steps))
+                    frame=dict(ClassId=4,Run=run,Origin=dict(Installation=install),
+                        Skills=[dict(Battle=battle,Step=j,Spell=s["SpellId"],OffsetMs=s["OffsetMs"]) for j,s in enumerate(steps)])
+                    if not missing:
+                        db.execute("INSERT INTO Samples VALUES(?,?,?)",(run,i,json.dumps(frame).encode()))
+                db.commit()
+                rows.append(dict(Format="combat-training-end-v1",Count=count))
+                (root/(alias+".jsonl.gz")).write_bytes(gzip.compress(b"".join(json.dumps(r).encode()+b"\n" for r in rows)))
+                return install
+            a=batch("A",2300,5)
+            batch("B",1300,5)
+            batch("C",1300,6)
+            batch("D",1400,2)
+            batch("E",2300,2)
+            batch("F",1300,2,a)
+            batch("G",1300,2,missing=True)
+            batch("H",1300,5,points=3)
+            for key in "ABH":
+                result=cli("--sequences",key+".json",key+".jsonl.gz")
+                self.assertEqual(result.returncode,0,result.stderr)
+            def compare(names,expected,model="B",candidate="B"):
+                plan=dict(HuntDb="hunt.db",Current=dict(Model="A.json",Files=["A.jsonl.gz"]),
+                          Candidate=dict(Model=model+".json",Files=[candidate+".jsonl.gz"]),
+                          Tests=[dict(Customer=x,Files=[x+".jsonl.gz"]) for x in names])
+                (root/"plan.json").write_text(json.dumps(plan))
+                result=cli("--sequence-compare","plan.json")
+                self.assertEqual(result.returncode,expected,(result.stdout,result.stderr))
+                if expected!=2:return json.loads(result.stdout)
+            success=compare("CD",0)
+            self.assertEqual(success["ByStep"]["Shared"],16)
+            self.assertEqual(success["ByCustomerChangeMs"],-900)
+            self.assertEqual(success["Customers"][0]["WithPrefix"]["Shared"],6)
+            regression=compare("CE",3)
+            self.assertLess(regression["ByStep"]["ChangeMs"],0)
+            self.assertTrue(regression["Customers"][1]["NeedsReview"])
+            self.assertEqual(compare("CG",3)["Unlinked"],2)
+            self.assertEqual(compare("CD",3,"H","H")["ByStep"]["Lost"],8)
+            compare("C",3)
+            compare("CA",2)
+            compare("CF",2)
+            compare("CD",2,candidate="A")
+            compare("CC",2)
+            compare("CD",0)
+            normal=json.loads((root/"plan.json").read_text())
+            for side,alias in [("Current","unknown"),("Current","C"),("Candidate","A")]:
+                plan=json.loads(json.dumps(normal))
+                plan[side]["LegacyOwner"]=alias
+                (root/"plan.json").write_text(json.dumps(plan))
+                blocked=cli("--sequence-compare","plan.json")
+                self.assertEqual(blocked.returncode,2)
+                self.assertIn(b"Historical",blocked.stderr)
+            run=db.execute("SELECT Run FROM Runs WHERE Source='D'").fetchone()[0]
+            frame=json.loads(db.execute("SELECT Frame FROM Samples WHERE Run=? AND Seq=0",(run,)).fetchone()[0])
+            frame["Skills"][0]["Step"]=7
+            frame["Skills"][1]["Step"]=8
+            db.execute("UPDATE Samples SET Frame=? WHERE Run=? AND Seq=0",(json.dumps(frame).encode(),run))
+            db.commit()
+            self.assertEqual(compare("CD",3)["Unlinked"],1)
+            db.execute("UPDATE Runs SET Source='C' WHERE Source='B'")
+            db.commit()
+            compare("CD",2)
+            db.close()
+
     def test_customer_log_filter_dedup_and_truncation(self):
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / "customer.jsonl.gz"
@@ -36,6 +217,22 @@ class TrainerTest(unittest.TestCase):
             self.assertEqual(result.returncode,0,result.stderr)
             previous=output.read_bytes()
             self.assertEqual(json.loads(previous)["Samples"],4)
+            index=Path(tmp)/"private.json"
+            def audit():
+                return subprocess.run(["dotnet",trainer,"--sequence-audit",index,output,path,path],capture_output=True)
+            self.assertEqual(audit().returncode,0)
+            evidence=json.loads(index.read_bytes())
+            self.assertEqual(len(evidence["Rows"]),4)
+            self.assertEqual(sum(r["Timing"] for r in evidence["Rows"]),2)
+            self.assertEqual(sum(r["Holdout"] for r in evidence["Rows"]),2)
+            self.assertEqual([r["Step"] for r in evidence["Rows"]],[0,1,0,1])
+            self.assertNotEqual(audit().returncode,0)
+            index.unlink()
+            output.write_bytes(previous+b" ")
+            self.assertNotEqual(audit().returncode,0)
+            self.assertFalse(index.exists())
+            self.assertEqual(output.read_bytes(),previous+b" ")
+            output.write_bytes(previous)
             missing = row(9)
             del missing["Steps"][0]["Points"]
             invalid = row(10)
@@ -80,11 +277,20 @@ class TrainerTest(unittest.TestCase):
             def run(*args):
                 return subprocess.run(["dotnet",trainer,*args,path,path],capture_output=True)
             rows=[row(4),row(4),row(8)]
-            rows[1]["Timeline"]["Observations"][0].update(TargetHealthLossPercent=round(500/287,6),SpellDamagePercent=None)
+            rows[2]["Timeline"]["Observations"][0].update(SkillGroup="0123456789ABCDEF",RecentSkillLossPercent=18.5)
+            rows[1]["Timeline"]["Observations"][0].update(TargetHealthLossPercent=round(500/287,6),SpellDamagePercent=None,
+                                                        RecentLoss=dict(BuilderPercent=12.5,FinisherPercent=None))
             save(rows)
             stats=run("--class-stats")
             self.assertEqual(stats.returncode,0,stats.stderr)
             self.assertEqual([(r["ClassId"],r["Confirmed"]) for r in json.loads(stats.stdout)],[(4,2),(8,1)])
+            for change in [dict(SkillGroup="raw name"),dict(RecentSkillLossPercent=103),dict(DelayedCast=1)]:
+                bad=row(8)
+                bad["Timeline"]["Observations"][0].update(SkillGroup="0123456789ABCDEF")
+                bad["Timeline"]["Observations"][0].update(change)
+                save([bad])
+                self.assertEqual(run("--class-stats").returncode,2)
+            save(rows)
             self.assertEqual(run("--sequences",model).returncode,0)
             saved=model.read_bytes()
             self.assertEqual(json.loads(saved)["Samples"],4)
@@ -167,6 +373,8 @@ class TrainerTest(unittest.TestCase):
             for change in [dict(ReadySpells=[0]),dict(ReadySpells=[1757,1757]),dict(ReadySpells=["1757"]),
                            dict(SubmittedSpellId=None),dict(SubmittedSpellId=6760),dict(RetryCount=1,LastRetryTick=11),
                            dict(RetryCount=1,LastRetryTick=9),dict(RetryCount=1,LastRetryTick=10,UnacknowledgedRetries=1),
+                           dict(RecentLoss=dict(BuilderPercent=101,FinisherPercent=None)),
+                           dict(RecentLoss=dict(BuilderPercent=None,FinisherPercent=None)),
                            dict(TargetHealthLossPercent=5,SpellDamagePercent=None),
                            dict(TargetHealthLossPercent=round(500/287,6),SpellDamagePercent=1),
                            dict(TargetHealthLossPercent=None,SpellDamagePercent=None),
@@ -341,6 +549,17 @@ class TrainerTest(unittest.TestCase):
             self.assertEqual(run.returncode, 0, run.stderr)
             header, builder, finisher, cell = json.loads(result.read_bytes())
             self.assertEqual(header, [2, 1757, 6760, 2])
+            expected=result.read_bytes()
+            def inspect(*args):
+                return subprocess.run(["dotnet",trainer,*args],capture_output=True)
+            report=inspect("--baseline-coverage",result)
+            self.assertEqual(report.returncode,0,report.stderr)
+            stats=json.loads(report.stdout)
+            self.assertEqual((stats["MinimumPerAction"],stats["SupportedGroups"],len(stats["Groups"])),(8,0,8))
+            self.assertEqual((stats["Groups"][0]["BuildShortfall"],stats["Groups"][0]["FinishShortfall"]),(6,8))
+            self.assertNotEqual(inspect("--baseline-audit",result,archive).returncode,0)
+            self.assertNotEqual(inspect("--baseline-audit",result,archive,"--later").returncode,0)
+            self.assertEqual(result.read_bytes(),expected)
             self.assertEqual(builder[0], 1757)
             self.assertEqual(finisher[0], 6760)
             self.assertTrue(any(builder[-6:]))

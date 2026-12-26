@@ -7,6 +7,8 @@ using static Wow.Core.Hunting.CombatTrainingValidation;
 internal sealed class TrainingIdentities
 {
     internal readonly Dictionary<Guid,int> Customer=[];
+    internal SequenceTrials? Trials {get;init;}
+    internal BaselineOpportunities? Opportunities {get;init;}
     private readonly Dictionary<Guid,byte[]> _rogue=[];
 
     // Compare the inputs that affect the learners before selecting one copy.
@@ -43,7 +45,7 @@ internal static class TrainingLog
         return new(id.ToString("N"),end,steps.Select((s,i)=>new Sample(
             new(s.Health,s.MaxHealth,s.Energy,s.Points,s.Builder,s.Finisher),s.SpellId,s.Tick,duration-s.OffsetMs,
             s.Feedback=="confirmed" && s.Acknowledged!=false && s.OffsetMs>=0,
-            TimingStep: timing && i==last ? s : null)).ToArray());
+            TimingStep: timing && i==last ? s : null,OriginalStep:i,OriginalOffset:s.OffsetMs)).ToArray());
     }
 
     internal static IEnumerable<Battle> Read(string path,bool sequences,TrainingIdentities identities,ClassStats? stats=null)
@@ -79,6 +81,12 @@ internal static class TrainingLog
             if(role is 0 or >13) throw new InvalidDataException("Invalid class.");
             bool current=format=="combat-training-v2" && ValidateObservations(row);
             CheckIdentity(identities.Customer,id,row);
+            // Keep adverse and interrupted assignments in the review before fitting filters.
+            if (identities.Trials is {} trials)
+            {
+                if (role==4) trials.Add(id,row);
+                continue;
+            }
             if(current && row.GetProperty("Steps").EnumerateArray().Any(s=>
                 s.GetProperty("SpellId").GetUInt32()!=0 && s.GetProperty("Acknowledged").ValueKind!=JsonValueKind.True))
                 continue;
@@ -105,7 +113,11 @@ internal static class TrainingLog
                 throw new InvalidDataException("Invalid training action.");
             identities.CheckRogue(id,end,duration,steps);
             if(steps.Any(s=>s.Exclusion!=null || s.Acknowledged==false))continue;
-            if(ConvertBattle(id,end,duration,steps,sequences) is {} battle) yield return battle;
+            if(ConvertBattle(id,end,duration,steps,sequences) is {} battle)
+            {
+                identities.Opportunities?.Observe(id,steps,battle,duration);
+                yield return battle;
+            }
         }
         // GZipStream may return EOF when the trailer itself has been truncated.
         var trailer=new byte[4];

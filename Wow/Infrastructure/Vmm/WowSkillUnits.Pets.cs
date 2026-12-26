@@ -12,7 +12,14 @@ internal sealed partial class WowSkillUnits
 
     private ImmutableArray<HuntPetCombat> ReadLocalPets(SkillGameSession session, ulong manager,
         WowPetCombatLayout layout, CancellationToken token, out bool hasActivePet)
+        => ReadLocalPets(session,manager,layout,token,out hasActivePet,out _);
+
+    private ImmutableArray<HuntPetCombat> ReadLocalPets(SkillGameSession session, ulong manager,
+        WowPetCombatLayout layout, CancellationToken token, out bool hasActivePet, out PetVitals? observedPets)
     {
+        var unresolved = false;
+        var dead = 0;
+        double? lowest = null;
         var header = memory.Relative(layout.ActivePetsRva, 16);
         var count = BoundedCount(ReadUInt64LittleEndian(header.AsSpan(8)), 64);
         var address = count == 0 ? 0 : Pointer(header);
@@ -29,6 +36,7 @@ internal sealed partial class WowSkillUnits
             if (Find(ref cached, manager, 0x88, id, token) is not { } pet)
             {
                 _petUnits.Remove(id);
+                unresolved = true;
                 // The active roster can register the pet before its scene object is loaded.
                 hasActivePet = true;
                 continue;
@@ -36,10 +44,16 @@ internal sealed partial class WowSkillUnits
             _petUnits[id] = pet;
             var owner = new Guid(memory.Read(pet.Object + layout.OwnerOffset, 16));
             var inCombat = IsInCombat(pet);
-            if (owner == session.Player && Health(pet.Object).Alive)
+            if (owner == session.Player)
             {
-                hasActivePet = true;
-                combat.Add(new(id, inCombat ? layout.ReadTarget(pet.Object, memory.Read) : Guid.Empty, inCombat));
+                var hp = Health(pet.Object);
+                if (!hp.Alive) dead++;
+                else
+                {
+                    lowest = Math.Min(lowest ?? 100,100d*hp.Current/hp.Maximum);
+                    hasActivePet = true;
+                    combat.Add(new(id, inCombat ? layout.ReadTarget(pet.Object, memory.Read) : Guid.Empty, inCombat));
+                }
             }
             Require(Valid(pet) && new Guid(memory.Read(pet.Object + layout.OwnerOffset, 16)) == owner &&
                 IsInCombat(pet) == inCombat, "宠物身份或战斗状态在读取期间变化。");
@@ -49,6 +63,7 @@ internal sealed partial class WowSkillUnits
             "活动宠物列表在读取期间变化。");
         foreach (var id in _petUnits.Keys.Where(id => !seen.Contains(id)).ToArray())
             _petUnits.Remove(id);
+        observedPets = unresolved ? null : new(combat.Count,dead,lowest);
         return combat.ToImmutable();
 
         bool IsInCombat(UnitRef pet) =>

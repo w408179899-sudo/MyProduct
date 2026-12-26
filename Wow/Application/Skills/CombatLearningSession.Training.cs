@@ -5,6 +5,42 @@ namespace Wow.Application.Skills;
 
 internal sealed partial class CombatLearningSession
 {
+    private void PublishSkill(Guid target)
+    {
+        if (SkillObserved is not { } emit || _scope is not { } scope || _steps.Count==0 ||
+            _steps[^1] is not { SpellId: >0 } step || _timeline.Observations.LastOrDefault() is not { } action ||
+            action.StepIndex!=_steps.Count-1 || action.SubmittedSpellId!=step.SpellId) return;
+        string purpose = step.SpellId==step.Finisher ? "finisher" : step.SpellId==step.Builder ? "builder" :
+            step.Reason switch
+            {
+                "opening" when step.SpellId==2764 => "openingThrow",
+                "combination_throw" when step.SpellId==2764 => "gapThrow",
+                "finishing_throw" when step.SpellId==2764 => "finishingThrow",
+                "opening" or "melee" or "priority" => step.Reason,
+                "Gouge" or "Kick" or "Evade" or "Sprint" or "Escape" or "Attack" or "Expose" => "priority",
+                _ => "unknown"
+            };
+        var before=action.Before;
+        double? loss=action.After is { MaxPlayerHealth: >0 } after &&
+            before.MaxPlayerHealth==after.MaxPlayerHealth
+            ? CombatTrainingValidation.PercentOfMaximum(action.PlayerHealthLoss,before.MaxPlayerHealth) : null;
+        HuntSequenceChoice? sequence=null;
+        if (_timeline.Sequences.LastOrDefault() is { } trace && trace.StepIndex==action.StepIndex &&
+            trace.Actual==step.SpellId && trace.Estimates.FirstOrDefault(x=>x.SpellId==trace.Selected) is { } selected)
+            sequence=new(trace.Baseline,trace.Suggested,trace.Selected,trace.StateChanged,
+                selected.Samples,selected.LocalSamples,selected.MatchedDepth){AdjacentDraw=trace.Discovery?.AdjacentDraw==true};
+        var source = _timeline.Skills.FirstOrDefault(s => s.Id == step.SpellId)?.SelectionSource;
+        emit(scope,target,new(_battleId,action.StepIndex,0,step.SpellId,purpose,
+            step.Feedback=="pending" ? "unresolved" : step.Feedback,step.Acknowledged,
+            action.RetryCount??0,action.UnacknowledgedRetries,step.OffsetMs,step.FeedbackMs,
+            step.Distance is >=0 and <=10000 ? step.Distance : before.Distance,
+            action.TargetHealthLossPercent,loss,step.Intervened,_exclusion!=null)
+        {
+            Sequence = sequence, SkillMode = _timeline.SkillMode,
+            SelectionSource = source is "configured" or "discovered" ? source : null
+        });
+    }
+
     private void CaptureEffects(SkillCombatFrame frame)
     {
         if (frame.Effects is not {} e || e.Tick!=frame.GameTick ||
@@ -40,8 +76,13 @@ internal sealed partial class CombatLearningSession
             .Concat(frame.MeleeReadiness.Where(x=>frame.IsMeleeReady(x.Key)).Select(x=>x.Key))
             .Concat(frame.OpeningSkills?.Keys.Where(id=>frame.OpeningKey(id)!=null) ?? [])
             .Where(id=>id!=0).Distinct().Order().Take(96).ToArray();
+        var group = step.Reason is "priority" or "melee" ? _skillGroups.GetValueOrDefault(step.SpellId) : null;
         _timeline.Observations.Add(new(_steps.Count,Capture(frame),ready,RemainingCooldown(frame,step.SpellId))
-            { SubmittedSpellId=step.SpellId, RetryCount=0 });
+            { SubmittedSpellId=step.SpellId, RetryCount=0,
+                SkillGroup=group, RecentSkillLossPercent=group is null ? null :
+                    _recentLoss.Forecast(_classId,_entry,step.MaxHealth,group),
+                RecentLoss=frame.Rogue is {} state && step.Builder!=0 && step.Finisher!=0
+                    ? _recentLoss.Forecast(_entry,state) : null });
     }
 
     internal void RecordRetry(SkillCombatFrame frame,uint spell,uint baselineTick,bool? acknowledged)

@@ -73,7 +73,7 @@ internal static class CombatJourneyTests
         clock.Ms += 440;
         test.Begin(world,foe,false);
         var style = new CombatPreferences(true,Finisher:30);
-        test.ObserveCombat(frame,style);
+        test.RecordPublishedCombat(frame,style);
         Assert(test.SafeToExperiment(frame) && !test.CanExplore, "shadow needs matched observations but cannot intervene");
         Assert(!test.SafeToExperiment(frame with { PlayerHealth = new(55,100) }) &&
             !test.SafeToExperiment(frame with { PlayerHealth = null }), "unhealthy or unknown HP");
@@ -147,7 +147,7 @@ internal static class CombatJourneyTests
                 actual.ObserveWorld(world,HuntState.Acquire);
                 actual.Survey(world,[foe]);
                 actual.Begin(world,foe,false);
-                actual.ObserveCombat(frame,style);
+                actual.RecordPublishedCombat(frame,style);
                 actual.Propose(frame,settings,style);
                 actual.CheckReceipt(frame,true);
                 actual.RogueStep(frame,settings,style,new(1757,RogueAction.Build,"Build",""),true);

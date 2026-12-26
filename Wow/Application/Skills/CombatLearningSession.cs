@@ -15,6 +15,7 @@ internal sealed partial class CombatLearningSession
     private readonly ICombatSink _sink;
     private readonly IAppLogger _logger;
     private readonly TimeProvider _time;
+    private readonly RecentSkillLoss _recentLoss;
     private readonly CombatLearningMode _mode;
     private RogueLearningModel? _model;
     private string? _historyKey;
@@ -27,6 +28,7 @@ internal sealed partial class CombatLearningSession
     private readonly List<CombatStep> _steps = [];
     private readonly Dictionary<Guid, (CombatRecord Record, long Start)> _deferred = [];
     private bool _faulted;
+    internal Action<SkillGameSession,Guid,HuntSkill>? SkillObserved { get; set; }
 
     internal CombatLearningSession(byte classId, ICombatSink sink, IAppLogger logger,
         CombatLearningMode mode, TimeProvider? clock = null, RogueLearningModel? model = null,
@@ -36,6 +38,7 @@ internal sealed partial class CombatLearningSession
         _sink = sink;
         _logger = logger;
         _time = clock ?? TimeProvider.System;
+        _recentLoss = new(_time);
         _mode = mode;
         _scope = owner;
         _historyKey = owner.HasValue ? historyKey : null;
@@ -93,17 +96,17 @@ internal sealed partial class CombatLearningSession
         try
         {
             if (TrySequence(frame,skills,style,out var learned)) return learned;
-            if (!RoguePlanner.CanCompare(frame, skills.Priority, skills.Rogue)) return style;
+            if (!RoguePlanner.CanCompare(frame, skills.Priority, skills.Rogue, out var builder, out var finisher)) return style;
             var s = frame.Rogue!;
-            var prediction = _model.Predict(new(s.Health, s.MaximumHealth, s.Energy, s.Points, 1757, 6760));
-            if (_profile is not null && RoguePlanner.Choose(frame, skills.Priority, skills.Rogue, style).SpellId == 1757)
+            var prediction = _model.Predict(new(s.Health, s.MaximumHealth, s.Energy, s.Points, builder, finisher));
+            if (_profile is not null && RoguePlanner.Choose(frame, skills.Priority, skills.Rogue, style).SpellId == builder)
             {
                 var selected = Decide("melee", "build", ["build", "finish"],
                     $"{s.Points}-{(s.Health - 1)/12}-{s.MaximumHealth/100}-{s.Energy/40}",
-                    SafeToExperiment(frame) && !(prediction.Trusted && prediction.SpellId == 1757));
-                return selected == "finish" ? style with { Advice = new(frame.Session, frame.Target, s, 6760) } : style;
+                    SafeToExperiment(frame) && !(prediction.Trusted && prediction.SpellId == builder));
+                return selected == "finish" ? style with { Advice = new(frame.Session, frame.Target, s, finisher) } : style;
             }
-            if (_mode == CombatLearningMode.Adaptive && prediction is { Trusted: true, SpellId: 6760 })
+            if (_mode == CombatLearningMode.Adaptive && prediction.Trusted && prediction.SpellId == finisher)
                 return style with { Advice = new(frame.Session, frame.Target, s, prediction.SpellId) };
         }
         catch (Exception error) { Fault(error); }
@@ -119,7 +122,7 @@ internal sealed partial class CombatLearningSession
             var baseline = RoguePlanner.Choose(frame, skills.Priority, skills.Rogue, original);
             var builder = skills.Priority.FirstOrDefault(x => RoguePlanner.Identify(x) == RogueAction.Build)?.SpellId ?? 0;
             var finish = skills.Priority.FirstOrDefault(x => RoguePlanner.Identify(x) == RogueAction.Finish)?.SpellId ?? 0;
-            var ready = skills.Priority.Where(x => RoguePlanner.Available(frame, x, skills.Rogue))
+            var ready = skills.Priority.Where(x => original.SpentUtility?.Contains(x.SpellId) != true && RoguePlanner.Available(frame, x, skills.Rogue))
                 .Select(x => x.SpellId).ToArray();
             var prediction = _model?.Predict(new(s.Health, s.MaximumHealth, s.Energy, s.Points, builder, finish));
             var suggestion = prediction?.SpellId ?? 0;
@@ -137,7 +140,8 @@ internal sealed partial class CombatLearningSession
             Append(frame, step);
             if (_steps.Count==index) return;
             RecordSequence(index,step,frame,skills,original);
-            Outcome("melee", decision.SpellId == 6760 ? "finish" : "build", submitted ? "pending" : "blocked");
+            if (decision.Action is RogueAction.Build or RogueAction.Finish)
+                Outcome("melee", decision.Action == RogueAction.Finish ? "finish" : "build", submitted ? "pending" : "blocked");
             Outcome("wait", "strike", submitted ? "pending" : "blocked");
             if (prediction is { } p && (p.SpellId != 0 || s.Points is 2 or 3))
                 Log("combat.learning.decision", new()
@@ -152,15 +156,18 @@ internal sealed partial class CombatLearningSession
         catch (Exception error) { Fault(error); }
     }
 
-    internal void OtherStep(SkillCombatFrame frame, uint spell, string reason)
+    internal void OtherStep(SkillCombatFrame frame, uint spell, string reason, SkillClose? close=null)
     {
         if (!Matches(frame)) return;
         var s = frame.Rogue;
         // A missing combo-point snapshot is not a zero-point decision.
         if (_classId==4 && s is null) _exclusion ??= "missing_rogue_state";
         Append(frame, new(Offset, frame.GameTick, s?.Health ?? frame.EnemyHealth?.Current ?? 0, s?.MaximumHealth ?? frame.EnemyHealth?.Maximum ?? 0, s?.Energy ?? 0,
-            s?.Points ?? 0, 0, 0, spell, 0, spell, reason, "pending")
-            { Candidates = [spell], Distance = frame.RangedStatus(spell)?.Distance ?? frame.TargetDistance ?? frame.MeleeDistance });
+            s?.Points ?? 0, 0, 0, close?.Baseline ?? spell, close?.Suggested ?? 0, spell, reason, "pending")
+            { Candidates = close is null ? [spell] : [close.Baseline,close.Suggested],
+              Intervened = close != null && spell != close.Baseline,
+              Distance = frame.RangedStatus(spell)?.Distance ?? frame.TargetDistance ?? frame.MeleeDistance });
+        if (close != null) Outcome("closer",_skillGroups[spell],"pending");
     }
 
     private void Append(SkillCombatFrame frame, CombatStep step)
@@ -171,11 +178,12 @@ internal sealed partial class CombatLearningSession
         _receipt = null;
         if (_steps.Count >= 128) { _exclusion ??= "step_limit"; return; }
         if (_steps.Count > 0 && _steps[^1].Tick == step.Tick && _steps[^1].SpellId == step.SpellId) return;
+        if (_steps.Count!=0 && _steps[^1].Feedback=="pending") PublishSkill(_target);
         CaptureInput(frame,step);
         _steps.Add(step);
     }
 
-    internal void Feedback(SkillCombatFrame frame, uint spell, string outcome)
+    internal void Feedback(SkillCombatFrame frame, uint spell, string outcome, bool delayedCast=false)
     {
         if (!Matches(frame) || _steps.Count == 0) return;
         var step = _steps[^1];
@@ -189,6 +197,7 @@ internal sealed partial class CombatLearningSession
             {
                 _steps[^1]=step with {Feedback="stale_feedback"};
                 _exclusion ??= "stale_feedback";
+                PublishSkill(_target);
                 ResolveSequence(_steps.Count-1,"interrupted");
             }
             return;
@@ -196,18 +205,22 @@ internal sealed partial class CombatLearningSession
         if (action is not null && action.StepIndex==_steps.Count-1)
         {
             action.After=Capture(frame);
+            action.DelayedCast=delayedCast;
             action.AfterCooldownMs=RemainingCooldown(frame,spell);
         }
         _steps[^1] = step with { Feedback = outcome, AfterHealth = frame.Rogue?.Health ?? frame.EnemyHealth?.Current,
             AfterPoints = frame.Rogue?.Points, AfterEnergy = frame.Rogue?.Energy, FeedbackMs = Offset - step.OffsetMs };
         ResolveSequence(_steps.Count-1,outcome);
-        if (spell is 6760 or 1757)
+        if (_classId != 4 && step.Suggested != 0 && _skillGroups.TryGetValue(spell,out var group))
+            Outcome("closer",group,outcome);
+        if (spell != 0 && (spell == step.Finisher || spell == step.Builder))
         {
-            Outcome("melee", spell == 6760 ? "finish" : "build", outcome);
+            Outcome("melee", spell == step.Finisher ? "finish" : "build", outcome);
             Outcome("wait", "strike", outcome);
         }
         if (frame.BlockedByClaim) _exclusion ??= "claimed";
         if ((frame.Rogue?.Health ?? frame.EnemyHealth?.Current) > step.Health && step.Health > 0) _exclusion ??= "health_increase";
+        PublishSkill(_target);
     }
 
     internal void ObserveChase(SkillCombatFrame frame, int elapsedMs)
@@ -265,6 +278,7 @@ internal sealed partial class CombatLearningSession
             if (outcome == "claimed") _exclusion ??= "claimed";
             if (_steps.Any(x => x.MaxHealth > 0 && x.MaxHealth != max)) _exclusion ??= "health_scale_changed";
             if (_exclusion is not null && _steps.Count != 0) _steps[0] = _steps[0] with { Exclusion = _exclusion };
+            if (_steps.Count!=0 && _steps[^1].Feedback is "pending" or "kill_pending") PublishSkill(target);
             var mixed = _exclusion is not null;
             var record = new CombatRecord(_battleId, _time.GetUtcNow(), _classId, _playerLevel, _entry, _level,
                 max, duration, outcome, mixed, _steps.ToArray());
@@ -274,7 +288,7 @@ internal sealed partial class CombatLearningSession
                 _timeline.HealthLoss = Math.Max(0, initial - final);
             if (defer && _deferred.Count < 16)
                 _deferred[target] = (record with { Timeline = System.Text.Json.JsonSerializer.SerializeToUtf8Bytes(_timeline),
-                    ProfileKey = _profile, ProfileRevision = _revision, ProfileVersion = CombatProgress.BaselineVersion }, _start);
+                    ProfileKey = _profile, ProfileRevision = _revision, ProfileVersion = ProfileVersion }, _start);
             else if (_profile is not null && outcome == "kill" && !mixed)
             {
                 _settling = record;

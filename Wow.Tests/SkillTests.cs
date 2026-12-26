@@ -1283,6 +1283,12 @@ internal static class SkillTests
 
     internal static async Task RogueFeedbackAsync()
     {
+        var book = new SkillCatalog(1, [new(1752,"邪恶攻击",false),new(2098,"刺骨",false)],
+            [new(2,false,SkillBarActionKind.Spell,1752,["D2"]),new(3,false,SkillBarActionKind.Spell,2098,["D3"])]);
+        var automatic = StartupSkillConfiguration.ForClass(new()
+        {
+            AutoHuntEnabled=true, Skills=new() { Enabled=true, SelectionMode=SkillSelectionMode.Automatic }
+        },4,book);
         var baseline = Frame(100) with
         {
             Keys = ImmutableDictionary<uint,string?>.Empty.Add(1752,"D2").Add(2098,"D3"),
@@ -1297,8 +1303,7 @@ internal static class SkillTests
         reader.Error = true;
         Check(await provider.TryCastAsync(published,1752,default) is null && keyboard.Keys.Count == 0);
         var session = new FakeSession(baseline);
-        var rotation = new SkillRotation(new() { Enabled=true, Rogue=new(){Enabled=true},
-            Priority=[new(2098,"刺骨"),new(1752,"邪恶攻击")] }, session, NoOpAppLogger.Instance);
+        var rotation = new SkillRotation(automatic.Skills, session, NoOpAppLogger.Instance);
         async Task Tick(SkillCombatFrame frame)
         {
             session.Frame = frame;

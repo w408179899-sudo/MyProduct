@@ -180,69 +180,64 @@ internal static partial class HuntTests
                 return to == goal ? null : GroundRoute(from, to);
             }
         };
-        var taxi = new TaxiFake(game, false);
+        var taxi = new TaxiFake(game, true);
         var travel = new TaxiTravel(game, taxi, nav, new InMemoryAppLogger(), clock, 800);
-        Task<HuntMove?> Plan() => travel.TryTravelAsync("maintenance", game.World, goal, RouteArrival.Ground(38),
+        var result = await travel.TryTravelAsync("maintenance", game.World, goal, RouteArrival.Ground(38),
             null, HuntMonsterObstacles.Empty, (_, _) => Task.FromResult(true),
-            (_, _, _) => throw new InvalidOperationException("只有站前路不能登机"), default);
-        for (var i = 0; i < 2; i++)
-        {
-            Check(await Plan() == HuntMove.Interrupted && travel.WaitingForRoute, "允许短暂失败恢复");
-            var previous = calls;
-            Check(await Plan() == HuntMove.Interrupted && calls == previous, "等待时不重复选站");
-            clock.Advance(3000);
-        }
-        Check(await Plan() == HuntMove.Blocked && !travel.WaitingForRoute && taxi.Attempts == 0,
-            "连续三次没有落地路线必须交还整备处理，不能无限等待选站");
+            (_, station, _) =>
+            {
+                game.World = game.World with { Position = game.World.Position with { Point = station } };
+                return Task.FromResult(HuntMove.Arrived);
+            }, default);
+        Check(result == HuntMove.Interrupted && calls == 1 && taxi.Tickets.Single() == (1572u, 1573u),
+            "仅有站前路线时仍应先飞往铁炉堡。");
     }
 
     internal static void TaxiBudgetAndRetry()
     {
         var city = TaxiStation.Catalog.Single(s => s.EntryId == 3310);
-        var goal = TaxiStation.Catalog.Single(s => s.EntryId == 12616).Landing with { X = 2500 };
-        var count = 0;
+        var goal = city.Landing;
         var log = new InMemoryAppLogger();
         var nav = new FakeHuntNavigation
         {
-            TravelProbe = (_, token) =>
+            TravelProbe = (position, token) =>
             {
-                if (++count != 1) return;
+                if (log.Entries.Count(e => e.EventName == "leg") > 0) return;
                 Check(token.WaitHandle.WaitOne(1000), "第一候选必须有独立上限");
                 token.ThrowIfCancellationRequested();
             },
             MaintenanceLeg = (from, target, _) => GroundRoute(from, target)
         };
-        var route = PointTaxiRoute.Choose(nav, Position(city.Master), goal, RouteArrival.Ground(2), 800,
-            null, HuntMonsterObstacles.Empty, default, out _, trace: log.Info, purpose: "city_out", pairBudgetMs: 20);
-        Check(route != null && count > 1 && log.Entries.Any(e => e.EventName == "leg" && e.Fields["result"] is "leg_timeout"),
-            "首选超时后继续评估其他落点");
-        using var overall = new CancellationTokenSource();
-        count = 0;
-        nav.TravelProbe = (_, token) =>
-        {
-            if (++count != 2) return;
-            overall.Cancel();
-            token.ThrowIfCancellationRequested();
-        };
-        nav.MaintenanceLeg = (from, target, _) => GroundRoute(from, target, 50000);
-        var kept = PointTaxiRoute.Choose(nav, Position(city.Master), goal, RouteArrival.Ground(2), 800,
-            null, HuntMonsterObstacles.Empty, overall.Token, out _, purpose: "city_out", caller: CancellationToken.None);
-        Check(count == 2 && kept != null, "整轮时间到期仍保留前面可行路线");
+        var field = TaxiStation.Catalog.Single(s => s.EntryId == 3615).Master with { X = 0 };
+        var route = PointTaxiRoute.Choose(nav, Position(field), goal, RouteArrival.Ground(2), 800,
+            null, HuntMonsterObstacles.Empty, default, out _, trace: log.Info, purpose: "city_in", pairBudgetMs: 20);
+        Check(route?.To.EntryId == city.EntryId && log.Entries.Any(e => e.EventName == "leg" && e.Fields["result"] is "leg_timeout"),
+            "最近飞行师寻路超时后尝试另一个起飞站，目的站不变");
         var clock = new Clock();
         var monitor = new HuntProgressMonitor(clock);
         var session = Guid.NewGuid();
         monitor.ObserveWorld(FrameWorld() with { OnTaxi = false });
+        monitor.SetTaxiPlanningBudget(PointTaxiRoute.SelectionBudgetMs);
+        for (int second = 1; second <= 120; second++)
+        {
+            clock.Advance(1000);
+            monitor.ObservePublication(true, session, second);
+            monitor.ObservePublication(false, session, second);
+            Check(monitor.Poll(false) == HuntRecoveryAction.None, "两个候选飞行师各规划一分钟时不应触发原地恢复。");
+        }
+        monitor.SetTaxiPlanningBudget(null);
+        Check(monitor.Poll(false) == HuntRecoveryAction.None, "规划结束后不应补触发原地恢复。");
         for (int i = 1; i <= 80; ++i)
         {
-            monitor.ObservePublication(true, session, i);
-            monitor.ObservePublication(false, session, i);
+            monitor.ObservePublication(true, session, i + 120);
+            monitor.ObservePublication(false, session, i + 120);
             monitor.WaitingForTaxiRoute();
             Check(monitor.Poll(false) == HuntRecoveryAction.None, "等待重算不能重启正常读数的进程");
             clock.Advance(1000);
         }
         for (int i = 0; i < 61; ++i)
         {
-            monitor.ObservePublication(false, session, 80);
+            monitor.ObservePublication(false, session, 200);
             clock.Advance(1000);
         }
         monitor.WaitingForTaxiRoute();

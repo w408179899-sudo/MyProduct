@@ -783,7 +783,7 @@ internal sealed class DmaHuntNavigation(Func<string> readDirectory, INavigationR
         {
             var map = LoadMap(start.MapId);
             var step = ClientGroundNavigation.PlanEscape(GetArchive(budget.Token), start, goal, memory,
-                Clear, Connected, cache, budget.Token, trace);
+                Clear, cache, budget.Token, trace);
             trace["result"] = step?.Kind.ToString() ?? "no_step";
             trace["step"] = step?.Point;
             trace["exit"] = step?.Exit;
@@ -796,15 +796,6 @@ internal sealed class DmaHuntNavigation(Func<string> readDirectory, INavigationR
                 if (reason is null) return true;
                 trace[reason] = trace.TryGetValue(reason, out var n) ? (int)n! + 1 : 1;
                 return false;
-            }
-
-            bool Connected(HuntRoutePoint exit)
-            {
-                var from = start with { Point = exit };
-                if (goal is { } center) return PlanStart(from, center, budget.Token, danger) is not null;
-                return PlanLocal(from, [exit with { X = exit.X + 15 }, exit with { X = exit.X - 15 },
-                    exit with { Y = exit.Y + 15 }, exit with { Y = exit.Y - 15 }], true, budget.Token, danger)
-                    .Any(route => route is { Length: >= 10 });
             }
         }
         catch (OperationCanceledException) when (!token.IsCancellationRequested && budget.IsCancellationRequested)

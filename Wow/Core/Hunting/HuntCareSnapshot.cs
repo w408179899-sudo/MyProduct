@@ -26,6 +26,8 @@ internal sealed record HuntCareSnapshot(SkillGameSession Session, HuntLife Life,
     internal CareChannelTiming? ChannelTiming { get; init; }
     internal ImmutableDictionary<CareAction, SkillReadiness> MendPetReadiness { get; init; } =
         ImmutableDictionary<CareAction, SkillReadiness>.Empty;
+    internal ImmutableDictionary<CareAction, SkillReadiness> HealthSkillReadiness { get; init; } =
+        ImmutableDictionary<CareAction, SkillReadiness>.Empty;
     internal ImmutableDictionary<CareAction, bool> ReadyBagItems { get; init; } = ImmutableDictionary<CareAction, bool>.Empty;
     internal int ObservedActionCount => ReadyKeys.Count + ReadyBagItems.Count;
 
@@ -49,7 +51,7 @@ internal sealed record HuntCareSnapshot(SkillGameSession Session, HuntLife Life,
     internal bool NeedsPlayerRest(CareRestSettings rest) =>
         Player.Health?.Below(rest.BelowHealth) == true || Player.Mana?.Below(rest.BelowMana) == true;
 
-    internal bool ShouldSit(CareRestSettings rest) => Life == HuntLife.Alive && !InCombat && !Casting &&
+    internal bool ShouldRest(CareRestSettings rest) => Life == HuntLife.Alive && !InCombat && !Casting &&
         (NeedsPlayerRest(rest) || LivePetHealth?.Below(rest.BelowPetHealth) == true);
 }
 
@@ -59,5 +61,4 @@ internal interface IHuntCareSession
     async Task<HuntCareSnapshot?> ReadCareFeedbackAsync(SkillGameSession session, CareRule? rule, CareRestSettings? rest,
         CancellationToken token) => await ReadCareAsync(token).ConfigureAwait(false);
     Task<bool> TryCareActionAsync(HuntCareSnapshot expected, CareRule rule, CancellationToken token);
-    Task<bool> TryCarePostureAsync(HuntCareSnapshot expected, CareRestSettings rest, bool sit, CancellationToken token);
 }

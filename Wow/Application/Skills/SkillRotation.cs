@@ -42,6 +42,8 @@ internal sealed partial class SkillRotation(AccountSkillSettings settings, ISkil
         _earlyOpening = -1;
         _finishingThrowSent = false;
         _roguePending = null;
+        _control = null;
+        _spentUtility = null;
         _rogueMisses = null;
         _lastRogueDecision = null;
         _retryAfter.Clear();
@@ -151,7 +153,8 @@ internal sealed partial class SkillRotation(AccountSkillSettings settings, ISkil
             else
             {
                 _attempts.ClearActive();
-                Learning?.Feedback(frame, attempt.SpellId, confirmed ? "confirmed" : "no_effect");
+                Learning?.Feedback(frame, attempt.SpellId, confirmed ? "confirmed" : "no_effect",
+                    delayedCast: attempt.EndTick.HasValue);
                 ReportThrow(attempt, confirmed ? "confirmed" : "no_effect");
                 var fields = new Dictionary<string, object?> { ["spellId"] = attempt.SpellId };
                 if (attempt.Melee || rangedPriority || attempt.Opening && huntOpening)
@@ -329,14 +332,20 @@ internal sealed partial class SkillRotation(AccountSkillSettings settings, ISkil
 
     private Task<SkillCandidate<uint>?> ChooseAsync(SkillCombatFrame frame, IReadOnlyList<ConfiguredSkill> skills,
         bool opening, bool melee, Func<CancellationToken, Task<bool>>? beforeInput, IReadOnlySet<uint>? allowedSpells,
-        CancellationToken token) =>
-        SkillScheduler.RunAsync(skills.Select((skill, order) => new SkillCandidate<uint>(skill.SpellId, order,
-            allowedSpells?.Contains(skill.SpellId) != false && IsReady(frame, skill, opening) &&
-                (opening || !ReleasedThisRound(melee).Contains(skill.SpellId)),
+        CancellationToken token)
+    {
+        bool Eligible(ConfiguredSkill skill) => allowedSpells?.Contains(skill.SpellId) != false &&
+            IsReady(frame, skill, opening) && (opening || !ReleasedThisRound(melee).Contains(skill.SpellId));
+        var close = !opening && skills.Count>1 && CombatStyle.Enabled && CombatStyle.Finisher>0 &&
+            _attack.SelectionMode!=SkillSelectionMode.Manual
+            ? Learning?.ProposeClose(frame,skills.Where(Eligible),melee) : null;
+        return SkillScheduler.RunAsync(skills.Select((skill, order) => new SkillCandidate<uint>(skill.SpellId,
+            close?.Selected==skill.SpellId ? -1 : order, Eligible(skill),
             async cancellation =>
             {
                 if (beforeInput is not null && !await beforeInput(cancellation).ConfigureAwait(false))
                 {
+                    if (close?.Selected==skill.SpellId) Learning?.BlockClose(close);
                     if (melee && skill.SpellId == _attack.Melee[0].SpellId)
                         LogMeleeDecision(frame, SkillReadiness.TargetOrFacingRecheck);
                     else if (!opening && !melee)
@@ -344,15 +353,22 @@ internal sealed partial class SkillRotation(AccountSkillSettings settings, ISkil
                     return false;
                 }
                 var rogueThrow = opening && skill.SpellId == ThrowSpell && _attack.Rogue.Enabled;
+                var proposal = close?.Selected==skill.SpellId ? close : null;
+                var changed = proposal != null && proposal.Selected!=proposal.Baseline;
                 var dispatched = await session.TryCastAsync(frame, skill.SpellId, cancellation, opening: huntOpening && opening,
-                    melee: melee, confirmCast: huntOpening && rogueThrow ? ConfirmOpeningThrow : null).ConfigureAwait(false);
-                if (dispatched is null) return false;
+                    melee: melee, confirmCast: huntOpening && rogueThrow ? ConfirmOpeningThrow :
+                        changed ? observed=>Learning!.RecheckClose(frame,observed,proposal!) : null).ConfigureAwait(false);
+                if (dispatched is null)
+                {
+                    if (proposal!=null) Learning?.BlockClose(proposal);
+                    return false;
+                }
                 Learning?.CheckReceipt(dispatched, session.LastCastAcknowledged);
-                Learning?.OtherStep(dispatched, skill.SpellId, opening ? "opening" : melee ? "melee" : "priority");
+                Learning?.OtherStep(dispatched, skill.SpellId, opening ? "opening" : melee ? "melee" : "priority",proposal);
                 var now = _clock.GetUtcNow();
                 var timestamp = _clock.GetTimestamp();
                 _attempts.Start(new(new(skill.SpellId, opening, melee, dispatched, timestamp,
-                    NoRepeat: rogueThrow),
+                    NoRepeat: rogueThrow || changed),
                     new SkillConfirmationWindow(now, ConfirmationTimeout, _clock, timestamp), now, timestamp), false);
                 if (rogueThrow)
                     Learning?.ThrowFeedback(false, "pending");
@@ -364,6 +380,7 @@ internal sealed partial class SkillRotation(AccountSkillSettings settings, ISkil
                     });
                 return true;
             })).ToArray(), token);
+    }
 
     private void LogMeleeDecision(SkillCombatFrame frame, SkillReadiness reason, uint? pendingSpellId = null)
     {

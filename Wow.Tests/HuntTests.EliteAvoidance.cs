@@ -10,6 +10,132 @@ namespace Wow.Tests;
 
 internal static partial class HuntTests
 {
+    internal static async Task CheckLearnedExitAsync(HuntLossModel model)
+    {
+        foreach (var enabled in new[]{false,true})
+        {
+            // Keep the current opponent out of the neutral aggro cost. Both straight
+            // and bent exits must reach the model for this comparison.
+            var enemy = FreeMonster("current",15,2) with { Target=Scope.Player };
+            var game = FreeGame(enemy,EliteAt(new(25,0,0)));
+            ConfirmTarget(game,enemy);
+            game.World = game.World with { PlayerInCombat=true, Target=game.World.Target with { Defending=true } };
+            var nav = new FakeHuntNavigation
+            {
+                Local = (start,end,_) => Math.Abs(end.Y) < .01m ? GroundRoute(start,end) :
+                    new CoordinateRoute(start.MapId,start.Point,[new(-8,end.Y/2,0),end],
+                        RouteFollower.Distance(start.Point,end)+.5)
+            };
+            var bot = new HuntController(Settings with { Mode=HuntMode.Free },game,NoOpAppLogger.Instance,
+                [],[],new Clock(),nav,combatReposition:true,exitModel:model,applyExitModel:enabled);
+            await bot.TickAsync(default);
+            var exit = bot.TrainingContext().Exit!;
+            Check(exit.Model == model.Revision && exit.Suggested > 0 && exit.Selected == (enabled ? exit.Suggested : 0) &&
+                exit.Options[exit.Selected].Y == (float)game.Moves.Single().Route.Points[^1].Y &&
+                exit.Options[exit.Selected].Turns == (enabled ? 1 : 0),
+                $"shadow vs active learned exit {enabled} {System.Text.Json.JsonSerializer.Serialize(exit)}");
+            game.World = game.World with { Position=Position(game.Moves.Single().Route.Points[^1]),
+                Target=game.World.Target with { Position=new(18,0,0) } };
+            await bot.TickAsync(default);
+            Check(game.Moves.Count == 1 && bot.TrainingContext().Engaged == enemy.Id,"do not immediately chase back into danger");
+        }
+    }
+
+    internal static async Task CombatRepositionAsync()
+    {
+        foreach (var scenario in new[] { "elite", "ordinary", "attacking", "new", "death", "session", "off", "blocked", "patrolBlocked", "preview", "previewTimeout" })
+        {
+            var enemy = FreeMonster("current",15,2,true) with { Target=Scope.Player };
+            var patrol = scenario is "ordinary" or "attacking" or "patrolBlocked" or "preview" or "previewTimeout" ? FreeMonster("patrol",15,30,true) : EliteAt(new(25,0,0));
+            var game = FreeGame(enemy,patrol);
+            ConfirmTarget(game,enemy);
+            game.World = game.World with { Target=game.World.Target with { Defending=true } };
+            var nav = new FakeHuntNavigation();
+            if (scenario is "blocked" or "patrolBlocked") nav.Local = (_,_,_) => null;
+            bool preview=scenario is "preview" or "previewTimeout" or "patrolBlocked";
+            if (scenario=="previewTimeout")
+            {
+                var original=nav.Local;
+                bool delay=true;
+                nav.Local=(start,point,ground)=>
+                {
+                    if (delay) {delay=false;Thread.Sleep(60);}
+                    return original(start,point,ground);
+                };
+            }
+            var clock = new Clock();
+            var bot = new HuntController(Settings with { Mode=HuntMode.Free },game,NoOpAppLogger.Instance,
+                [],[],clock,nav,combatReposition:scenario != "off",collectTargets:true,
+                escapeEnabled:preview,previewRetreat:preview);
+            game.WorldGeneration=Guid.NewGuid();
+            game.LastWorldVersion=1;
+            game.World=game.World with {PlayerHealth=new(90,100),PlayerInCombat=true};
+            bool? continued = null;
+            game.FollowMovement = async (request,keep,token) =>
+            {
+                var context = bot.TrainingContext();
+                Check(context is { LeavingDanger:true, Exit.InCombat:true, Exit.Result:"moving" } &&
+                    context.Exit.Options.Length is >= 1 and <= 6 && context.Exit.Viable >= context.Exit.Options.Length,
+                    "selected route and alternatives");
+                var end = request.Route.Points[^1];
+                var option = context.Exit!.Options[0];
+                Check(option.X == (float)end.X && option.Y == (float)end.Y, "first candidate is the executed exit");
+                clock.Advance(750);
+                Check(await keep(game.World,token),"original pursuer should not cancel the exit");
+                if (scenario == "new") game.Monsters = new(Scope,[enemy,patrol,
+                    FreeMonster("add",15,3) with { Target=Scope.Player }]);
+                if (scenario == "death") game.World = game.World with { Target=game.World.Target with { Health=0 } };
+                if (scenario == "session") game.World = game.World with { Session=Scope with { Player=Guid.NewGuid() } };
+                clock.Advance(750);
+                continued = await keep(game.World,token);
+                return continued.Value ? HuntMove.Arrived : HuntMove.Interrupted;
+            };
+            if (scenario is "ordinary" or "attacking" or "patrolBlocked" or "preview" or "previewTimeout")
+            {
+                if (scenario is "ordinary" or "preview" or "previewTimeout") game.Combat = game.Combat with { GlobalCooldown = true };
+                foreach (var x in new[] { 30,27,24 })
+                {
+                    game.Combat = game.Combat with { GameTick = game.Combat.GameTick + 750 };
+                    game.Monsters = new(Scope,[enemy with {Rank=MonsterRank.Normal},patrol with { Position=new(x,0,0),Rank=MonsterRank.Normal }]){Publication=32-x};
+                    await bot.TickAsync(default);
+                    clock.Advance(750);
+                }
+            }
+            else await bot.TickAsync(default);
+            if (scenario is "ordinary" or "patrolBlocked" or "preview" or "previewTimeout")
+            {
+                var evidence=bot.TrainingContext().Patrol;
+                Check(evidence?.Decision.Decision==(scenario=="patrolBlocked"?"blocked":"route") &&
+                    evidence.Decision.Survey==8 && evidence.Decision.Health==90,"published patrol alternatives "+scenario);
+                var frames=new List<HuntTrainingFrame>();
+                var recorder=new HuntTrainingRecorder(Scope.Player,4,"Collect",frames.Add,bot.TrainingContext,clock,
+                    MonsterAvoidanceSettings.Default,bot.TrainingPolicy(null));
+                recorder.Observe(game.World,game.WorldGeneration,10,false);
+                recorder.Observe(game.World,game.WorldGeneration,11,false);
+                var recorded=HuntTrainingFrame.Unpack(frames[0].Pack());
+                var decision=recorded.PatrolDecision!;
+                Check(scenario switch
+                {
+                    "preview"=>decision.EscapePreview is {Planned:16,Viable:>0,Complete:true},
+                    "patrolBlocked"=>decision.EscapePreview is {Planned:16,Viable:0,Complete:true},
+                    "previewTimeout"=>decision is {PreviewMs:>=50,EscapePreview:null},
+                    _=>decision.PreviewMs==null
+                },"retreat preview "+scenario+" "+decision);
+                Check(recorded.PatrolDecision is {Enemy:>0,Approaching:1} &&
+                    frames.Count(x=>x.PatrolDecision!=null)==1,"record patrol decision once");
+            }
+            if (scenario is "blocked" or "patrolBlocked")
+            {
+                Check(game.Moves.Count == 0 && bot.TrainingContext().Exit == null,"no blind movement");
+                continue;
+            }
+            var completed = scenario is "off" or "new" or "death" or "elite" or "ordinary" or "attacking" or "preview" or "previewTimeout";
+            Check(game.Moves.Count == 1 && continued == completed &&
+                bot.TrainingContext().Exit?.Result == (completed ? "Arrived" : "Interrupted") &&
+                !bot.TrainingContext().LeavingDanger, $"combat reposition {scenario}, moves {game.Moves.Count}");
+        }
+    }
+
     internal static async Task ElitePatrolAsync()
     {
         var elite = EliteAt(new(50, 0, 0));
@@ -330,6 +456,37 @@ internal static partial class HuntTests
         }
     }
 
+    internal static async Task DangerInterruptsActiveDefenseAsync()
+    {
+        var enemy = FreeMonster("近身攻击者", 15, 2, true) with { Target = Scope.Player };
+        var game = FreeGame(enemy);
+        ConfirmTarget(game, enemy);
+        game.World = game.World with { Target = game.World.Target with { Defending = true }, PlayerInCombat = true };
+        game.Combat = Frame(enemy.Id);
+        var nav = new FakeHuntNavigation();
+        var clock = new Clock();
+        var bot = FreeBot(game, clock, nav, Settings with
+        {
+            Mode = HuntMode.Free, MonsterAvoidance = new() { DangerRadius = 80, FloorTolerance = 20 }
+        });
+        await bot.TickAsync(default);
+        Check(game.Spells.Count == 1 && game.Moves.Count == 0, "安全区正常自卫。");
+
+        var elite = EliteAt(new(50, 0, 12)) with { Target = Scope.Player };
+        game.Monsters = new(Scope, [enemy, elite]);
+        var plan = nav.Local;
+        nav.Local = (_, _, _) => null;
+        clock.Advance(750);
+        await bot.TickAsync(default);
+        Check(nav.LocalCalls.Count > 0 && game.Spells.Count == 1, "无出口时也不能回到反击。");
+        nav.Local = plan;
+        clock.Advance(750);
+        await bot.TickAsync(default);
+        Check(game.Moves.Count == 1 && game.Spells.Count == 1 &&
+            RouteFollower.Distance(game.Moves[0].Route.Points[^1], elite.Position!.Value) >= 85,
+            "重新规划并跑到危险圈外。");
+    }
+
     internal static async Task DangerDefenseResumesSafeTravelAsync(bool higherAggressive)
     {
         foreach (var attacksPet in new[] { false, true })
@@ -347,11 +504,11 @@ internal static partial class HuntTests
                 Mode = HuntMode.Free, EnableLoot = false, FreeHunt = new() { Start = new(Scope.Map, destination) }
             });
             await bot.TickAsync(default);
-            Check(game.Spells.Count == 1 && game.Moves.Count == 0, "角色或宝宝遭危险怪攻击时仍然反击。");
+            Check(game.Spells.Count == 0 && game.Moves.Count == 1, "角色或宝宝遭危险怪攻击时优先撤离。");
             game.World = game.World with { Target = game.World.Target with { Health = 0 } };
             game.Monsters = new(Scope, []);
             await bot.TickAsync(default);
-            Check(game.Moves.Count == 1 && game.Moves[0].Route.Points.Last() == destination, "解除威胁后继续去原目的地。");
+            Check(game.Moves.Count == 2 && game.Moves[1].Route.Points.Last() == destination, "解除威胁后继续去原目的地。");
         }
     }
 
@@ -487,7 +644,7 @@ internal static partial class HuntTests
                 return HuntMove.Interrupted;
             };
             await bot.TickAsync(default);
-            Check(continued == false && nav.RecoveryCalls == 0, $"{reason} 中断旧路线，不盲走短步。");
+            Check(continued == (reason == "attack") && nav.RecoveryCalls == 0, $"{reason} 受击继续撤离，路线失效才中断。");
             if (reason != "new") continue;
             game.FollowMovement = null;
             await bot.TickAsync(default);

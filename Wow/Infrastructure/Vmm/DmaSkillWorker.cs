@@ -17,6 +17,29 @@ using Wow.Infrastructure.Paths;
 
 namespace Wow.Infrastructure.Vmm;
 
+// Permissions are resolved once per worker. Each rebuilt controller binds the current
+// models, including models that become available after a bundle switch.
+internal readonly record struct HuntAutomationPolicy(bool Escape, bool Reposition, bool Exit,
+    bool Target, bool Adds, bool Pressure)
+{
+    internal static HuntAutomationPolicy Resolve(CombatLearningMode mode, Func<string,string?> read)
+    {
+        bool adaptive = mode == CombatLearningMode.Adaptive;
+        bool Enabled(string key) => read(key)?.Trim() switch
+        {
+            null or "" => adaptive,
+            "1" => true,
+            _ => false
+        };
+        bool escape = Enabled("WOWWOW_HUNT_ESCAPE");
+        return new(escape, Enabled("WOWWOW_COMBAT_REPOSITION"),
+            adaptive && Enabled("WOWWOW_APPLY_EXIT_MODEL"),
+            adaptive && Enabled("WOWWOW_APPLY_TARGET_MODEL"),
+            adaptive && Enabled("WOWWOW_APPLY_ADDS_MODEL"),
+            adaptive && escape && Enabled("WOWWOW_APPLY_PRESSURE_MODEL"));
+    }
+}
+
 internal sealed class DmaSkillWorker(DeviceProbeGuard guard, string installRoot, IAppLogger logger, INavigationRadarStore? radarMaps = null,
     Func<DmaHuntNavigation>? createHuntNavigation = null, Func<long, int>? readCachePeriod = null, string? npcFile = null,
     IWorkflowStore? workflows = null, int worldRestarts = 0, Action<int>? requestWorldRestart = null,
@@ -65,6 +88,15 @@ internal sealed class DmaSkillWorker(DeviceProbeGuard guard, string installRoot,
                         Mac = address.Mac
                     });
                     keyboard.Motion = automation.MouseMotion;
+                    var learningMode = Environment.GetEnvironmentVariable("WOWWOW_COMBAT_LEARNING")?.Trim().ToLowerInvariant() switch
+                    {
+                        null or "" or "adaptive" => CombatLearningMode.Adaptive,
+                        "shadow" => CombatLearningMode.Shadow,
+                        "collect" => CombatLearningMode.Collect,
+                        _ => CombatLearningMode.Off
+                    };
+                    var policy = HuntAutomationPolicy.Resolve(learningMode, Environment.GetEnvironmentVariable);
+                    var escape = policy.Escape;
                     var reader = new WowSkillReader(vmm,
                         contest: !automation.AutoHuntEnabled || automation.ContestMonster,
                         freeHunt: automation.AutoHuntEnabled,
@@ -74,19 +106,16 @@ internal sealed class DmaSkillWorker(DeviceProbeGuard guard, string installRoot,
                         statusSkills: automation.Skills.Enabled ? automation.Skills.Status : [], requestReconnect: reconnect)
                         {
                             PanelLogger = logger,
-                            ReadPlayerCombat = automation.AutoHuntEnabled && automation.KeepRightMouseDown && automation.ReleaseRightInCombat
+                            EnableRetreat = escape,
+                            ReadPlayerCombat = automation.AutoHuntEnabled && (automation.KeepRightMouseDown && automation.ReleaseRightInCombat ||
+                                escape && automation.Mode == HuntMode.Free)
                         };
                     await using var collector = npcFile is null ? null : new RadarNpcCollector(npcFile, logger);
-                    var learningMode = Environment.GetEnvironmentVariable("WOWWOW_COMBAT_LEARNING")?.Trim().ToLowerInvariant() switch
-                    {
-                        null or "" or "adaptive" => CombatLearningMode.Adaptive,
-                        "shadow" => CombatLearningMode.Shadow,
-                        "collect" => CombatLearningMode.Collect,
-                        _ => CombatLearningMode.Off
-                    };
-                    await using var combatStore = learningMode != CombatLearningMode.Off &&
+                    await using var models = learningMode != CombatLearningMode.Off &&
                         npcFile is not null && Path.GetDirectoryName(npcFile) is { Length: > 0 } sharedDirectory
-                        ? new CombatLearningStore(sharedDirectory, logger) : null;
+                        ? new WorkerModels(sharedDirectory,logger,ModelLibrary.Default) : null;
+                    models?.Start();
+                    var combatStore=models?.Store;
                     reader.RecordCombatDetails = combatStore is not null;
                     CombatLearningSession? learning = null;
                     (SkillGameSession, byte)? learningOwner = null;
@@ -142,7 +171,7 @@ internal sealed class DmaSkillWorker(DeviceProbeGuard guard, string installRoot,
                                 hasEntered = true;
                                 recoveryCharacter = current.CharacterName!;
                                 if (automation is { AutoHuntEnabled: true, CanResolveSkills: false })
-                                    throw new InvalidOperationException("自动挂机需要启用技能释放并配置至少一个技能。");
+                                    throw new InvalidOperationException("请启用技能释放，并配置技能或绑定当前模式支持的快捷栏技能。");
                                 return current;
                             }
 
@@ -222,7 +251,7 @@ internal sealed class DmaSkillWorker(DeviceProbeGuard guard, string installRoot,
                             bool SettingsPending()
                             {
                                 live?.Poll();
-                                return live?.Pending is not null && !session.HasPendingTrade();
+                                return (live?.Pending is not null || models?.Pending==true) && !session.HasPendingTrade();
                             }
 
                             async Task<AccountAutomationSettings> ResolveCharacterSkillsAsync(CancellationToken ct)
@@ -238,19 +267,24 @@ internal sealed class DmaSkillWorker(DeviceProbeGuard guard, string installRoot,
                                     }
                                     var setup = automation with { HunterEnabled = classId == 3 };
                                     await session.ConfigureAutomationAsync(setup, ct).ConfigureAwait(false);
-                                    var catalog = classId == 4 ? await session.ReadStartupCatalogAsync(ct).ConfigureAwait(false) : null;
+                                    var catalog = classId == 4 || classId == 3 && setup.Skills.SelectionMode != SkillSelectionMode.Manual
+                                        ? await session.ReadStartupCatalogAsync(ct).ConfigureAwait(false) : null;
                                     if (catalog is not null && catalog.Session != character.Session) continue;
                                     var selected = StartupSkillConfiguration.ForClass(automation, classId, catalog);
                                     logger.Info("skill.startup.class", new Dictionary<string, object?>
                                     {
                                         ["hunter"] = selected.HunterEnabled, ["classId"] = classId, ["rogue"] = selected.Skills.Rogue.Enabled,
+                                        ["selectionMode"] = selected.Skills.SelectionMode.ToString(),
+                                        ["discovered"] = selected.Skills.Discovered.ToArray(),
                                         ["priority"] = selected.Skills.Priority.Select(s => s.SpellId).ToArray()
                                     });
                                     if (selected.AutoHuntEnabled && !selected.HasSkillWork)
-                                        throw new InvalidOperationException("自动挂机需要启用技能释放并配置至少一个技能。");
+                                        throw new InvalidOperationException("请启用技能释放，并配置技能或绑定当前模式支持的快捷栏技能。");
                                     // Reuse the published catalog that resolved the configured spell ranks for every class.
-                                    var resolved = await StartupSkillConfiguration.ResolveAsync(selected, session.ReadStartupCatalogAsync,
-                                            logger, ct, published => catalog = published).ConfigureAwait(false);
+                                    var startup = catalog;
+                                    var resolved = await StartupSkillConfiguration.ResolveAsync(selected,
+                                        startup == null ? session.ReadStartupCatalogAsync : _ => Task.FromResult(startup),
+                                        logger, ct, published => catalog = published).ConfigureAwait(false);
                                     if (catalog is not null && catalog.Session != character.Session) continue;
                                     if (combatStore is not null && resolved.AutoHuntEnabled)
                                     {
@@ -287,7 +321,17 @@ internal sealed class DmaSkillWorker(DeviceProbeGuard guard, string installRoot,
                                         if (resolved.AutoHuntEnabled) reconcile = false;
                                     }
                                     cancellationToken.ThrowIfCancellationRequested();
-                                    if (live?.Pending is not { } change || !authorized()) return;
+                                    if (!authorized()) return;
+                                    if (models?.Pending==true)
+                                    {
+                                        await ReleaseForTransitionAsync(cancellationToken).ConfigureAwait(false);
+                                        await models.ApplyAsync().ConfigureAwait(false);
+                                        combatStore=models.Store;
+                                        learning=null;
+                                        learningOwner=null;
+                                        continue;
+                                    }
+                                    if (live?.Pending is not { } change) return;
                                     await ReleaseForTransitionAsync(cancellationToken).ConfigureAwait(false);
                                     var run = change.Configuration;
                                     var next = run.Automation;
@@ -354,9 +398,85 @@ internal sealed class DmaSkillWorker(DeviceProbeGuard guard, string installRoot,
                                 }
                                 reportActivity?.Invoke("等待数据");
                                 using var huntNavigation = createHuntNavigation?.Invoke();
-                                await new HuntController(runAutomation, game, logger, excludedNames, priorities,
+                                var controller = new HuntController(runAutomation, game, logger, excludedNames, priorities,
                                         navigation: huntNavigation, actions: actions, maintenance: game, bagExpansion: game,
                                         reportActivity: reportActivity, learning: learning,
+                                        combatReposition: policy.Reposition,
+                                        escapeEnabled: reader.EnableRetreat,
+                                        previewRetreat: Environment.GetEnvironmentVariable("WOWWOW_RETREAT_PREVIEW")=="1",
+                                        routeLossModel: learningOwner!=null && learningMode is (CombatLearningMode.Adaptive or CombatLearningMode.Shadow)
+                                            ? HuntLossModel.RouteLossModel : null,
+                                        switchRiskModel: learningMode is CombatLearningMode.Adaptive or CombatLearningMode.Shadow
+                                            ? HuntLossModel.SwitchRiskModel : null,
+                                        switchTrial: Environment.GetEnvironmentVariable("WOWWOW_SWITCH_TRIAL") == "1",
+                                        applySwitchRisk: learningMode == CombatLearningMode.Adaptive &&
+                                            Environment.GetEnvironmentVariable("WOWWOW_APPLY_SWITCH_RISK") == "1",
+                                        routeTrial: learningMode==CombatLearningMode.Adaptive &&
+                                            Environment.GetEnvironmentVariable("WOWWOW_ROUTE_TRIAL")=="1",
+                                        waitForPull: learningMode==CombatLearningMode.Adaptive && combatStore!=null &&
+                                            Environment.GetEnvironmentVariable("WOWWOW_HUNT_TRAINING")!="0" &&
+                                            Environment.GetEnvironmentVariable("WOWWOW_PULL_WAIT")=="1",
+                                        pullPredictor: HuntLossModel.PullPredictor,
+                                        applyPull: Environment.GetEnvironmentVariable("WOWWOW_APPLY_PULL_MODEL")=="1",
+                                        moveForPull: Environment.GetEnvironmentVariable("WOWWOW_PULL_MOVE")=="1",
+                                        shiftPredictor: HuntLossModel.ShiftPredictor,
+                                        applyShift: Environment.GetEnvironmentVariable("WOWWOW_APPLY_SHIFT_MODEL")=="1",
+                                        compareReturnWait: Environment.GetEnvironmentVariable("WOWWOW_COMPARE_RETURN_WAIT")=="1",
+                                        returnTrial: Environment.GetEnvironmentVariable("WOWWOW_RETURN_TRIAL")=="1",
+                                        applyReturn: Environment.GetEnvironmentVariable("WOWWOW_APPLY_RETURN_MODEL")=="1",
+                                        returnModel: learningMode is (CombatLearningMode.Adaptive or CombatLearningMode.Shadow)
+                                            ? HuntLossModel.ReturnModel : null,
+                                        respawnModel: learningMode is (CombatLearningMode.Adaptive or CombatLearningMode.Shadow)
+                                            ? HuntLossModel.RespawnModel : null,
+                                        applyRespawn: Environment.GetEnvironmentVariable("WOWWOW_APPLY_RESPAWN_MODEL")=="1",
+                                        placeModel: learningMode is (CombatLearningMode.Adaptive or CombatLearningMode.Shadow)
+                                            ? HuntLossModel.PlaceModel : null,
+                                        applyPlace: Environment.GetEnvironmentVariable("WOWWOW_APPLY_PLACE_MODEL")=="1",
+                                        legModel: reader.EnableRetreat && learningMode is (CombatLearningMode.Adaptive or CombatLearningMode.Shadow)
+                                            ? HuntLossModel.LegModel : null,
+                                        applyLeg: Environment.GetEnvironmentVariable("WOWWOW_APPLY_LEG_MODEL")=="1",
+                                        trailModel: reader.EnableRetreat && learningMode is (CombatLearningMode.Adaptive or CombatLearningMode.Shadow)
+                                            ? HuntLossModel.TrailModel : null,
+                                        applyTrail: Environment.GetEnvironmentVariable("WOWWOW_APPLY_TRAIL_MODEL")=="1",
+                                        packMove: learningMode==CombatLearningMode.Adaptive &&
+                                            Environment.GetEnvironmentVariable("WOWWOW_PACK_LIMIT")=="2" &&
+                                            HuntLossModel.PackModel!=null,
+                                        chainPull: Environment.GetEnvironmentVariable("WOWWOW_CHAIN_LIMIT")=="2" &&
+                                            HuntLossModel.CapacityModel!=null && HuntLossModel.FinishModel!=null,
+                                        applySafeTime: learningMode==CombatLearningMode.Adaptive &&
+                                            Environment.GetEnvironmentVariable("WOWWOW_APPLY_SAFE_TIME")=="1",
+                                        applyPressureModel: policy.Pressure,
+                                        supplementPressureSurvey: combatStore != null &&
+                                            Environment.GetEnvironmentVariable("WOWWOW_HUNT_TRAINING") != "0" &&
+                                            Environment.GetEnvironmentVariable("WOWWOW_PRESSURE_SURVEY") == "1",
+                                        collectTargets: combatStore != null && Environment.GetEnvironmentVariable("WOWWOW_HUNT_TRAINING") != "0",
+                                        targetClass: learningOwner?.Item2 ?? 0,
+                                        targetModel: learningOwner != null && learningMode is (CombatLearningMode.Adaptive or CombatLearningMode.Shadow)
+                                            ? HuntLossModel.TargetModel : null,
+                                        approachModel: learningOwner!=null && learningMode is (CombatLearningMode.Adaptive or CombatLearningMode.Shadow)
+                                            ? HuntLossModel.ApproachModel : null,
+                                        areaTrial: learningMode==CombatLearningMode.Adaptive &&
+                                            Environment.GetEnvironmentVariable("WOWWOW_AREA_TRIAL")=="1",
+                                        areaRecording: ()=>game.Training!=null,
+                                        areaModel: learningOwner!=null && learningMode is (CombatLearningMode.Adaptive or CombatLearningMode.Shadow)
+                                            ? HuntLossModel.AreaModel : null,
+                                        cycleModel: learningOwner!=null && learningMode is (CombatLearningMode.Adaptive or CombatLearningMode.Shadow)
+                                            ? HuntLossModel.CycleModel : null,
+                                        clearanceModel: learningOwner!=null && learningMode is (CombatLearningMode.Adaptive or CombatLearningMode.Shadow)
+                                            ? HuntLossModel.ClearanceModel : null,
+                                        clearanceTrial: learningMode==CombatLearningMode.Adaptive &&
+                                            Environment.GetEnvironmentVariable("WOWWOW_CLEARANCE_TRIAL")=="1",
+                                        cycleTrial: learningMode==CombatLearningMode.Adaptive &&
+                                            Environment.GetEnvironmentVariable("WOWWOW_CYCLE_TRIAL")=="1",
+                                        applyApproach: learningMode==CombatLearningMode.Adaptive &&
+                                            Environment.GetEnvironmentVariable("WOWWOW_APPLY_APPROACH_MODEL")=="1",
+                                        applyTargetModel: HuntLossModel.TargetModel?.Model == HuntLossModel.Adds
+                                            ? policy.Adds : policy.Target,
+                                        retreatModel: reader.EnableRetreat && learningMode is (CombatLearningMode.Adaptive or CombatLearningMode.Shadow)
+                                            ? HuntLossModel.RetreatModel : null,
+                                        exitModel: learningMode is CombatLearningMode.Adaptive or CombatLearningMode.Shadow
+                                            ? HuntLossModel.ExitModel : null,
+                                        applyExitModel: policy.Exit,
                                         onKillConfirmed: () =>
                                         {
                                             stall.Observe(TimeSpan.Zero, progressed: true);
@@ -364,8 +484,49 @@ internal sealed class DmaSkillWorker(DeviceProbeGuard guard, string installRoot,
                                             onKillConfirmed();
                                         }, taxi: game, progressMonitor: stall.Progress,
                                         observeIdle: collector is null ? null :
-                                            (frame, ct) => collector.IdleAsync(frame, session.ReadCampNpcsAsync, ct), workflows: workflows, settingsPending: SettingsPending)
-                                    .RunAsync(authorized, cancellationToken).ConfigureAwait(false);
+                                            (frame, ct) => collector.IdleAsync(frame, session.ReadCampNpcsAsync, ct), workflows: workflows, settingsPending: SettingsPending);
+                                if (combatStore is not null && learningOwner is { } owner &&
+                                    CombatLearningStore.Profile(learningAccount, owner.Item1.Player, owner.Item2,
+                                        owner.Item2==4 ? CombatProgress.BaselineVersion : CombatProgress.BuiltInVersion) is { } scope &&
+                                    Environment.GetEnvironmentVariable("WOWWOW_HUNT_TRAINING") != "0")
+                                {
+                                    var roleKey = CombatLearningStore.Profile(learningAccount,owner.Item1.Player,owner.Item2,"hunt-role-v1");
+                                    if (runAutomation.Mode==HuntMode.Free && roleKey!=null)
+                                        controller.ResumePlaces(owner.Item1,combatStore.RestorePlacesAsync(scope,roleKey,
+                                            owner.Item2,owner.Item1.Map,DateTimeOffset.UtcNow,cancellationToken));
+                                    var pressureModel = learningMode is CombatLearningMode.Adaptive or CombatLearningMode.Shadow
+                                        ? HuntLossModel.PressurePredictor : null;
+                                    game.PressureMonitor = new(owner.Item2,runAutomation.EffectiveMonsterAvoidance.DangerLevelDifference,
+                                        pressureModel,TimeProvider.System,runAutomation.Care);
+                                    var capacity=learningMode is CombatLearningMode.Adaptive or CombatLearningMode.Shadow
+                                        ? HuntLossModel.CapacityModel : null;
+                                    var finish=learningMode is CombatLearningMode.Adaptive or CombatLearningMode.Shadow
+                                        ? HuntLossModel.FinishModel : null;
+                                    var pack=learningMode is CombatLearningMode.Adaptive or CombatLearningMode.Shadow
+                                        ? HuntLossModel.PackModel : null;
+                                    var patrol=learningMode is CombatLearningMode.Adaptive or CombatLearningMode.Shadow
+                                        ? HuntLossModel.PatrolModel : null;
+                                    var cycle=learningMode is CombatLearningMode.Adaptive or CombatLearningMode.Shadow
+                                        ? HuntLossModel.CycleModel : null;
+                                    var approach=learningMode is CombatLearningMode.Adaptive or CombatLearningMode.Shadow
+                                        ? HuntLossModel.ApproachModel : null;
+                                    var switchRisk = learningMode is CombatLearningMode.Adaptive or CombatLearningMode.Shadow
+                                        ? HuntLossModel.SwitchRiskModel : null;
+                                    var trainingPolicy=controller.TrainingPolicy(pressureModel) with { SwitchRiskModel = switchRisk?.Revision };
+                                    var routeLoss=trainingPolicy.RouteLossModel!=null
+                                        ? HuntLossModel.RouteLossModel : null;
+                                    var clearance=trainingPolicy.ClearanceModel!=null
+                                        ? HuntLossModel.ClearanceModel : null;
+                                    game.Training = new(owner.Item1.Player, owner.Item2, learningMode.ToString(),
+                                        frame => combatStore.RecordHunt(scope, frame,roleKey), controller.TrainingContext,
+                                        TimeProvider.System, runAutomation.EffectiveMonsterAvoidance,
+                                        trainingPolicy with { CapacityModel=capacity?.Revision, FinishModel=finish?.Revision,
+                                            PackModel=pack?.Revision,ApproachModel=approach?.Revision,CycleModel=cycle?.Revision,PatrolModel=patrol?.Revision },capacity,finish,pack,approach,cycle,patrol,clearance,routeLoss,
+                                        switchRiskModel: switchRisk);
+                                    if (learning!=null) learning.SkillObserved=game.Training.Skill;
+                                }
+                                try { await controller.RunAsync(authorized, cancellationToken).ConfigureAwait(false); }
+                                finally { if (learning!=null) learning.SkillObserved=null; }
                             }
                         }
                         finally
@@ -388,12 +549,23 @@ internal sealed class DmaSkillWorker(DeviceProbeGuard guard, string installRoot,
     internal static CombatLearningSession StartLearning(CombatLearningStore store, IAppLogger log,
         CombatLearningMode mode, Guid accountId, SkillGameSession owner, byte classId)
     {
-        var version = CombatProgress.BaselineVersion;
+        var version = classId==4 ? CombatProgress.BaselineVersion : CombatProgress.BuiltInVersion;
         var key = CombatLearningStore.Profile(accountId, owner.Player, classId, version);
         var state = key is null || mode is CombatLearningMode.Off or CombatLearningMode.Collect
             ? default : store.Restore(key);
         var control = key is null ? (Revision:0L,Frozen:true) : store.Control(key);
         var frozen = control.Frozen;
+        if (classId==4 && key!=null && control.Revision==0 && mode is CombatLearningMode.Adaptive or CombatLearningMode.Shadow)
+        {
+            var compatible=store.Profiles(accountId).FirstOrDefault(p=>p.ClassId==4 && p.Key!=key &&
+                p.Version.StartsWith(CombatEvolution.Version+"-",StringComparison.Ordinal) &&
+                p.Key==CombatLearningStore.Profile(accountId,owner.Player,classId,p.Version));
+            if(compatible!=null)
+            {
+                state=(0,compatible.State);
+                frozen|=compatible.Frozen;
+            }
+        }
         var history = classId == 4 && mode is CombatLearningMode.Adaptive or CombatLearningMode.Shadow
             ? store.Resume(accountId, owner.Player) : default;
         var session = new CombatLearningSession(classId, store, log, mode, model: history.Model,

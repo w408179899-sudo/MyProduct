@@ -80,7 +80,7 @@ internal static class StormwindTravelTests
             Choose(field, IronforgeMaintenance.Flight, "city_in") is not { From.EntryId: 523, To.EntryId: 1573 } ||
             Choose(IronforgeMaintenance.Flight, field, "city_out") is not { From.EntryId: 1573, To.EntryId: 523 } ||
             Choose(master, field, "city_out") is not { From.EntryId: 352, To.EntryId: 523 } ||
-            Choose(field, master, "maintenance") is not null)
+            Choose(field, master, "maintenance") is not { From.EntryId: 523, To.EntryId: 352 })
             throw new InvalidOperationException("固定路线应独立选择往返航线。");
     }
 

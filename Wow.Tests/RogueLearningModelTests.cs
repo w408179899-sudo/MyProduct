@@ -43,7 +43,17 @@ internal static class RogueLearningModelTests
         Check(winner is { Trusted: true, SpellId: 6760, BuildCount: 20, FinishCount: 20 } &&
             winner.BuildMs > winner.FinishMs, "matched favorable outcomes");
         Check(!cold.Predict(s with { Points = 3 }).Trusted && !cold.Predict(s with { Health = 160 }).Trusted &&
-            !cold.Predict(s with { Finisher = 2098 }).Trusted, "leak to unrelated context");
+            !cold.Predict(s with { Finisher = s.Builder }).Trusted, "leak to unrelated context");
+        foreach (var (builder,finisher) in new[] { (1758u,6761u), (900001u,900002u) })
+        {
+            var renamed = s with { Builder=builder, Finisher=finisher };
+            var transferred = cold.Predict(renamed);
+            Check(transferred.Trusted && transferred.SpellId==finisher, "apply learned role to current binding");
+            var step = eligible with { Builder=builder, Finisher=finisher, SpellId=builder,
+                Candidates=[builder,finisher] };
+            Check(RogueLearningModel.TrainingRows([step],350).Single().SpellId==builder,
+                "rank-independent training admission");
+        }
         foreach (var ms in new[] { -2, 0, double.NaN, double.PositiveInfinity, 999_999 })
             cold.Observe(s, s.Builder, ms);
         cold.Observe(s, 123, 1000);

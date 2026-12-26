@@ -12,11 +12,13 @@ internal readonly record struct RoguePrediction(uint SpellId, bool Trusted, int 
 // and auto-attacks. Observational differences do not identify damage or causal effects.
 internal sealed class RogueLearningModel
 {
+    // These are the serialized arm labels in existing v2 checkpoints, never a binding filter.
     private const uint Build = 1757, Finish = 6760;
     internal const string ModelName = "rogue-linear-v2";
     internal const string ResourceName = "Wow.RogueBaseline.json";
     private const int Version = 2, MaxSamples = 10_000_000;
     internal const int CapMs = 8000;
+    internal const int MinimumArmSamples = 8;
     private readonly record struct Cell(int Points, int Health, int Maximum, int Energy, uint Spell);
     private readonly record struct Stats(int Count, double Mean, double M2)
     {
@@ -120,7 +122,7 @@ internal sealed class RogueLearningModel
     }
 
     private static bool Valid(RogueObservation s) =>
-        s is { Builder: Build, Finisher: Finish, Points: >= 0 and <= 5, Energy: >= 0 and <= 200,
+        s.Builder != s.Finisher && s is { Builder: > 0, Finisher: > 0, Points: >= 0 and <= 5, Energy: >= 0 and <= 200,
             Health: > 0, MaximumHealth: > 0 and <= 10000000 } && s.Health <= s.MaximumHealth;
 
     // Fixed partition bounds the working set. Keep energy gaps and the two-point
@@ -131,8 +133,8 @@ internal sealed class RogueLearningModel
 
     internal static bool Accepts(RogueObservation state, uint spellId, double remainingMs) =>
         Valid(state) && remainingMs is > 0 and <= 60000 &&
-        (spellId == Finish && state.Points > 0 && state.Energy >= 35 ||
-         spellId == Build && state.Points < 5 && state.Energy >= 45);
+        (spellId == state.Finisher && state.Points > 0 && state.Energy >= 35 ||
+         spellId == state.Builder && state.Points < 5 && state.Energy >= 45);
 
     // The trainer and the live worker must select the same set of actions from every battle.
     internal static IEnumerable<(RogueObservation State, uint SpellId, uint Tick, long RemainingMs)> TrainingRows(
@@ -152,7 +154,7 @@ internal sealed class RogueLearningModel
             if (!Accepts(state, s.SpellId, ms)) continue;
             // A forced action is not a comparison. Exclude it from cells which can affect a choice.
             if (s.Points is 2 or 3 && s.Health <= 48 && s.Energy >= 45 &&
-                (s.Candidates.Length != 2 || !s.Candidates.Contains(Build) || !s.Candidates.Contains(Finish))) continue;
+                (s.Candidates.Length != 2 || !s.Candidates.Contains(s.Builder) || !s.Candidates.Contains(s.Finisher))) continue;
             if (seen.Add(s.Tick)) yield return (state, s.SpellId, s.Tick, ms);
         }
     }
@@ -160,9 +162,9 @@ internal sealed class RogueLearningModel
     public void Observe(RogueObservation state, uint spellId, double remainingMs)
     {
         if (!Accepts(state, spellId, remainingMs) || Samples >= MaxSamples) return;
-        var key = Key(state, spellId);
+        var key = Key(state, spellId == state.Builder ? Build : Finish);
         var ms = Math.Min(remainingMs, CapMs);
-        (spellId == Build ? _builder : _finisher).Train(state, ms);
+        (spellId == state.Builder ? _builder : _finisher).Train(state, ms);
         _cells[key] = _cells.GetValueOrDefault(key).Next(ms);
         Samples++;
     }
@@ -174,11 +176,11 @@ internal sealed class RogueLearningModel
         var f = _cells.GetValueOrDefault(Key(state, Finish));
         var buildMs = _builder.Predict(state);
         var finishMs = _finisher.Predict(state);
-        var choice = b.Count == 0 || f.Count == 0 ? 0u : buildMs < finishMs ? Build : Finish;
+        var choice = b.Count == 0 || f.Count == 0 ? 0u : buildMs < finishMs ? state.Builder : state.Finisher;
         var reason = choice == 0 ? "missing_arm" :
             state.Points is not (2 or 3) || state.Energy < 45 || state.Health > 48 ||
             state.Health > state.MaximumHealth / 5 || state.MaximumHealth is < 200 or >= 400 ? "outside_window" :
-            Math.Min(b.Count, f.Count) < 8 ? "sparse" :
+            Math.Min(b.Count, f.Count) < MinimumArmSamples ? "sparse" :
             (buildMs - finishMs) * (b.Mean - f.Mean) <= 0 || Math.Abs(buildMs - finishMs) <= 100 ? "disagreement" :
             Math.Abs(b.Mean - f.Mean) <= 100 + 2 * Math.Sqrt(b.VarianceOfMean + f.VarianceOfMean)
                 ? "uncertain" : "supported";
@@ -187,6 +189,10 @@ internal sealed class RogueLearningModel
 
     public static RogueLearningModel Load()
     {
+#if WINDOWS
+        if (Wow.Core.Hunting.ModelLibrary.Current?.Files.GetValueOrDefault("Combat") is {} bytes)
+            return Read(new MemoryStream(bytes,false));
+#endif
         using var stream = typeof(RogueLearningModel).Assembly.GetManifestResourceStream(ResourceName);
         return stream is null ? new() : Read(stream);
     }

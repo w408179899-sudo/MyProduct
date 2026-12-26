@@ -15,7 +15,7 @@ internal static partial class Program
     {
         var language = UiText.Language;
         var previousContext = SynchronizationContext.Current;
-        using var ui = new WindowsFormsSynchronizationContext();
+        var ui = FormContext.Value;
         try
         {
             foreach (var locale in new[] { UiText.Chinese, UiText.English })
@@ -112,6 +112,8 @@ internal static partial class Program
                 grid.CurrentCell = grid.Rows.Cast<DataGridViewRow>().Single(r => ((AccountProfile)r.Tag!).Id == id)
                     .Cells["account"];
                 grid.Rows[grid.CurrentRow!.Index].Selected = true;
+                // Shown starts an asynchronous load, just like clicking Refresh later.
+                SynchronizationContext.SetSynchronizationContext(ui);
                 monitor.PerformClick();
                 PumpUntil(() => manager.OwnedForms.Any(f => f.Name == "combatLearning"));
                 var form = manager.OwnedForms.Single(f => f.Name == "combatLearning");
@@ -122,6 +124,8 @@ internal static partial class Program
                 var refresh = Find<Button>(form, "combatRefresh");
                 PumpUntil(() => export.Enabled && Find<ComboBox>(form, "combatProfiles").Items.Count == 1);
                 var training=Find<Button>(form,"combatTrainingExport");
+                var hunt=Find<Button>(form,"huntTrainingExport");
+                Require(hunt.Enabled && hunt.Visible && hunt.Right<=hunt.Parent!.ClientSize.Width);
                 Require(training.Enabled && training.Visible && training.Right<=training.Parent!.ClientSize.Width);
                 var battles = Find<ComboBox>(form, "combatRecent");
                 Require(battles.Items.Count == 2 && battles.Text.Contains("4600"));

@@ -17,22 +17,35 @@ internal sealed partial class HuntController
     private async Task<HuntMove> MoveToPlannedPointAsync(HuntWorld frame, HuntRoutePoint point, decimal reach,
         Func<HuntWorld, CancellationToken, Task<bool>> keepMoving, CancellationToken token, Action<HuntWorld>? observeArrival = null,
         bool useStairNavigation = false, bool preciseEnd = true, bool ignoreDanger = false, decimal navigationReach = .85m,
-        bool recoverStationApproach = false)
+        bool recoverStationApproach = false, MaintenanceTrip? returningTrip = null)
     {
         if (navigation is null) return HuntMove.Blocked;
-        var monsterObstacles = await ReadMovementMonsterObstaclesAsync(frame, token, ignoreDanger).ConfigureAwait(false);
+        var generation=game.WorldGeneration;
+        var monsterObstacles = returningTrip!=null ? HuntMonsterObstacles.Empty :
+            await ReadMovementMonsterObstaclesAsync(frame, token, ignoreDanger).ConfigureAwait(false);
         if (monsterObstacles is null) return HuntMove.Interrupted;
         var liveObstacles = monsterObstacles;
         monsterObstacles = WithBlocks(monsterObstacles);
         var observedAt = _clock.GetTimestamp();
-        var route = PlanPointGround(frame, point, reach, monsterObstacles, token, useStairNavigation, recoverStationApproach);
+        CoordinateRoute? Plan(HuntMonsterObstacles limits) =>
+            PlanPointGround(frame, point, reach, limits, token, useStairNavigation, recoverStationApproach);
+        var route = recoverStationApproach ? PlanTaxiWalk(() => Plan(monsterObstacles)) : Plan(monsterObstacles);
+        if (returningTrip != null)
+            TraceReturn(returningTrip, frame, point, "station_plan", route is null ? "no_route" : "planned",
+                route: route, started: observedAt);
         if (route is null || route.MapId != frame.Position.MapId || monsterObstacles.Blocks(route))
             return MonstersBlockGroundRoute(frame, point, reach, liveObstacles, route, token, useStairNavigation, recoverStationApproach)
                 ? HuntMove.Interrupted : HuntMove.Blocked;
 
         var current = await game.ReadWorldAsync(token).ConfigureAwait(false);
         if (current.Session != frame.Session || current.Life != HuntLife.Alive ||
-            PathRecordingBuffer.Distance(current.Position.Point, route.Start) > 1.5) return HuntMove.Interrupted;
+            PathRecordingBuffer.Distance(current.Position.Point, route.Start) > 1.5)
+        {
+            if (returningTrip != null)
+                TraceReturn(returningTrip, current, point, "station_check", current.Session != frame.Session ?
+                    "session_changed" : current.Life != HuntLife.Alive ? "not_alive" : "route_start_changed", route: route);
+            return HuntMove.Interrupted;
+        }
         if (route.Waypoints.Count == 0)
         {
             observeArrival?.Invoke(current);
@@ -48,9 +61,13 @@ internal sealed partial class HuntController
         if (State == HuntState.Approach && settings.SmoothNavigation && request.SmoothGround is not null)
             request = request with { SmoothPursuit = true };
         var progress = new HuntRouteProgress(WithBlocks);
-        var guard = GuardMovementAgainstMonsterGroups(current, keepMoving,
-            (next, observed) => !progress.Blocks(next, observed), observedAt, ignoreDanger);
+        if (returningTrip != null && generation != game.WorldGeneration) return HuntMove.Interrupted;
+        var guard = returningTrip != null ? keepMoving :
+            GuardMovementAgainstMonsterGroups(current, keepMoving,
+                (next, observed) => !progress.Blocks(next, observed), observedAt, ignoreDanger);
+        if (returningTrip != null) TraceReturn(returningTrip, current, point, "station_walk", "started", route: route);
         var moved = await MoveAsync(current, progress.Track(request), guard, token).ConfigureAwait(false);
+        if (returningTrip != null) TraceReturn(returningTrip, current, point, "station_result", moved.ToString(), route: route);
         if (recoverStationApproach && moved == HuntMove.Blocked && _blockedHeading is not null &&
             route.IsPlannedLeg(progress.NextPoint))
             return await TryRecoverNavigationAsync(current, point, keepMoving, token, ignoreDanger: ignoreDanger)
@@ -109,18 +126,175 @@ internal sealed partial class HuntController
     }
 
     private (HuntRoutePoint Point, DateTimeOffset Until)? _preferredExit;
+    private DateTimeOffset _nextReposition;
+    private readonly ElitePatrol _combatPatrol = new();
+    private HuntMonsters? _lastCombatSurvey;
+    private HuntMonsterObstacles? _lastCombatHazards;
+    private Guid _lastCombatEnemy;
+    private DateTimeOffset _combatSurveyAt;
+    private DateTimeOffset _holdExitUntil;
 
-    private async Task<bool> TryLeaveDangerCircleAsync(HuntWorld frame, HuntMonsterObstacles obstacles, CancellationToken token)
+    private HuntMonsterObstacles CombatHazards(HuntWorld frame, HuntMonsters survey, Guid enemy)
+    {
+        var now = _clock.GetUtcNow();
+        if (_lastCombatEnemy == enemy && ReferenceEquals(_lastCombatSurvey, survey) && _lastCombatHazards != null)
+        {
+            if (now - _combatSurveyAt <= TimeSpan.FromSeconds(2)) return _lastCombatHazards;
+            // A held publication must not keep a stale patrol projection alive.
+            return HuntMonsterObstacles.From(survey.Units.Where(u => u.Id != enemy).ToArray(),
+                frame.PlayerLevel, IsFreeHunt, _monsterAvoidance);
+        }
+        _combatSurveyAt = now;
+        // The engaged enemy follows the player. Do not let its own circle close every exit.
+        var other = survey.Units.Where(u => u.Id != enemy).ToArray();
+        var actual = HuntMonsterObstacles.From(other, frame.PlayerLevel, IsFreeHunt, _monsterAvoidance);
+        _lastCombatSurvey = survey;
+        _lastCombatEnemy = enemy;
+        return _lastCombatHazards = _combatPatrol.Observe(frame,other,actual,_monsterAvoidance,
+            now,includeOrdinary:true);
+    }
+
+    private PatrolObservation? _patrolObservation;
+    private DateTimeOffset _nextRetreatPreview;
+    private DateTimeOffset _nextRouteTrial;
+    private bool CanTrialRoute=>routeTrial && previewRetreat && combatReposition && escapeEnabled &&
+        collectTargets && settings.Mode==HuntMode.Free && targetClass>0 && learning?.AllowsTrail==true &&
+        routeLossModel is {Model:PatrolDecision.RouteLossFamily,Revision:not null};
+
+    private async Task<bool> TryRouteTrialAsync(HuntWorld frame,PatrolObservation observation,CancellationToken token)
+    {
+        if (!CanTrialRoute || areaRecording?.Invoke()!=true || _clock.GetUtcNow()<_nextRouteTrial ||
+            frame.Target.Id!=observation.Enemy || !frame.Target.Defending || frame.Target.BlockedByClaim ||
+            frame.Target.MaximumHealth is not >0 || frame.Target.Health<=0 ||
+            frame.PlayerInCombat!=true || frame.Life!=HuntLife.Alive || frame.PlayerCastingOrChanneling ||
+            _skills.HasPendingAction || frame.OnTaxi==true || _retreat!=null || _recoverAfterRetreat ||
+            _clock.GetUtcNow()<_nextRetreat || settingsPending?.Invoke()==true ||
+            game.WorldGeneration!=observation.Generation || game.LastWorldVersion!=observation.Decision.World ||
+            _clock.GetUtcNow().ToUnixTimeMilliseconds()-observation.Decision.At is <0 or >500 ||
+            observation.Decision.EscapePreview is not {Complete:true,ClearSeparation:>0,Pursuers:1}) return false;
+        var decision=observation.Decision with {RouteLoss=observation.Decision.ScoreRoute(targetClass,routeLossModel!)};
+        var id=Guid.NewGuid();
+        var draw=new EscapeTrial(id,CycleDecision.Switch(id),100d*frame.Target.Health/frame.Target.MaximumHealth.Value);
+        if (!draw.Valid(decision)) return false;
+        _nextRouteTrial=_clock.GetUtcNow().AddSeconds(30);
+        _patrolObservation=observation with {Decision=decision with {Trial=draw}};
+        return draw.Applied && await TickRetreatAsync(frame,token,_patrolObservation).ConfigureAwait(false);
+    }
+
+    private PatrolObservation PreviewRetreat(PatrolObservation observation,HuntWorld frame,HuntMonsters survey,
+        HuntMonsterObstacles hazards,CancellationToken token)
+    {
+        if (!previewRetreat || !escapeEnabled || _clock.GetUtcNow()<_nextRetreatPreview ||
+            frame.PlayerInCombat!=true || frame.Life!=HuntLife.Alive || _retreat!=null ||
+            settingsPending?.Invoke()==true || survey.Units.Any(u=>u.Position==null || u.Level is not >0 || u.Rank==null))
+            return observation;
+        var chasing=RetreatPlanner.Pursuers(frame,survey);
+        if (!chasing.Contains(observation.Enemy)) return observation;
+        var positions=RetreatPlanner.Positions(frame,survey,chasing).Select(x=>x.Point).ToArray();
+        if (positions.Length!=chasing.Count) return observation;
+        _nextRetreatPreview=_clock.GetUtcNow().AddSeconds(10);
+        using var limit=CancellationTokenSource.CreateLinkedTokenSource(token);
+        var timer=System.Diagnostics.Stopwatch.StartNew();
+        limit.CancelAfter(50);
+        RetreatPlan? plan=null;
+        try
+        {
+            var terrain=WithBlocks(HuntMonsterObstacles.Empty);
+            var danger=RetreatPlanner.Hazards(frame,survey,chasing,_monsterAvoidance)
+                .Concat(hazards.Circles.Where(c=>c.Predicted)).ToArray();
+            var targets=RetreatPlanner.Goals(frame.Position.Point,0);
+            var routes=navigation!.PlanLocal(frame.Position,targets,true,limit.Token,terrain);
+            limit.Token.ThrowIfCancellationRequested();
+            var ranked=RetreatPlanner.Rank(frame.Position,routes,terrain,danger,positions,null,null).ToArray();
+            if (routes.Count==targets.Length && game.WorldGeneration==observation.Generation &&
+                game.LastWorldVersion==observation.Decision.World && !limit.IsCancellationRequested)
+                plan=DescribeRetreat(observation.Decision.World,survey,routes.Count,ranked,chasing.Count,positions.Length);
+        }
+        catch (OperationCanceledException) when (!token.IsCancellationRequested && limit.IsCancellationRequested) {}
+        token.ThrowIfCancellationRequested();
+        var elapsed=timer.ElapsedMilliseconds;
+        return observation with {Decision=observation.Decision with
+            {PreviewMs=elapsed,EscapePreview=elapsed<=50?plan:null}};
+    }
+
+    private PatrolObservation? ObservePatrol(HuntWorld frame,HuntMonsters survey,HuntMonsterObstacles hazards)
+    {
+        var generation=game.WorldGeneration;
+        var version=game.LastWorldVersion;
+        if (!collectTargets || generation==Guid.Empty || version<=0 || survey.Publication<=version ||
+            survey.Incomplete || survey.Contacts.Count!=0 || survey.Units.Count>24 ||
+            frame.PlayerHealth is not {Current:>0,Maximum:>0} health || health.Current>health.Maximum ||
+            hazards.Patrols.Count==0 || _patrolObservation is {} prior && prior.Generation==generation &&
+            prior.Decision.Survey>=survey.Publication) return null;
+        var point=frame.Position.Point;
+        var approaching=hazards.Patrols.Count(p=>p.Approaches(point) ||
+            p.Project().Any(c=>HuntMonsterObstacles.Intersects(point,point,c)));
+        if (approaching==0) return null;
+        var covered=hazards.CoversDanger(point);
+        var decision=new PatrolDecision(version,survey.Publication,_clock.GetUtcNow().ToUnixTimeMilliseconds(),
+            frame.Position.MapId,0,100d*health.Current/health.Maximum,approaching,covered,escapeEnabled,
+            covered?"pending":"continue",null,null,null);
+        return _patrolObservation=new(generation,_engaged,decision);
+    }
+
+    private async Task<bool> TryRepositionAsync(HuntWorld frame, CancellationToken token)
+    {
+        if (navigation == null || !IsFreeHunt || frame.Target.Id != _engaged ||
+            !frame.Target.Eligible || frame.PlayerCastingOrChanneling || frame.OnTaxi == true ||
+            _maintenanceTrip != null || _recoveryState != null ||
+            _clock.GetUtcNow() < _nextReposition) return false;
+        _nextReposition = _clock.GetUtcNow() + MovingScanInterval;
+        var survey = await game.ReadMonstersInSessionAsync(frame.Session,token).ConfigureAwait(false);
+        if (survey?.Session != frame.Session) return false;
+        learning?.Survey(frame,survey.Units);
+        if (survey.Units.Any(u => u.Id != _engaged && frame.IsDefenseTarget(u))) return false;
+        var hazards = CombatHazards(frame,survey,_engaged);
+        var patrol=ObservePatrol(frame,survey,hazards);
+        if (patrol!=null) patrol=_patrolObservation=PreviewRetreat(patrol,frame,survey,hazards,token);
+        if (!hazards.CoversDanger(frame.Position.Point))
+            return patrol!=null && await TryRouteTrialAsync(frame,patrol,token).ConfigureAwait(false);
+        if (_skills.HasPendingAction)
+        {
+            var combat = await game.ReadAsync(token).ConfigureAwait(false);
+            if (combat.Session != frame.Session || combat.Target != _engaged) return true;
+            await _skills.TickAsync(combat, token, allowedSpells: NoSpells, allowPriority: false).ConfigureAwait(false);
+            // A pending acknowledgement prevents a new cast, but is not an active cast.
+            if (combat.CastingSpell != 0 || combat.ChannelSpell != 0) return true;
+        }
+        return await TryLeaveDangerCircleAsync(frame,hazards,token,_engaged,patrol).ConfigureAwait(false);
+    }
+
+    private async Task<bool> TryLeaveDangerCircleAsync(HuntWorld frame, HuntMonsterObstacles obstacles,
+        CancellationToken token, Guid following = default,PatrolObservation? patrol=null)
     {
         var preferred = _preferredExit is { } prior && prior.Until > _clock.GetUtcNow() ? prior.Point : (HuntRoutePoint?)null;
         _preferredExit = null;
         if (!obstacles.CoversDanger(frame.Position.Point)) return false;
+        var inCombat = following != Guid.Empty || frame.PlayerInCombat == true || _engaged != Guid.Empty;
+        if (following == Guid.Empty && (_engaged != Guid.Empty || _nominated != Guid.Empty))
+            ResetEngagement();
         if (navigation is null) return true;
         var planning = WithBlocks(obstacles);
         var exit = new DangerExit(frame.Position.Point, planning);
         var routes = navigation.PlanLocal(frame.Position, exit.Destinations, true, token, exit.Limits(planning));
-        if (exit.Choose(frame.Position.MapId, routes, planning, preferred) is { } route)
+        var options = new List<(CoordinateRoute Route, ExitOption Option)>();
+        var choice=exit.Choose(frame.Position.MapId,routes,planning,preferred,options);
+        if (patrol!=null && patrol.Generation==game.WorldGeneration)
         {
+            _patrolObservation=patrol with {Decision=patrol.Decision with
+            {
+                Decision=choice==null?"blocked":"route",Planned=routes.Count,Viable=options.Count,
+                SafeRoutes=options.Count(o=>o.Option.Along==0 && o.Option.AtExit==0)
+            }};
+        }
+        if (choice is {} route)
+        {
+            var best = options.OrderBy(x => x.Option.Along).ThenBy(x => x.Option.AtExit)
+                .ThenBy(x => x.Option.Cost).Take(6).ToArray();
+            var candidates = best.Select(x => x.Option).ToArray();
+            var suggestion = exitModel?.Suggest(candidates,inCombat) ?? 0;
+            var selected = applyExitModel ? suggestion : 0;
+            if (selected != 0) route = best[selected].Route;
             var end = route.Waypoints[^1];
             var risk = DangerExit.Risk(route.Start, route.Waypoints, 0, planning);
             var current = await game.ReadWorldAsync(token).ConfigureAwait(false);
@@ -138,13 +312,18 @@ internal sealed partial class HuntController
             async Task<bool> ContinueExit(HuntWorld next, CancellationToken cancellation)
             {
                 if (next.Session != frame.Session || next.Life != HuntLife.Alive) return StopExit("session_or_life");
-                if (next.Target is { Defending: true, Eligible: true, Health: > 0 }) return StopExit("defense");
+                if (following != Guid.Empty && (next.Target.Id != following || next.Target.Health <= 0 ||
+                    !next.Target.Eligible || next.Target.BlockedByClaim || !next.Target.Defending ||
+                    next.PlayerCastingOrChanneling || next.OnTaxi == true))
+                    return StopExit("target_changed");
                 if (_clock.GetUtcNow() < nextScan) return true;
                 nextScan = _clock.GetUtcNow() + MovingScanInterval;
                 var survey = await ReadNearbySnapshotAsync(next, cancellation).ConfigureAwait(false);
                 if (survey?.Session != frame.Session) return StopExit("session_or_life");
-                if (HasPriorityCombatTarget(next, survey.Units)) return StopExit("defense");
-                var observed = MonsterObstacles(next, survey.Units);
+                if (following != Guid.Empty && survey.Units.Any(u => u.Id != following && next.IsDefenseTarget(u)))
+                    return StopExit("defense");
+                var observed = following == Guid.Empty ? MonsterObstacles(next, survey.Units) :
+                    CombatHazards(next,survey,following);
                 if (!DangerExit.SafeEnd(end, observed)) return StopExit("exit_buffer");
                 if (progress.Blocks(next, exit.Limits(observed))) return StopExit("route_blocked");
                 var remaining = progress.ExitRisk(next, observed);
@@ -152,26 +331,50 @@ internal sealed partial class HuntController
                 risk = remaining;
                 return true;
             }
-            var moved = await ContinueExit(current, token).ConfigureAwait(false)
-                ? await MoveAsync(current, request, ContinueExit, token, recoveryStep: true).ConfigureAwait(false)
-                : (HuntMove?)null;
+            HuntMove? moved = null;
+            _exitSession = current.Session;
+            _exitDecision = new(Guid.NewGuid(),inCombat,routes.Count,options.Count,candidates,"moving",null)
+                { Selected=selected, Suggested=suggestion, Model=exitModel?.Revision };
+            if (await ContinueExit(current, token).ConfigureAwait(false))
+            {
+                _leavingDanger = true;
+                try { moved = await MoveAsync(current, request, ContinueExit, token, recoveryStep: true).ConfigureAwait(false); }
+                finally { _leavingDanger = false; }
+            }
+            _exitDecision = _exitDecision with { Result = moved?.ToString() ?? "before_move", Reason = stopReason };
             logger.Info("hunt.navigation.danger_exit", new Dictionary<string, object?>
             {
                 ["mapId"] = route.MapId, ["startX"] = route.Start.X, ["startY"] = route.Start.Y,
                 ["targetX"] = end.X, ["targetY"] = end.Y, ["length"] = route.Length,
+                ["model"] = exitModel?.Revision, ["suggestedIndex"] = suggestion, ["selectedIndex"] = selected,
+                ["combatTransfer"] = inCombat, ["viable"] = options.Count,
                 ["dangerCount"] = obstacles.Circles.Count(c => c.IsDanger),
                 ["patrolCount"] = obstacles.Patrols.Count, ["footOfSlope"] = route.AtFootOfSlope,
                 ["alongRisk"] = risk.Along, ["exitRisk"] = risk.AtExit, ["priorExit"] = preferred.HasValue,
                 ["result"] = moved?.ToString() ?? "before_move", ["reason"] = stopReason
             });
             if (moved == HuntMove.Interrupted && stopReason is null) _preferredExit = (end, _clock.GetUtcNow().AddSeconds(3));
+            if (following != Guid.Empty)
+            {
+                if (moved is HuntMove.Arrived or HuntMove.Interrupted)
+                    _holdExitUntil = _clock.GetUtcNow().AddSeconds(3);
+                return true;
+            }
             if (moved != HuntMove.Blocked) return true;
             frame = await game.ReadWorldAsync(token).ConfigureAwait(false);
             if (frame.Session != current.Session || frame.Life != HuntLife.Alive ||
                 await ReadMovementMonsterObstaclesAsync(frame, token).ConfigureAwait(false) is not { } latest ||
                 !latest.CoversDanger(frame.Position.Point)) return true;
         }
-        await TryRecoverNavigationAsync(frame, goal: null, DefenseMovementGuard(), token).ConfigureAwait(false);
+        if (following != Guid.Empty) return false;
+        _leavingDanger = true;
+        try
+        {
+            await TryRecoverNavigationAsync(frame, goal: null,
+                (next, _) => Task.FromResult(next.Session == frame.Session && next.Life == HuntLife.Alive), token)
+                .ConfigureAwait(false);
+        }
+        finally { _leavingDanger = false; }
         return true;
     }
 
@@ -286,7 +489,9 @@ internal sealed partial class HuntController
         _nextNavigationRecovery = _clock.GetUtcNow() + ExplorationRetry;
         var origin = await game.ReadWorldAsync(token).ConfigureAwait(false);
         if (origin.Session != frame.Session || origin.Life != frame.Life) return HuntMove.Interrupted;
-        var monsterObstacles = await ReadMovementMonsterObstaclesAsync(origin, token, ignoreDanger).ConfigureAwait(false);
+        var returning = _maintenanceTrip?.Phase == MaintenancePhase.Return && ignoreDanger;
+        var monsterObstacles = returning ? HuntMonsterObstacles.Empty :
+            await ReadMovementMonsterObstaclesAsync(origin, token, ignoreDanger).ConfigureAwait(false);
         if (monsterObstacles is null) return HuntMove.Interrupted;
         var heading = _blockedHeading;
         _blockedHeading = null;
@@ -341,7 +546,7 @@ internal sealed partial class HuntController
         tried.Enqueue(current.Position.Point);
         tried.Enqueue(anchor);
         while (tried.Count > 12) tried.Dequeue();
-        var guard = GuardMovementAgainstMonsterGroups(current, keepMoving,
+        var guard = returning ? keepMoving : GuardMovementAgainstMonsterGroups(current, keepMoving,
             (next, observed) => !observed.Blocks(next.Position.Point, anchor), ignoreDanger: ignoreDanger);
         var request = route.ToWalkRequest();
         var preciseStep = sideStep is not null || startStep is not null;

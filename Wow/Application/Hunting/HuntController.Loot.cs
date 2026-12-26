@@ -54,7 +54,8 @@ internal sealed partial class HuntController
         }
     }
 
-    private async Task<bool> TryPendingLootAsync(HuntWorld frame, LootQueue queue, bool bestEffort, CancellationToken token)
+    private async Task<bool> TryPendingLootAsync(HuntWorld frame, LootQueue queue, bool bestEffort, CancellationToken token,
+        HuntMonsters? survey=null)
     {
         // Pet assistance can end between selecting a live enemy and engaging it.
         // Leave fresh corpses queued for distance ordering after combat.
@@ -78,7 +79,7 @@ internal sealed partial class HuntController
             if (queue.Pending.Count == 0) return false;
             var pending = bestEffort
                 ? queue.TakeAt(Math.Max(0, queue.Pending.FindIndex(pending => pending.Target == frame.Target.Id)))
-                : await TakeNearestLootAsync(frame, queue, token).ConfigureAwait(false);
+                : await TakeNearestLootAsync(frame, queue, survey, token).ConfigureAwait(false);
             queue.Active = new(pending.Target) { QueueSize = queue.Pending.Count + 1 };
         }
         var attempt = queue.Active;
@@ -126,7 +127,7 @@ internal sealed partial class HuntController
                 continue;
             }
 
-            RecordConfirmedKill(target);
+            RecordConfirmedKill(target,frame,corpse.Position);
             if (settings.EnableLoot) queue.Enqueue(target, corpse.Position);
             _returnAfterFight |= settings.ReturnHomeAfterCombat && settings.Mode == HuntMode.Stationary;
         }
@@ -165,7 +166,7 @@ internal sealed partial class HuntController
         }
     }
 
-    private async Task<PendingLoot> TakeNearestLootAsync(HuntWorld frame, LootQueue queue, CancellationToken token)
+    private async Task<PendingLoot> TakeNearestLootAsync(HuntWorld frame, LootQueue queue, HuntMonsters? survey, CancellationToken token)
     {
         var nearest = 0;
         var bestDistance = double.PositiveInfinity;
@@ -199,6 +200,27 @@ internal sealed partial class HuntController
                 bestDistance = distance;
                 nearest = index;
             }
+        }
+        if (bestRank==1 && queue.Pending.Count>1 && queue.Pending[nearest].Position is { } original &&
+            survey is {Incomplete:false,Contacts.Count:0} && survey.Session==frame.Session &&
+            _maintenanceTrip==null && _recoveryState==null && frame.PeaceConfirmed &&
+            !frame.LocalPets.Any(p=>p.InCombat) && ActiveRespawnZones(frame) is {Length:>0} warnings &&
+            HuntMonsterObstacles.ForBreak(survey) is { } current)
+        {
+            var here=frame.Position.Point;
+            var clear=current.WithForecasts(warnings.ToList());
+            int alternate=-1;
+            double limit=Math.Min(25,bestDistance+5);
+            for (int i=0;i<queue.Pending.Count;i++)
+            {
+                if (i==nearest || queue.Pending[i].Position is not { } other || clear.CoversDanger(other) ||
+                    clear.Blocks(here,other) || Math.Abs(here.Z-other.Z)>_monsterAvoidance.FloorTolerance) continue;
+                var distance=PathRecordingBuffer.Distance(here,other);
+                if (distance>limit || !ClearLootLine(frame.Position,other,token)) continue;
+                alternate=i;
+                limit=distance;
+            }
+            if (alternate>=0 && AvoidRespawn(frame,Guid.NewGuid(),"loot","order",original)) nearest=alternate;
         }
         return queue.TakeAt(nearest);
     }

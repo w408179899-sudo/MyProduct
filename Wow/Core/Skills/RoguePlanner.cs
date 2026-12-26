@@ -23,8 +23,11 @@ internal sealed record RogueSettings
     };
 }
 
-internal sealed record RogueState(int Energy, int Maximum, int Points, long Health, long MaximumHealth, bool SliceActive);
-internal enum RogueAction { Unknown, Riposte, Shank, Slice, Finish, Build }
+internal sealed record RogueState(int Energy, int Maximum, int Points, long Health, long MaximumHealth, bool SliceActive)
+{
+    internal uint? TargetCast { get; init; } = 0;
+}
+internal enum RogueAction { Unknown, Kick, Evade, Escape, Sprint, Gouge, Riposte, Shank, Slice, Expose, Finish, Build, Attack }
 internal readonly record struct RogueDecision(uint SpellId, RogueAction Action, string Reason, string Skipped,
     string? Preference = null);
 internal sealed record RogueAdvice(SkillGameSession Session, Guid Target, RogueState State, uint SpellId)
@@ -36,26 +39,36 @@ internal sealed record RogueAdvice(SkillGameSession Session, Guid Target, RogueS
 
 internal static class RoguePlanner
 {
-    internal static ConfiguredSkill[] BoundSkills(SkillCatalog catalog) => catalog.Learned
-        .Where(skill => !skill.Pet && catalog.Slots.Any(slot => !slot.PetBar && slot.Kind == SkillBarActionKind.Spell &&
-            slot.Id == skill.SpellId && !slot.Keys.IsDefaultOrEmpty))
-        .Select(skill => new ConfiguredSkill(skill.SpellId, skill.Name))
-        .Where(skill => Identify(skill) != RogueAction.Unknown).OrderBy(Identify).DistinctBy(skill => skill.SpellId).ToArray();
+    internal static ConfiguredSkill[] BoundSkills(SkillCatalog catalog) => catalog.BoundPlayerSkills()
+        .Where(skill => skill.SpellId != 2764)
+        .OrderBy(skill => Identify(skill) == RogueAction.Unknown ? int.MaxValue : (int)Identify(skill)).ToArray();
 
     // The catalog supplies the actual rank and binding. Custom ranks can have different IDs.
-    internal static RogueAction Identify(ConfiguredSkill skill) => skill.SpellId switch
+    internal static RogueAction Identify(ConfiguredSkill skill) => skill.Name.Trim() switch
     {
-        1752 => RogueAction.Build,
-        2098 => RogueAction.Finish,
-        14251 => RogueAction.Riposte,
-        5171 => RogueAction.Slice,
-        _ => skill.Name switch
+        "凿击" or "Gouge" => RogueAction.Gouge,
+        "脚踢" or "Kick" => RogueAction.Kick,
+        "闪避" or "Evasion" => RogueAction.Evade,
+        "疾跑" or "Sprint" => RogueAction.Sprint,
+        "破甲" or "Expose Armor" => RogueAction.Expose,
+        "邪恶攻击" or "Sinister Strike" => RogueAction.Build,
+        "刺骨" or "剔骨" or "Eviscerate" => RogueAction.Finish,
+        "还击" or "Riposte" => RogueAction.Riposte,
+        "刺击" or "Shank" => RogueAction.Shank,
+        "切割" or "Slice and Dice" => RogueAction.Slice,
+        _ => skill.SpellId switch
         {
-            "邪恶攻击" or "Sinister Strike" => RogueAction.Build,
-            "刺骨" or "剔骨" or "Eviscerate" => RogueAction.Finish,
-            "还击" or "Riposte" => RogueAction.Riposte,
-            "刺击" or "Shank" => RogueAction.Shank,
-            "切割" or "Slice and Dice" => RogueAction.Slice,
+            1776 or 1777 or 8629 or 11285 or 11286 => RogueAction.Gouge,
+            1766 or 1767 or 1768 or 1769 => RogueAction.Kick,
+            5277 => RogueAction.Evade,
+            2983 => RogueAction.Sprint,
+            8647 => RogueAction.Expose,
+            20589 => RogueAction.Escape,
+            MeleeStart.Spell => RogueAction.Attack,
+            1752 or 1757 => RogueAction.Build,
+            2098 or 6760 => RogueAction.Finish,
+            14251 => RogueAction.Riposte,
+            5171 => RogueAction.Slice,
             _ => RogueAction.Unknown
         }
     };
@@ -69,15 +82,15 @@ internal static class RoguePlanner
             // Failed sequence advice must not be interpreted as the older two-point predictor.
             if (!MatchesSequence(frame, sequence) || sequence.SpellId == original.SpellId ||
                 !SequenceCandidates(frame, priority, rules, style, original).Contains(sequence.SpellId)) return original;
-            var action = SequenceAction(sequence.SpellId);
+            var action = Identify(priority.First(skill => skill.SpellId == sequence.SpellId));
             return new(sequence.SpellId, action, action.ToString(), "", "learned_sequence");
         }
         // Both the initial selection and the provider's final published frame pass here.
         // Never displace a reserved execute, opener, defensive ability, or an explicit wait.
-        if (style.Advice is not { SpellId: 6760 } advice || !style.Enabled || style.Finisher <= 0 ||
+        if (style.Advice is not { } advice || !style.Enabled || style.Finisher <= 0 ||
             frame.Session != advice.Session || frame.Target != advice.Target || frame.Rogue != advice.State ||
-            original is not { Action: RogueAction.Build, SpellId: 1757 } ||
-            !CanCompare(frame, priority, rules)) return original;
+            original.Action != RogueAction.Build || !CanCompare(frame, priority, rules, out var builder, out var finisher) ||
+            original.SpellId != builder || advice.SpellId != finisher) return original;
         return new(advice.SpellId, RogueAction.Finish, "Finish", "", "learned_finish");
     }
 
@@ -94,12 +107,13 @@ internal static class RoguePlanner
             advanced && before.Health>48 && after.Energy-before.Energy is 1 or 2 &&
             before.Energy/20==after.Energy/20 && after==before with {Energy=after.Energy});
 
-    // Use only ranks with verified combo-point feedback. The ordinary planner can still
+    // Use only spells with a feedback path. The ordinary planner can still
     // recognize a custom rank by name without automatically authorizing a trial with it.
     private static RogueAction SequenceAction(uint spell) => spell switch
     {
         1752 or 1757 => RogueAction.Build,
         2098 or 6760 => RogueAction.Finish,
+        14251 => RogueAction.Riposte,
         _ => RogueAction.Unknown
     };
 
@@ -131,16 +145,15 @@ internal static class RoguePlanner
             frame.GameTick == 0 || frame.Cooldowns.IsDefault || frame.TargetDistance is not (>= 0 and <= reach) ||
             frame.Rogue is not { Points: >= 1 and <= 4, Health: > 0 } s || s.Energy > s.Maximum ||
             s.Health > s.MaximumHealth || s.Health <= (long)rules.DamagePerPoint * s.Points ||
-            baseline.Action is not (RogueAction.Build or RogueAction.Finish) ||
-            baseline.Action != SequenceAction(baseline.SpellId)) return [];
+            baseline.Action is not (RogueAction.Build or RogueAction.Finish)) return [];
 
         var candidates = new List<uint>(4);
         bool build = false, finish = false;
         foreach (var skill in priority)
         {
             var id = skill.SpellId;
-            var action = SequenceAction(id);
-            if (action == RogueAction.Unknown || action != Identify(skill) || candidates.Contains(id) ||
+            var action = Identify(skill);
+            if (action is not (RogueAction.Build or RogueAction.Finish) && id != 14251 || candidates.Contains(id) ||
                 !Available(frame, skill, rules) || string.IsNullOrWhiteSpace(frame.ReadyKey(id)) ||
                 frame.RangedStatus(id) is not { Reason: SkillReadiness.Ready, Distance: >= 0 and <= reach,
                     BlockingCooldown: null } || frame.Cooldowns.Any(row => row.Blocks(frame.GameTick, id, 0))) continue;
@@ -151,7 +164,12 @@ internal static class RoguePlanner
             build |= action == RogueAction.Build;
             finish |= action == RogueAction.Finish;
         }
-        return build && finish && candidates[0] == baseline.SpellId ? candidates.ToArray() : [];
+        if (candidates.Count == 0 || candidates[0] != baseline.SpellId) return [];
+        // A reactive strike is a short-lived alternative to building, never to a reserved finish.
+        if (baseline.Action == RogueAction.Build && candidates.Contains(14251u))
+            return [baseline.SpellId, 14251u];
+        candidates.Remove(14251u);
+        return build && finish ? candidates.ToArray() : [];
     }
 
     internal static bool RecheckSequence(SkillCombatFrame expected, SkillCombatFrame observed,
@@ -178,45 +196,84 @@ internal static class RoguePlanner
             before.All(id => expected.ReadyKey(id) == observed.ReadyKey(id));
     }
 
-    internal static bool CanCompare(SkillCombatFrame frame, IReadOnlyList<ConfiguredSkill> priority, RogueSettings rules)
+    internal static bool CanCompare(SkillCombatFrame frame, IReadOnlyList<ConfiguredSkill> priority, RogueSettings rules) =>
+        CanCompare(frame, priority, rules, out _, out _);
+
+    internal static bool CanCompare(SkillCombatFrame frame, IReadOnlyList<ConfiguredSkill> priority, RogueSettings rules,
+        out uint builder, out uint finisher)
     {
+        builder = finisher = 0;
         if (!rules.Enabled || rules.DamagePerPoint <= 0 || rules.BuilderCost != 45 || rules.FinisherCost != 35 ||
             frame.BlockedByClaim || frame.Target == Guid.Empty ||
             frame.Rogue is not { Points: 2 or 3, Health: > 0 and <= 48, MaximumHealth: >= 200 and < 400, Energy: >= 45 } state ||
             state.Points >= rules.FinishAt || state.Health > state.MaximumHealth / 5 ||
-            state.Health <= (long)rules.DamagePerPoint * state.Points ||
-            priority.Count != 2 || priority[0].SpellId != 6760 || priority[1].SpellId != 1757 ||
-            Identify(priority[0]) != RogueAction.Finish || Identify(priority[1]) != RogueAction.Build)
-            return false;
-        return Ready(6760) && Ready(1757);
+            state.Health <= (long)rules.DamagePerPoint * state.Points) return false;
+
+        // Keep the configured finisher-before-builder order, ignoring only inactive utilities.
+        foreach (var skill in priority)
+        {
+            var role = Identify(skill);
+            if (finisher == 0 && role == RogueAction.Finish) finisher = skill.SpellId;
+            else if (builder == 0 && role == RogueAction.Build)
+            {
+                if (finisher == 0) return false;
+                builder = skill.SpellId;
+            }
+            else if (Available(frame, skill, rules)) return false;
+        }
+        return builder != 0 && finisher != builder && Ready(finisher) && Ready(builder);
 
         bool Ready(uint spell) => frame.ReadyKey(spell) is not null &&
             frame.RangedStatus(spell) is null or { Reason: SkillReadiness.Ready };
     }
 
-    private static int EnergyCost(RogueAction action, RogueSettings rules) => action switch
+    internal static int EnergyCost(RogueAction action, RogueSettings rules) => action switch
     {
         RogueAction.Finish => rules.FinisherCost,
         RogueAction.Build => rules.BuilderCost,
         RogueAction.Shank => rules.ShankCost,
         RogueAction.Riposte => 10,
-        RogueAction.Slice => 25,
+        RogueAction.Gouge => 45,
+        RogueAction.Kick or RogueAction.Expose or RogueAction.Slice => 25,
         _ => 0
     };
+
+    // Both proposal and final input recheck use the same published combat state.
+    private static bool Situation(SkillCombatFrame frame, uint id, RogueAction action, RogueState state, RogueSettings rules)
+    {
+        var hurt = frame.PlayerHealth is { Current: > 0 } hp && hp.Below(60);
+        return action switch
+        {
+            RogueAction.Kick => state.TargetCast is > 0,
+            RogueAction.Gouge => state.Points < 5 && state.Health > (long)rules.DamagePerPoint * (state.Points + 1) &&
+                (state.TargetCast is > 0 || hurt || state.Energy < rules.RecoverBelow),
+            RogueAction.Evade => hurt && frame.TargetDistance is >= 0 and <= MeleeStart.Reach,
+            RogueAction.Sprint => frame.TargetDistance is > 15 and <= 40,
+            RogueAction.Escape => frame.RangedStatus(id) is { Reason: SkillReadiness.Ready, Action.Requirements: > 0 }
+                && frame.Effects?.Player?.Any(a => a.Harmful) == true,
+            RogueAction.Expose => state.Points >= rules.FinishAt && state.Health >= rules.SliceHealth &&
+                frame.Effects?.Target is { } auras && !auras.Any(a => a.SpellId == id),
+            RogueAction.Attack => frame.MeleeStartKey is not null,
+            // Unclassified actions need a verified targeted range. Self-only buttons cannot be inferred from readiness.
+            RogueAction.Unknown => frame.RangedStatus(id) is { Reason: SkillReadiness.Ready, TargetedRange: true },
+            _ => true
+        };
+    }
 
     // Record choices before applying the configured saving and priority rules.
     internal static bool Available(SkillCombatFrame frame, ConfiguredSkill skill, RogueSettings rules)
     {
         var action = Identify(skill);
-        return frame.Rogue is { } state && !frame.BlockedByClaim && frame.ReadyKey(skill.SpellId) is not null &&
+        return frame.Rogue is { } state && !frame.BlockedByClaim && !frame.Busy &&
+            (action == RogueAction.Attack || frame.ReadyKey(skill.SpellId) is not null) &&
+            Situation(frame, skill.SpellId, action, state, rules) &&
             frame.RangedStatus(skill.SpellId) is null or { Reason: SkillReadiness.Ready } &&
             state.Energy >= EnergyCost(action, rules) && action switch
             {
                 RogueAction.Build => state.Points < 5,
                 RogueAction.Finish => state.Points > 0,
-                RogueAction.Slice => state.Points > 0 && !state.SliceActive,
-                RogueAction.Shank or RogueAction.Riposte => true,
-                _ => false
+                RogueAction.Slice => state.Points > 0 && !state.SliceActive && state.Health >= rules.SliceHealth,
+                _ => true
             };
     }
 
@@ -243,10 +300,12 @@ internal static class RoguePlanner
             var cost = EnergyCost(action, rules);
             var skip = action switch
             {
-                RogueAction.Unknown => "unsupported",
+                _ when style.SpentUtility?.Contains(skill.SpellId) == true => "already_attempted",
+                _ when execute && action is not (RogueAction.Finish or RogueAction.Shank) => "reserve_execute",
+                _ when !Situation(frame, skill.SpellId, action, state, rules) => "situation",
+                RogueAction.Attack => null,
                 RogueAction.Slice or RogueAction.Finish when state.Points == 0 => "no_points",
                 RogueAction.Build when state.Points >= 5 => "point_cap",
-                RogueAction.Build or RogueAction.Slice or RogueAction.Riposte when execute => "reserve_execute",
                 RogueAction.Shank when execute && state.Energy >= rules.FinisherCost => "reserve_execute",
                 RogueAction.Shank when state.Energy > rules.RecoverBelow => "energy_above_threshold",
                 RogueAction.Shank when

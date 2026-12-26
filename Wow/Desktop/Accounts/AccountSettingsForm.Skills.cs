@@ -7,6 +7,11 @@ namespace Wow.Desktop.Accounts;
 internal sealed partial class AccountSettingsForm
 {
     private readonly Func<CancellationToken, Task<SkillCatalog>>? _readSkills;
+    private readonly ComboBox _skillMode = new()
+    {
+        Name = "skillSelectionMode", DropDownStyle = ComboBoxStyle.DropDownList, Width = 158
+    };
+    private readonly ListBox _skillDisabled = new() { Name = "disabledSkillList", Dock = DockStyle.Fill, FormattingEnabled = true };
     private readonly CheckBox _skillEnabled = Check(UiText.Get("启用技能释放"), "skillRotationEnabled");
     private readonly CheckBox _openingEnabled = Check(UiText.Get("启用起手技能"), "openingSkillsEnabled");
     private readonly CheckBox _openingAll = Check(UiText.Get("依次释放全部"), "openingReleaseAll");
@@ -31,15 +36,17 @@ internal sealed partial class AccountSettingsForm
         body.RowStyles.Add(new RowStyle(SizeType.AutoSize));
         body.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
 
+        _skillMode.Items.AddRange([UiText.Get("智能增强"), UiText.Get("手动模式"), UiText.Get("AI 全自动")]);
         _rogueButton.Click += (_, _) => EditRogue();
         var tools = SectionWithHelp("技能设置", "skillSettingsHelp",
             [
-                "启用技能释放后自动识别盗贼。未指定盗贼技能时，自动使用已学且已绑定的技能。",
+                "智能增强保留配置顺序并补充快捷栏技能。手动模式只用已配置技能。AI 全自动为盗贼和猎人生成支持的攻击列表。",
+                "禁用技能优先于攻击、起手和状态列表。同名技能的其他等级也会排除。",
                 "起手技能放每场战斗开头要用的技能。技能执行顺序放战斗中反复使用的技能，把想优先放的排在上面。",
                 "比如把标记放在起手，把主要攻击技能排在执行顺序最上面。战斗中它冷却时，会检查下面还有什么能放。",
                 "在游戏里换了技能或按键，可以点「刷新技能栏」查看。要用读到的新信息更新已经加进列表的技能，点「刷新全部已配置技能」。"
             ], Row(_skillEnabled, _refreshSkills, _refreshConfiguredSkills, _rogueButton),
-            Row(_skillReadStatus));
+            Row(Caption(UiText.Get("技能模式")), _skillMode, _skillReadStatus));
         body.Controls.Add(tools, 0, 0);
         body.SetColumnSpan(tools, 2);
         var candidates = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 3 };
@@ -69,6 +76,9 @@ internal sealed partial class AccountSettingsForm
         groups.TabPages.Add(meleeTab);
         statusTab.Controls.Add(BuildStatusSkills());
         groups.TabPages.Add(statusTab);
+        var disabledTab = new TabPage(UiText.Get("禁用技能")) { Name = "disabledSkillsPage" };
+        disabledTab.Controls.Add(SkillList(UiText.Get("禁用技能"), _skillDisabled, "disabled", out _));
+        groups.TabPages.Add(disabledTab);
         body.Controls.Add(groups, 1, 1);
         page.Controls.Add(body);
 
@@ -78,13 +88,15 @@ internal sealed partial class AccountSettingsForm
         _skillCandidates.NodeMouseDoubleClick += (_, _) =>
         {
             if (groups.SelectedTab == statusTab) AddStatusSkill();
+            else if (groups.SelectedTab == disabledTab) AddSkill(_skillDisabled);
             else AddSkill(groups.SelectedTab == meleeTab ? _skillMelee : _skillPriority);
         };
+        _skillDisabled.Format += FormatConfiguredSkill;
         _skillPriority.Format += FormatConfiguredSkill;
         _skillOpening.Format += FormatConfiguredSkill;
         _skillMelee.Format += FormatConfiguredSkill;
         _openingEnabled.CheckedChanged += (_, _) => _openingAll.Enabled = _openingEnabled.Checked;
-        TrackChanges(_skillEnabled, _openingEnabled, _openingAll);
+        TrackChanges(_skillMode, _skillEnabled, _openingEnabled, _openingAll);
 
     }
 
@@ -154,6 +166,8 @@ internal sealed partial class AccountSettingsForm
     private AccountSkillSettings ReadSkillSettings() => new AccountSkillSettings
     {
         Enabled = _skillEnabled.Checked,
+        SelectionMode = (SkillSelectionMode)_skillMode.SelectedIndex,
+        Disabled = _skillDisabled.Items.Cast<ConfiguredSkill>().ToArray(),
         Rogue = _rogue with { Enabled = false },
         OpeningEnabled = _openingEnabled.Checked,
         ReleaseAllOpening = _openingAll.Checked,
@@ -171,6 +185,8 @@ internal sealed partial class AccountSettingsForm
         _skillReadStatus.Text = UiText.Get("刷新后可查看技能和绑定。");
         _rogue = settings.Rogue.Normalize();
         _skillEnabled.Checked = settings.Enabled;
+        _skillMode.SelectedIndex = (int)settings.SelectionMode;
+        SetList(_skillDisabled, settings.Disabled);
         _openingEnabled.Checked = settings.OpeningEnabled;
         _openingAll.Checked = settings.ReleaseAllOpening;
         _openingAll.Enabled = settings.OpeningEnabled;
@@ -196,6 +212,7 @@ internal sealed partial class AccountSettingsForm
             if (refresh.IsCancellationRequested || IsDisposed) return;
             _skillCatalog = result;
             FillSkillCandidates(result);
+            RefreshList(_skillDisabled);
             RefreshList(_skillPriority);
             RefreshList(_skillOpening);
             RefreshList(_skillMelee);

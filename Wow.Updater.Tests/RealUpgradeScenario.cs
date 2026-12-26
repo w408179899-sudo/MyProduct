@@ -6,7 +6,7 @@ using Wow.Updater;
 
 internal static class RealUpgradeScenario
 {
-    internal static async Task RunAsync(string oldBuild, string newBuild)
+    internal static async Task RunAsync(string oldBuild, string newBuild, string? huntTests = null)
     {
         var fixture = Directory.CreateTempSubdirectory("wow-real-upgrade-");
         try
@@ -33,6 +33,33 @@ internal static class RealUpgradeScenario
             var sampleConfig = Path.Combine(install, "config", "synthetic-customer.json");
             await File.WriteAllTextAsync(sampleConfig, """{"example":"preserve"}""");
             var configBefore = UpdateProtocol.Digest(sampleConfig);
+            var database = Path.Combine(install, "config", "combat-learning.db");
+            async Task<string?> AppendExperience(int expected, string? digest)
+            {
+                if (huntTests == null) return null;
+                Require(expected == 0 ? !File.Exists(database) : UpdateProtocol.Digest(database) == digest,
+                    "The pending hunt database changed during installation.");
+                var start = new ProcessStartInfo(huntTests)
+                {
+                    UseShellExecute = false, CreateNoWindow = true,
+                    RedirectStandardOutput = true, RedirectStandardError = true
+                };
+                start.ArgumentList.Add("--hunt-upgrade-fixture");
+                start.ArgumentList.Add(Path.GetDirectoryName(database)!);
+                start.ArgumentList.Add(expected.ToString());
+                using var process = Process.Start(start) ?? throw new InvalidOperationException("Missing hunt fixture.");
+                var stdout = process.StandardOutput.ReadToEndAsync();
+                var stderr = process.StandardError.ReadToEndAsync();
+                using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(45));
+                try { await process.WaitForExitAsync(deadline.Token); }
+                finally { if (!process.HasExited) { process.Kill(); await process.WaitForExitAsync(); } }
+                Console.Write(await stdout);
+                Require(process.ExitCode == 0, "Hunt fixture failed. " + await stderr);
+                var updated = UpdateProtocol.Digest(database);
+                Require(updated != digest, "The hunt fixture did not persist new experience.");
+                return updated;
+            }
+            var pending = await AppendExperience(0, null);
             var original = UpdateProtocol.Digest(Path.Combine(install, product.ClientAssembly));
             var expected = UpdateProtocol.Digest(Path.Combine(newBuild, product.ClientAssembly));
             using var transport = new LocalPackageTransport(feed);
@@ -52,6 +79,7 @@ internal static class RealUpgradeScenario
                 UpdateProtocol.Digest(sampleConfig) == configBefore && !File.Exists(storage.PendingPath),
                 "The real failed apphost probe rolls the original application back byte-for-byte.");
 
+            pending = await AppendExperience(1, pending);
             var accepted = await Prepare() ?? throw new InvalidOperationException("Missing the second staged update.");
             UpdateInstaller.Apply(storage, accepted.JobId, oldVersion, RunProbe);
             Require(ReadVersion(install, product) == newVersion &&
@@ -59,6 +87,7 @@ internal static class RealUpgradeScenario
                 UpdateProtocol.Digest(sampleConfig) == configBefore && !File.Exists(storage.PendingPath),
                 "The new apphost boots from installed binaries and preserves the synthetic customer files.");
             Require(await Prepare() is null, "A completed release cannot reinstall the same version.");
+            await AppendExperience(2, pending);
 
             bool RunProbe(string id)
             {

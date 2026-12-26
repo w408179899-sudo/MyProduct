@@ -9,6 +9,7 @@ internal readonly record struct CombatPreferences(bool Enabled,
     int Resource = 50, int Finisher = 50, int Sustain = 50, int Duration = 50, bool Targeting = true)
 {
     // Only the dispatch-local copy carries this proposal. Never stored in account preferences.
+    internal IReadOnlySet<uint>? SpentUtility { get; init; }
     internal RogueAdvice? Advice { get; init; }
 
     internal static CombatPreferences From(BehaviorProfile profile)

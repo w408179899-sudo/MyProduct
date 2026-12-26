@@ -10,10 +10,40 @@
     <PlatformTarget>x64</PlatformTarget>
     <RadarWallFile Condition="'$(RadarWallFile)' == ''">Core/Radar/BuiltInWalls.json</RadarWallFile>
   </PropertyGroup>
+  <!-- Local time-split models are for daily observation only. Customer releases
+       supply independently staged candidates through New-Release.ps1. -->
+  <PropertyGroup Condition="'$(Configuration)' == 'Debug' and '$(UseDailyHuntModels)' != 'false'">
+    <HuntLossCandidate Condition="'$(HuntLossCandidate)' == ''">Core/Hunting/Daily/HuntLoss.json</HuntLossCandidate>
+    <HuntExitCandidate Condition="'$(HuntExitCandidate)' == ''">Core/Hunting/Daily/HuntExit.json</HuntExitCandidate>
+  </PropertyGroup>
   <ItemGroup>
     <EmbeddedResource Include="Core/Hunting/TaxiStations.json" LogicalName="Wow.TaxiStations.json" />
+    <EmbeddedResource Include="$(StableModelBundle)" Condition="'$(StableModelBundle)' != ''" LogicalName="Wow.StableModels.zip" />
     <EmbeddedResource Include="Core/Skills/RogueBaseline.json" LogicalName="Wow.RogueBaseline.json" />
-    <EmbeddedResource Include="Core/Skills/RogueSequences.json" LogicalName="Wow.RogueSequences.json" />
+    <EmbeddedResource Include="$(HuntLossCandidate)" Condition="'$(HuntLossCandidate)' != ''" LogicalName="Wow.HuntLoss.json" />
+    <EmbeddedResource Include="$(HuntExitCandidate)" Condition="'$(HuntExitCandidate)' != ''" LogicalName="Wow.HuntExit.json" />
+    <EmbeddedResource Include="$(HuntRetreatCandidate)" Condition="'$(HuntRetreatCandidate)' != ''" LogicalName="Wow.HuntRetreat.json" />
+    <EmbeddedResource Include="$(HuntTargetCandidate)" Condition="'$(HuntTargetCandidate)' != ''" LogicalName="Wow.HuntTarget.json" />
+    <EmbeddedResource Include="$(HuntPressureCandidate)" Condition="'$(HuntPressureCandidate)' != ''" LogicalName="Wow.HuntPressure.json" />
+    <EmbeddedResource Include="$(HuntPullCandidate)" Condition="'$(HuntPullCandidate)' != ''" LogicalName="Wow.HuntPull.json" />
+    <EmbeddedResource Include="$(HuntShiftCandidate)" Condition="'$(HuntShiftCandidate)' != ''" LogicalName="Wow.HuntShift.json" />
+    <EmbeddedResource Include="$(HuntRouteLossCandidate)" Condition="'$(HuntRouteLossCandidate)' != ''" LogicalName="Wow.HuntRouteLoss.json" />
+    <EmbeddedResource Include="$(HuntClearanceCandidate)" Condition="'$(HuntClearanceCandidate)' != ''" LogicalName="Wow.HuntClearance.json" />
+    <EmbeddedResource Include="$(HuntPatrolCandidate)" Condition="'$(HuntPatrolCandidate)' != ''" LogicalName="Wow.HuntPatrol.json" />
+    <EmbeddedResource Include="$(HuntAreaCandidate)" Condition="'$(HuntAreaCandidate)' != ''" LogicalName="Wow.HuntArea.json" />
+    <EmbeddedResource Include="$(HuntCycleCandidate)" Condition="'$(HuntCycleCandidate)' != ''" LogicalName="Wow.HuntCycle.json" />
+    <EmbeddedResource Include="$(HuntSwitchRiskCandidate)" Condition="'$(HuntSwitchRiskCandidate)' != ''" LogicalName="Wow.HuntSwitchRisk.json" />
+    <EmbeddedResource Include="$(HuntApproachCandidate)" Condition="'$(HuntApproachCandidate)' != ''" LogicalName="Wow.HuntApproach.json" />
+    <EmbeddedResource Include="$(HuntReturnCandidate)" Condition="'$(HuntReturnCandidate)' != ''" LogicalName="Wow.HuntReturn.json" />
+    <EmbeddedResource Include="$(HuntRespawnCandidate)" Condition="'$(HuntRespawnCandidate)' != ''" LogicalName="Wow.HuntRespawn.json" />
+    <EmbeddedResource Include="$(HuntPlaceCandidate)" Condition="'$(HuntPlaceCandidate)' != ''" LogicalName="Wow.HuntPlace.json" />
+    <EmbeddedResource Include="$(HuntLegCandidate)" Condition="'$(HuntLegCandidate)' != ''" LogicalName="Wow.HuntLeg.json" />
+    <EmbeddedResource Include="$(HuntTrailCandidate)" Condition="'$(HuntTrailCandidate)' != ''" LogicalName="Wow.HuntTrail.json" />
+    <EmbeddedResource Include="$(HuntPackCandidate)" Condition="'$(HuntPackCandidate)' != ''" LogicalName="Wow.HuntPack.json" />
+    <EmbeddedResource Include="$(HuntFinishCandidate)" Condition="'$(HuntFinishCandidate)' != ''" LogicalName="Wow.HuntFinish.json" />
+    <EmbeddedResource Include="$(HuntCapacityCandidate)" Condition="'$(HuntCapacityCandidate)' != ''" LogicalName="Wow.HuntCapacity.json" />
+    <EmbeddedResource Include="Core/Skills/RogueSequences.json" Condition="'$(CombatSequenceCandidate)' == ''" LogicalName="Wow.RogueSequences.json" />
+    <EmbeddedResource Include="$(CombatSequenceCandidate)" Condition="'$(CombatSequenceCandidate)' != ''" LogicalName="Wow.RogueSequences.json" />
     <EmbeddedResource Include="$(RadarWallFile)" LogicalName="Wow.BuiltInWalls.json" />
     <Reference Include="BehaviorEngine">
       <HintPath>..\Build\Dependencies\BehaviorEngine\BehaviorEngine.dll</HintPath>
@@ -46,13 +76,17 @@
   </ItemGroup>
   <!-- The daily shortcut starts this Debug apphost. Its self-test exits before
        opening accounts, the learning store or input devices. -->
-  <Target Name="VerifyDailyCombatModels" AfterTargets="Rebuild"
+  <Target Name="VerifyDailyCombatModels" AfterTargets="Build"
           Condition="'$(OS)' == 'Windows_NT' and '$(Configuration)' == 'Debug' and '$(DesignTimeBuild)' != 'true'
-                     and '$(TargetDir)' == '$(MSBuildProjectDirectory)\bin\Debug\$(TargetFramework)\'">
+                     and ('$(TargetDir)' == '$(MSBuildProjectDirectory)\bin\Debug\$(TargetFramework)\' or '$(VerifyDailyModels)' == 'true')">
     <GetFileHash Files="Core/Skills/RogueBaseline.json" Algorithm="SHA256">
       <Output TaskParameter="Hash" PropertyName="_DailyBaselineHash" />
     </GetFileHash>
-    <GetFileHash Files="Core/Skills/RogueSequences.json" Algorithm="SHA256">
+    <PropertyGroup>
+      <_DailySequenceFile Condition="'$(CombatSequenceCandidate)' == ''">Core/Skills/RogueSequences.json</_DailySequenceFile>
+      <_DailySequenceFile Condition="'$(CombatSequenceCandidate)' != ''">$(CombatSequenceCandidate)</_DailySequenceFile>
+    </PropertyGroup>
+    <GetFileHash Files="$(_DailySequenceFile)" Algorithm="SHA256">
       <Output TaskParameter="Hash" PropertyName="_DailySequenceHash" />
     </GetFileHash>
     <Exec Command="&quot;$(TargetDir)$(TargetName).exe&quot; --verify-combat-model"
@@ -61,6 +95,14 @@
     </Exec>
     <Error Condition="!$(_DailyModelReport.Contains('$(_DailyBaselineHash)')) or !$(_DailyModelReport.Contains('$(_DailySequenceHash)'))"
            Text="The daily executable does not contain both current combat models." />
-    <Message Importance="High" Text="Verified daily combat models in $(TargetDir)$(TargetName).exe" />
+    <ItemGroup>
+      <_DailyHuntResource Include="@(EmbeddedResource)" Condition="$([System.String]::Copy('%(EmbeddedResource.LogicalName)').StartsWith('Wow.Hunt'))" />
+    </ItemGroup>
+    <GetFileHash Files="@(_DailyHuntResource)" Algorithm="SHA256">
+      <Output TaskParameter="Items" ItemName="_DailyHuntHash" />
+    </GetFileHash>
+    <Error Condition="'%(_DailyHuntHash.FileHash)' != '' and !$(_DailyModelReport.Contains('$([System.String]::Copy('%(_DailyHuntHash.FileHash)').Substring(0,16))'))"
+           Text="Missing or invalid daily hunt model %(_DailyHuntHash.LogicalName)." />
+    <Message Importance="High" Text="Verified combat and hunt models @(_DailyHuntResource->'%(LogicalName)') in $(TargetDir)$(TargetName).exe" />
   </Target>
 </Project>

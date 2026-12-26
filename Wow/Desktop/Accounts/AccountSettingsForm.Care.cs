@@ -11,8 +11,6 @@ internal sealed partial class AccountSettingsForm
 {
     private readonly TabPage _carePage = Page(UiText.Get("维护"), "careSettingsPage");
     private CheckBox _careRest = null!;
-    private Button _pickCareRestKey = null!;
-    private string _careRestKey = CareRestSettings.DefaultToggleKey;
     private NumericUpDown _careLowHealth = null!;
     private NumericUpDown _careLowMana = null!;
     private NumericUpDown _careLowPetHealth = null!;
@@ -28,17 +26,7 @@ internal sealed partial class AccountSettingsForm
     private void PopulateCarePage(Func<CancellationToken, Task<BagInventory>>? readInventory)
     {
         var body = Stack();
-        _careRest = Check(UiText.Get("脱战后坐地恢复"), "careRestEnabled");
-        var keyTitle = UiText.Get("坐下 / 起身按键");
-        _pickCareRestKey = Button("", "careRestKey");
-        _pickCareRestKey.Width = 64;
-        _pickCareRestKey.AccessibleName = keyTitle;
-        _pickCareRestKey.Click += (_, _) =>
-        {
-            using var picker = new KeyboardPickerDialog(_careRestKey, keyTitle);
-            if (picker.ShowDialog(this) == DialogResult.OK && picker.SelectedKey is { } key)
-                ApplyCareRestKey(key);
-        };
+        _careRest = Check(UiText.Get("脱战后原地恢复"), "careRestEnabled");
         _careLowHealth = Number("careLowHealth", 0, 99);
         _careLowMana = Number("careLowMana", 0, 99);
         _careLowPetHealth = Number("careLowPetHealth", 0, 99);
@@ -46,15 +34,15 @@ internal sealed partial class AccountSettingsForm
         _careResumeMana = Number("careResumeMana", 1, 100);
         _careResumePetHealth = Number("careResumePetHealth", 1, 100);
         _careRules = CreateCareRulesGrid();
-        body.Controls.Add(SectionWithHelp("坐地恢复", "careRestHelp",
+        body.Controls.Add(SectionWithHelp("原地恢复", "careRestHelp",
             [
-                "比如角色血量填「低于 40% 坐下，恢复到 90% 起身」，打完后血量只剩 35% 就会坐下，补到 90% 达到起身条件。",
-                "只想看血量的话，把蓝量那行的「低于此值坐下」填 0。宝宝血量也可以用同样的方法单独关掉。",
-                "在游戏里先确认哪个键可以坐下和起身，再在这里选同一个键。"
+                "例如，角色血量设为低于 80% 等待，恢复到 90% 继续。脱战时血量为 75%，角色就会原地等到 90%。",
+                "只看角色血量时，将角色蓝量和宝宝血量的等待阈值设为 0。",
+                "多项同时触发时，等各项都达到恢复线再继续。"
             ],
-            Row(_careRest, Caption(keyTitle), _pickCareRestKey),
+            Row(_careRest),
             CreateRestThresholds(),
-            Caption(UiText.Get("填 0 可关闭该项坐地判断。请在游戏内绑定同一个坐下 / 起身按键。"))));
+            Caption(UiText.Get("填 0 可关闭该项判断。恢复时原地等待，无需按键。"))));
 
         var add = Button(UiText.Get("添加规则"), "careAddRule");
         var skillRefresh = Button(UiText.Get("刷新技能"), "careRefreshSkills");
@@ -106,7 +94,7 @@ internal sealed partial class AccountSettingsForm
             Caption(UiText.Get("刷新后从下拉选择技能或物品。技能自动匹配快捷栏按键，药水和食品使用背包右键。")),
             Caption(UiText.Get("手动按键可用于游戏内宏，例如给宝宝施法。")),
             Caption(UiText.Get("状态规则在指定光环缺失时执行。光环 ID 与使用的技能或物品 ID 可不同。")));
-        TrackChanges(_careRest, _pickCareRestKey, _careLowHealth, _careLowMana, _careLowPetHealth,
+        TrackChanges(_careRest, _careLowHealth, _careLowMana, _careLowPetHealth,
             _careResumeHealth, _careResumeMana, _careResumePetHealth);
         _carePage.Controls.Add(body);
         ApplyCareSettings(_settings.Care);
@@ -121,11 +109,11 @@ internal sealed partial class AccountSettingsForm
         };
         for (var index = 0; index < table.ColumnCount; index++) table.ColumnStyles.Add(new(SizeType.AutoSize));
 
-        var sitBelow = UiText.Get("低于此值坐下（%）");
-        var standAt = UiText.Get("恢复到此值起身（%）");
+        var waitBelow = UiText.Get("低于此值等待（%）");
+        var resumeAt = UiText.Get("恢复到此值继续（%）");
         table.Controls.Add(Caption(UiText.Get("维护对象")), 0, 0);
-        table.Controls.Add(Caption(sitBelow), 1, 0);
-        table.Controls.Add(Caption(standAt), 2, 0);
+        table.Controls.Add(Caption(waitBelow), 1, 0);
+        table.Controls.Add(Caption(resumeAt), 2, 0);
         AddThreshold("角色血量", _careLowHealth, _careResumeHealth, 1);
         AddThreshold("角色蓝量", _careLowMana, _careResumeMana, 2);
         AddThreshold("宝宝血量", _careLowPetHealth, _careResumePetHealth, 3);
@@ -134,8 +122,8 @@ internal sealed partial class AccountSettingsForm
         void AddThreshold(string caption, NumericUpDown low, NumericUpDown resume, int row)
         {
             var subject = UiText.Get(caption);
-            low.AccessibleName = subject + " · " + sitBelow;
-            resume.AccessibleName = subject + " · " + standAt;
+            low.AccessibleName = subject + " · " + waitBelow;
+            resume.AccessibleName = subject + " · " + resumeAt;
             table.Controls.Add(new Label
             {
                 Text = subject, AutoSize = true, Anchor = AnchorStyles.Left, Margin = new Padding(3, 0, 14, 0)
@@ -150,7 +138,6 @@ internal sealed partial class AccountSettingsForm
         if (!_carePage.HasChildren) return;
         var rest = care.Rest;
         _careRest.Checked = rest.Enabled;
-        ApplyCareRestKey(rest.ToggleKey);
         _careLowHealth.Value = rest.BelowHealth;
         _careLowMana.Value = rest.BelowMana;
         _careLowPetHealth.Value = rest.BelowPetHealth;
@@ -159,12 +146,6 @@ internal sealed partial class AccountSettingsForm
         _careResumePetHealth.Value = rest.ResumePetHealth;
         _careRules.Rows.Clear();
         foreach (var rule in care.Rules) AddCareRow(rule);
-    }
-
-    private void ApplyCareRestKey(string key)
-    {
-        _careRestKey = key;
-        _pickCareRestKey.Text = KeyboardPickerDialog.DisplayKey(key);
     }
 
     private int AddCareRow(CareRule rule)
@@ -266,7 +247,7 @@ internal sealed partial class AccountSettingsForm
             Rules = rules,
             Rest = new()
             {
-                Enabled = _careRest.Checked, ToggleKey = _careRestKey,
+                Enabled = _careRest.Checked,
                 BelowHealth = (int)_careLowHealth.Value, BelowMana = (int)_careLowMana.Value,
                 BelowPetHealth = (int)_careLowPetHealth.Value,
                 ResumeHealth = (int)_careResumeHealth.Value, ResumeMana = (int)_careResumeMana.Value,

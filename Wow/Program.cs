@@ -100,8 +100,123 @@ internal static class Program
                 ?? throw new InvalidDataException("Missing embedded rogue model.");
             using var sequences = typeof(CombatSequenceModel).Assembly.GetManifestResourceStream(CombatSequenceModel.Resource)
                 ?? throw new InvalidDataException("Missing embedded sequences.");
+            var shadow = HuntLossModel.Embedded;
+            var exits = HuntLossModel.ExitModel;
+            var retreat = HuntLossModel.RetreatModel;
+            var targets = HuntLossModel.TargetModel;
+            var pressure = HuntLossModel.PressurePredictor;
+            var pull = HuntLossModel.PullPredictor;
+            var shift = HuntLossModel.ShiftPredictor;
+            var routeLoss=HuntLossModel.RouteLossModel;
+            if (typeof(HuntLossModel).Assembly.GetManifestResourceNames().Contains("Wow.HuntRouteLoss.json") && routeLoss==null)
+                throw new InvalidDataException("Invalid route loss model");
+            var clearance=HuntLossModel.ClearanceModel;
+            if (typeof(HuntLossModel).Assembly.GetManifestResourceNames().Contains("Wow.HuntClearance.json") && clearance==null)
+                throw new InvalidDataException("Invalid patrol clearance model");
+            var patrol=HuntLossModel.PatrolModel;
+            if (typeof(HuntLossModel).Assembly.GetManifestResourceNames().Contains("Wow.HuntPatrol.json") && patrol==null)
+                throw new InvalidDataException("Invalid patrol model");
+            var area=HuntLossModel.AreaModel;
+            if (typeof(HuntLossModel).Assembly.GetManifestResourceNames().Contains("Wow.HuntArea.json") && area==null)
+                throw new InvalidDataException("Invalid area model");
+            var cycle=HuntLossModel.CycleModel;
+            if (typeof(HuntLossModel).Assembly.GetManifestResourceNames().Contains("Wow.HuntCycle.json") && cycle==null)
+                throw new InvalidDataException("Invalid cycle model");
+            var switchRisk = HuntLossModel.SwitchRiskModel;
+            if (typeof(HuntLossModel).Assembly.GetManifestResourceNames().Contains("Wow.HuntSwitchRisk.json") && switchRisk == null)
+                throw new InvalidDataException("Invalid embedded switch risk model.");
+            var approach=HuntLossModel.ApproachModel;
+            if (typeof(HuntLossModel).Assembly.GetManifestResourceNames().Contains("Wow.HuntApproach.json") && approach==null)
+                throw new InvalidDataException("Invalid approach model");
+            var returns=HuntLossModel.ReturnModel;
+            if (typeof(HuntLossModel).Assembly.GetManifestResourceNames().Contains("Wow.HuntReturn.json") && returns==null)
+                throw new InvalidDataException("Invalid return model");
+            var respawn=HuntLossModel.RespawnModel;
+            if (typeof(HuntLossModel).Assembly.GetManifestResourceNames().Contains("Wow.HuntRespawn.json") && respawn==null)
+                throw new InvalidDataException("Invalid respawn model");
+            var place=HuntLossModel.PlaceModel;
+            if (typeof(HuntLossModel).Assembly.GetManifestResourceNames().Contains("Wow.HuntPlace.json") && place==null)
+                throw new InvalidDataException("Invalid place model");
+            var leg=HuntLossModel.LegModel;
+            if (typeof(HuntLossModel).Assembly.GetManifestResourceNames().Contains("Wow.HuntLeg.json") && leg==null)
+                throw new InvalidDataException("Invalid leg model");
+            var trail=HuntLossModel.TrailModel;
+            if (typeof(HuntLossModel).Assembly.GetManifestResourceNames().Contains("Wow.HuntTrail.json") && trail==null)
+                throw new InvalidDataException("Invalid trail model");
+            var pack=HuntLossModel.PackModel;
+            if (typeof(HuntLossModel).Assembly.GetManifestResourceNames().Contains("Wow.HuntPack.json") && pack==null)
+                throw new InvalidDataException("Invalid pack model");
+            var finish=HuntLossModel.FinishModel;
+            if (typeof(HuntLossModel).Assembly.GetManifestResourceNames().Contains("Wow.HuntFinish.json") && finish==null)
+                throw new InvalidDataException("Invalid finish model");
+            var capacity=HuntLossModel.CapacityModel;
+            if (typeof(HuntLossModel).Assembly.GetManifestResourceNames().Contains("Wow.HuntCapacity.json") && capacity==null)
+                throw new InvalidDataException("Invalid capacity model");
+            if (typeof(HuntLossModel).Assembly.GetManifestResourceNames().Contains("Wow.HuntShift.json") &&
+                (shift==null || targets?.Model!=HuntLossModel.Adds))
+                throw new InvalidDataException("A valid shift predictor requires the additional pursuit model.");
+            if (typeof(HuntLossModel).Assembly.GetManifestResourceNames().Contains("Wow.HuntPull.json") &&
+                (pull==null || targets?.Model!=HuntLossModel.Adds))
+                throw new InvalidDataException("A valid pull predictor requires the additional pursuit model.");
+            if (typeof(HuntLossModel).Assembly.GetManifestResourceNames().Contains("Wow.HuntPressure.json") && pressure == null)
+                throw new InvalidDataException("Invalid embedded pressure model.");
+            if (typeof(HuntLossModel).Assembly.GetManifestResourceNames().Contains("Wow.HuntTarget.json") && targets == null)
+                throw new InvalidDataException("Invalid embedded target model.");
+            if (typeof(HuntLossModel).Assembly.GetManifestResourceNames().Contains("Wow.HuntRetreat.json") && retreat == null)
+                throw new InvalidDataException("Invalid embedded retreat model.");
+            if (typeof(HuntLossModel).Assembly.GetManifestResourceNames().Contains("Wow.HuntExit.json") && exits == null)
+                throw new InvalidDataException("Invalid embedded exit model.");
+            if (typeof(HuntLossModel).Assembly.GetManifestResourceNames().Contains("Wow.HuntLoss.json") && shadow == null)
+                throw new InvalidDataException("Invalid embedded hunt model.");
+            var probe = new HuntTrainingFrame(3, Guid.NewGuid(), 1, 1, 1, 4, 14, 1, 0, 0, 0,
+                "Fight", "Alive", true, false, false, false, 75, 100, null, null, 0, null, null,
+                "Collect", 0, 1, 0, [new HuntUnit(1, 17, 14, 0, true, false, 28, 0, 0)
+                    { VelocityX = -3, VelocityY = 0 }])
+            {
+                Exit = new(Guid.NewGuid(),true,2,1,[new(14,0,0,14,0,0,14)],"Arrived",null),
+                Skills = [new(Guid.NewGuid(),0,1,2764,"openingThrow","confirmed",true,0,0,50,300,22,5,1,false,false,true)]
+            };
+            var replay = HuntTrainingFrame.Unpack(probe.Pack());
+            if (replay.Run != probe.Run || replay.Hp != 75 || HuntLossModel.Exposure(replay) != "incoming" ||
+                replay.Exit?.Id != probe.Exit.Id || replay.Exit.Options[0].Length != 14 ||
+                replay.Skills is not [{ TargetLossPercent:5, Purpose:"openingThrow", Proactive:true }] ||
+                !System.Text.Json.JsonSerializer.Serialize(replay).Contains("\"TargetLossPercent\":5",StringComparison.Ordinal) ||
+                shadow != null && shadow.Predict(replay) != shadow.Predict(probe))
+                throw new InvalidDataException("Hunt training round-trip failed.");
+            if (shadow?.SurveyKeyVersion == 2)
+            {
+                var boundary = replay with { MaxHealth = 128 };
+                var suffix = shadow.Model == HuntLossModel.EnvironmentModel ? "/incoming" : "";
+                var expected = shadow.Buckets.GetValueOrDefault("4/combat/Fight/False/at-least-0/False/hp7" + suffix);
+                if (shadow.Predict(boundary) != (expected?.Probability ?? shadow.Prior) ||
+                    HuntLossModel.HealthBand(127) != 6 || HuntLossModel.HealthBand(128) != 7)
+                    throw new InvalidDataException("Health band prediction failed.");
+            }
             output.WriteLine(JsonSerializer.Serialize(new
             {
+                shippedModels=ModelLibrary.ShippedVersion,
+                shippedModelsHash=ModelLibrary.ShippedHash,
+                huntSurveyKeyVersion = shadow?.SurveyKeyVersion,
+                huntTraining = replay.Format, huntShadow = shadow?.Revision, huntExit = exits?.Revision, huntRetreat = retreat?.Revision,
+                huntTarget = targets?.Revision,
+                huntPressure = pressure?.Revision,
+                huntPull = pull?.Revision,
+                huntShift = shift?.Revision,
+                huntCapacity = capacity?.Revision,
+                huntFinish = finish?.Revision,
+                huntRouteLoss = routeLoss?.Revision,
+                huntClearance = clearance?.Revision,
+                huntPatrol = patrol?.Revision,
+                huntArea = area?.Revision,
+                huntCycle = cycle?.Revision,
+                huntApproach = approach?.Revision,
+                huntSwitchRisk = switchRisk?.Revision,
+                huntReturn = returns?.Revision,
+                huntRespawn = respawn?.Revision,
+                huntPlace = place?.Revision,
+                huntLeg = leg?.Revision,
+                huntTrail = trail?.Revision,
+                huntPack = pack?.Revision,
                 model = RogueLearningModel.ModelName,
                 evolution = CombatEvolution.Version, onlineRoundTrip = restored.Samples,
                 guidedRoundTrip = VerifyGuidedComparison(step),
@@ -126,6 +241,40 @@ internal static class Program
     {
         if (args is ["--verify-combat-model"])
             return VerifyCombatModel();
+        if (args is ["--verify-active-models"])
+        {
+            using var output=new StreamWriter(Console.OpenStandardOutput(),new System.Text.UTF8Encoding(false));
+            try
+            {
+                var library=ModelLibrary.Default;
+                var choice=library.State();
+                var selected=library.Load(choice.Active);
+                ModelLibrary.Activate(selected);
+                var sequence=selected?.Seed??CombatSequenceModel.LoadSeed();
+                output.WriteLine(JsonSerializer.Serialize(new {choice.Active,choice.Previous,choice.Highest,
+                    Channel=selected?.Manifest.Channel??"embedded",Overrides=selected?.Manifest.Files,
+                    CombatSamples=RogueLearningModel.Load().Samples,SequenceSamples=sequence.Samples,
+                    SequenceHash=CombatSequenceModel.SeedSha256,Loss=HuntLossModel.Embedded?.Revision,
+                    Exit=HuntLossModel.ExitModel?.Revision}));
+                return 0;
+            }
+            catch(Exception e){output.WriteLine(e.Message);return 1;}
+        }
+#if DEBUG
+        if(args is ["--model-center"] && ModelWorkshop.Available)
+        {
+            ApplicationConfiguration.Initialize();
+            using var center=new ModelCenterForm();
+            System.Windows.Forms.Application.Run(center);
+            return 0;
+        }
+        if (args is ["--train-models"] or ["--preview-models"])
+        {
+            using var writer=new StreamWriter(Console.OpenStandardOutput(),new System.Text.UTF8Encoding(false)){AutoFlush=true};
+            try { writer.WriteLine(ModelWorkshop.Train(activate:args[0]=="--train-models")); return 0; }
+            catch(Exception e) {writer.WriteLine(e.Message);return 1;}
+        }
+#endif
         if (args is ["--probe-ft601", var endpoint])
         {
             try { return Ft601TransportProbe.OpenAndClose(DmaReadEndpoint.Parse(endpoint)); }
@@ -301,6 +450,8 @@ internal static class Program
                 catch (Exception error) { workspace.Logger.Error("radar.npc.builtin_import_failed", error); }
             }
             using var form = CreateForm(workspace, hardwareOnly: args is ["--hardware"]);
+            using var modelUpdates = new ModelUpdates(workspace.Logger);
+            if(args.Length==0) modelUpdates.Start();
             System.Windows.Forms.Application.Run(form);
             return 0;
         }

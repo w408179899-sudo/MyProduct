@@ -4,6 +4,8 @@ internal sealed record NearbyMonster(Guid Id, uint EntryId, string Name, HuntRou
     int? Level = null, bool Aggressive = false, Guid Target = default)
 {
     public MonsterRank? Rank { get; init; }
+    internal long? Health { get; init; }
+    internal long? MaxHealth { get; init; }
     internal bool IsElite => Rank is MonsterRank.Elite or MonsterRank.RareElite or MonsterRank.WorldBoss;
 }
 

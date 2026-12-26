@@ -273,11 +273,9 @@ internal sealed partial class HuntController
         if (obstacles is null) return HuntMove.Interrupted;
         var liveObstacles = obstacles;
         obstacles = WithBlocks(obstacles);
-        var route = TaxiStation.RequiresOrgrimmarFlight(frame.Position, point) ? null :
-            navigation?.PlanTravelLeg(frame.Position, point, (double)reach, token, obstacles);
-        if (TaxiStation.RequiresOrgrimmarFlight(frame.Position, point) &&
-            await TryTravelByTaxiAsync("area", frame, point, reach, route, obstacles, keepMoving, token)
+        if (await TryTravelByTaxiAsync("area", frame, point, reach, null, obstacles, keepMoving, token)
                 .ConfigureAwait(false) is { } flight) return flight;
+        var route = navigation?.PlanTravelLeg(frame.Position, point, (double)reach, token, obstacles);
         if (route is null || route.MapId != frame.Position.MapId || obstacles.Blocks(route))
         {
             if (MonstersBlockGroundRoute(frame, point, reach, liveObstacles, route, token, travel: true))

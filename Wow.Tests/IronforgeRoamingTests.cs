@@ -61,7 +61,7 @@ internal static class IronforgeRoamingTests
 
             async Task Flight(HuntRoutePoint start, HuntRoutePoint end, uint from, uint to)
             {
-                using var budget = new CancellationTokenSource(TimeSpan.FromSeconds(25));
+                using var budget = new CancellationTokenSource(PointTaxiRoute.SelectionBudgetMs);
                 var plan = PointTaxiRoute.Choose(nav, new(0, start, DateTimeOffset.UtcNow), end, RouteArrival.Coordinate(false),
                     800, null, HuntMonsterObstacles.Empty, budget.Token, out var reason, Guid.NewGuid(), purpose: "coordinate_navigation");
                 if (plan?.From.EntryId != from || plan.To.EntryId != to)

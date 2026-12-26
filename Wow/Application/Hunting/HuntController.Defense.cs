@@ -48,13 +48,15 @@ internal sealed partial class HuntController
 
         var pressedAt = (_nominated == selected.Id ? _selectedAt : null) ??
             (_petDefenseSelection is { } tab && tab.Enemy == selected.Id ? tab.SentAt : null);
+        var respondingToPull = selectedThreat && selected.Id != Guid.Empty && _initiatedTarget == selected.Id;
         PauseLoot();
         if (!_nominatedDefense) ResetEngagement();
         if (selectedThreat)
         {
             _stalledAttacker = Guid.Empty;
             await EngageAsync(frame, pressedAt, defense: true, token,
-                monster: nearby.FirstOrDefault(unit => unit.Id == selected.Id)).ConfigureAwait(false);
+                monster: nearby.FirstOrDefault(unit => unit.Id == selected.Id),
+                respondingToPull: respondingToPull).ConfigureAwait(false);
             return true;
         }
 

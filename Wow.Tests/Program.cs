@@ -1,4 +1,4 @@
-using System.Diagnostics;
+﻿using System.Diagnostics;
 using System.Reflection;
 using System.Runtime.ExceptionServices;
 using System.Text.Json;
@@ -31,6 +31,10 @@ internal static partial class Program
     private static int Main(string[] args)
     {
         Console.OutputEncoding = System.Text.Encoding.UTF8;
+        if (args is ["--hunt-upgrade-fixture", var config, "0" or "1" or "2"])
+            return HuntTrainingTests.UpgradeFixture(config, int.Parse(args[2])).GetAwaiter().GetResult();
+        if (args is ["--bench-hunt-training", var streams, "on" or "off"])
+            return HuntTrainingTests.Benchmark(int.Parse(streams),args[2]=="on").GetAwaiter().GetResult();
         if (args is ["--navigation-cache-reader", var cachePath, var expectedSource])
             return NavigationMeshCacheTests.RunReader(cachePath, expectedSource);
         if (args is ["--stream-route-pose", "fpga://devindex=12"])
@@ -272,15 +276,15 @@ internal static partial class Program
             ("联通测试避开活跃 DMA 和锁定 KMBox", ProbeOccupancy),
             ("USB 设备与读取编号下拉隐藏占用项并随刷新恢复", OccupiedHardwareChoices),
             ("占用的 USB 或手填编号无法测试和保存", RejectOccupiedHardware),
-            ("WinForms 刷新、测试、状态失效与保存", FormFlow),
-            ("硬件配置列表跟随账号增删改名、未绑定和旧配置", HardwareAccountList),
-            ("设备/角色完整显示中英文联通测试状态", HardwareConnectionStatusesWrap),
-            ("设备窗口先显示，耗时检查期间禁止提交且界面可响应", HardwareDialogOpensDuringCheck),
-            ("设备窗口运行中只读且不探测设备", HardwareDialogRunningReadOnly),
+            ("WinForms 刷新、测试、状态失效与保存", WithFormContext(FormFlow)),
+            ("硬件配置列表跟随账号增删改名、未绑定和旧配置", WithFormContext(HardwareAccountList)),
+            ("设备/角色完整显示中英文联通测试状态", WithFormContext(HardwareConnectionStatusesWrap)),
+            ("设备窗口先显示，耗时检查期间禁止提交且界面可响应", WithFormContext(HardwareDialogOpensDuringCheck)),
+            ("设备窗口运行中只读且不探测设备", WithFormContext(HardwareDialogRunningReadOnly)),
             ("账号配置新增、绑定冲突、改名和删除", AccountProfiles),
             ("多账号绑定 停止后可重复选择设备、交换编号并独立保存", StoppedAccountsShareHardware),
             ("多账号绑定 活跃账号独占 USB、编号和 KMBox，停止后释放", RunningAccountReservesHardware),
-            ("多账号绑定 设备窗口显示已绑定账号，重复选择后可直接保存", SharedHardwareDialog),
+            ("多账号绑定 设备窗口显示已绑定账号，重复选择后可直接保存", WithFormContext(SharedHardwareDialog)),
             ("账号删除同步清理硬件、保留其他绑定并支持失败回滚", AccountHardwareRemoval),
             ("旧账号配置兼容及 DPAPI 密码保存、保留、清除", AccountCredentialCompatibility),
             ("账号写盘失败时恢复新建或已有硬件配置", AccountCreationRollback),
@@ -404,13 +408,13 @@ internal static partial class Program
             ("整备飞行 坐标兜底 余额不足", () => Task.Run(() => HuntTests.TaxiHintAsync("balance")).GetAwaiter().GetResult()),
             ("整备飞行 续跑记住出发站", HuntTests.TaxiReturnAfterRestart),
             ("整备飞行 单条超时与等待保护", HuntTests.TaxiBudgetAndRetry),
-            ("整备飞行 连续只有站前路线时停止空转", () => HuntTests.TaxiPartialRouteStopsAsync().GetAwaiter().GetResult()),
+            ("整备飞行 只有站前路线时先乘机", () => HuntTests.TaxiPartialRouteStopsAsync().GetAwaiter().GetResult()),
             ("整备飞行 艾萨拉旧数据故障回放", HuntTests.TaxiAzsharaReplay),
             ("整备飞行 莫沙彻悬停只记录本站", () => HuntTests.TaxiLearnsOriginAsync().GetAwaiter().GetResult()),
             ("整备飞行 莫沙彻刷新飞行师与返程", HuntTests.MojacheTaxi),
             ("整备飞行 葬影村和奥格瑞玛双向规划", HuntTests.ShadowpreyTaxiIsAvailableInBothDirections),
             ("整备飞行往返与购票后短读", () => HuntTests.MaintenanceTaxiRoundTripAsync(true).GetAwaiter().GetResult()),
-            ("整备飞行航点不可用时走地面", () => HuntTests.MaintenanceTaxiRoundTripAsync(false).GetAwaiter().GetResult()),
+            ("整备飞行航点不可用时重试原站", () => HuntTests.MaintenanceTaxiRoundTripAsync(false).GetAwaiter().GetResult()),
             ("整备飞行只接受可购票航点的提示", HuntTests.TaxiOfferRequiresAnActualFare),
             ("整备飞行登机等待航线图显示", () => HuntTests.TaxiWaitsForPanelAsync(false).GetAwaiter().GetResult()),
             ("整备飞行先按F 再等待窗口发布", () => HuntTests.TaxiPressesBeforeReadingInteractionWindowsAsync(false).GetAwaiter().GetResult()),
@@ -446,6 +450,7 @@ internal static partial class Program
             ("航点补试 已关闭面板重新交互", () => HuntTests.TaxiButtonRecoveryAsync("closed").GetAwaiter().GetResult()),
             ("航点补试 持续短读重载一次", () => HuntTests.TaxiButtonRecoveryAsync("persistent").GetAwaiter().GetResult()),
             ("航点补试 无地面路线未提交时重新登机", () => HuntTests.TaxiConfirmationRecoversAsync("retry").GetAwaiter().GetResult()),
+            ("航点补试 有地面路线仍重试原飞行师", () => HuntTests.TaxiConfirmationRecoversAsync("retry_with_ground").GetAwaiter().GetResult()),
             ("整备飞行登机补试 第三轮开图且只购票一次", () => HuntTests.TaxiRetriesBoardingAsync("recovers").GetAwaiter().GetResult()),
             ("整备飞行登机补试 两轮用尽后退出且记录原因", () => HuntTests.TaxiRetriesBoardingAsync("exhausted").GetAwaiter().GetResult()),
             ("整备飞行登机补试 迟到的面板直接续选航点", () => HuntTests.TaxiRetriesBoardingAsync("late_map").GetAwaiter().GetResult()),
@@ -482,16 +487,16 @@ internal static partial class Program
             ("恢复续跑 航点钱包持续短读限时放弃", () => HuntTests.TaxiPurchaseChecksCurrentOfferAsync("wallet_unavailable").GetAwaiter().GetResult()),
             ("恢复续跑 确认航点不匹配立即放弃", () => HuntTests.TaxiPurchaseChecksCurrentOfferAsync("wrong_offer").GetAwaiter().GetResult()),
             ("恢复续跑 确认航点不可负担立即放弃", () => HuntTests.TaxiPurchaseChecksCurrentOfferAsync("insufficient").GetAwaiter().GetResult()),
-            ("恢复续跑 确认未起飞后走地面", () => HuntTests.TaxiConfirmationRecoversAsync("grounded").GetAwaiter().GetResult()),
+            ("恢复续跑 确认未起飞后重试原站", () => HuntTests.TaxiConfirmationRecoversAsync("grounded").GetAwaiter().GetResult()),
             ("恢复续跑 起飞状态不明后恢复观察", () => HuntTests.TaxiConfirmationRecoversAsync("unknown").GetAwaiter().GetResult()),
             ("恢复续跑 落地超时后观察至实际落点", () => HuntTests.TaxiConfirmationRecoversAsync("late_landing").GetAwaiter().GetResult()),
             ("恢复续跑 葬影村长航线超过六分钟继续等落地", () => HuntTests.TaxiConfirmationRecoversAsync("long_route").GetAwaiter().GetResult()),
             ("恢复续跑 飞行结束只接受新鲜地面读数", () => HuntTests.TaxiConfirmationRecoversAsync("stale_ground").GetAwaiter().GetResult()),
-            ("整备飞行距离门槛、跨楼层路线和节时比较", HuntTests.TaxiComparisonUsesGateAndBothWalkingLegs),
+            ("整备飞行跨站忽略旧门槛和落地楼层", HuntTests.TaxiComparisonUsesGateAndBothWalkingLegs),
             ("寻路回归 地面无法到达时飞行仍可接驳", HuntTests.TaxiCanReachDestinationWhenNoGroundRouteExists),
-            ("整备飞行日志区分落地后无步行路线", () => HuntTests.TaxiLogsUnreachableLandingLegAsync().GetAwaiter().GetResult()),
+            ("整备飞行落地路线未知时直接购票", () => HuntTests.TaxiLogsUnreachableLandingLegAsync().GetAwaiter().GetResult()),
             ("整备飞行 奥格瑞玛拍卖必达 接近受阻与落地后重试", () => HuntTests.AuctionFlightRetriesAsync().GetAwaiter().GetResult()),
-            ("点对点飞行 确认节时后免算全程步行并保留失败回退", () => HuntTests.PointTaxiDefersGroundAsync().GetAwaiter().GetResult()),
+            ("点对点飞行 跨站免算全程步行并重试原站", () => HuntTests.PointTaxiDefersGroundAsync().GetAwaiter().GetResult()),
             ("点对点飞行 奥格瑞玛拍卖必达 禁止登机失败转陆路", () => HuntTests.OrgrimmarFlightCannotFallBackAsync().GetAwaiter().GetResult()),
             ("整备飞行特征码解析和不匹配保护", HuntTests.TaxiLayoutComesFromVerifiedInstructions),
             ("整备飞行门槛内的同坐标跨楼层往返", () => HuntTests.MaintenanceTaxiWalksShortStairsBothWaysAsync().GetAwaiter().GetResult()),
@@ -499,9 +504,9 @@ internal static partial class Program
             ("非战斗点对点飞行 自由打怪启动去挂机点", () => HuntTests.FreeHuntStartupUsesTaxiAsync().GetAwaiter().GetResult()),
             ("非战斗点对点飞行排除 自由打怪空闲回中心", () => HuntTests.RoutineHuntTravelStaysOnGroundAsync(HuntMode.Free).GetAwaiter().GetResult()),
             ("非战斗点对点飞行排除 定点挂机回位", () => HuntTests.RoutineHuntTravelStaysOnGroundAsync(HuntMode.Stationary).GetAwaiter().GetResult()),
-            ("非战斗点对点飞行排除 多点挂机切换打怪点", () => HuntTests.RoutineHuntTravelStaysOnGroundAsync(HuntMode.Path).GetAwaiter().GetResult()),
+            ("非战斗点对点飞行 多点挂机跨站切换打怪点", () => HuntTests.RoutineHuntTravelStaysOnGroundAsync(HuntMode.Path).GetAwaiter().GetResult()),
             ("非战斗点对点飞行 短程保留地面移动", () => HuntTests.NonCombatTravelFallsBackAsync(shortTrip: true).GetAwaiter().GetResult()),
-            ("非战斗点对点飞行 启动航线不可用走地面", () => HuntTests.NonCombatTravelFallsBackAsync(shortTrip: false).GetAwaiter().GetResult()),
+            ("非战斗点对点飞行 启动航线不可用重试原站", () => HuntTests.NonCombatTravelFallsBackAsync(shortTrip: false).GetAwaiter().GetResult()),
             ("非战斗点对点飞行 手动整备去商人", () => HuntTests.ManualMerchantTravelComparesTaxiAsync().GetAwaiter().GetResult()),
             ("手动整备 确认绑定窗口后才交易", () => MerchantSaleTests.ManualMerchantWindowAsync().GetAwaiter().GetResult()),
             ("手动整备 直开商人和货物对话", () => MerchantSaleTests.MerchantDialogAsync().GetAwaiter().GetResult()),
@@ -516,7 +521,7 @@ internal static partial class Program
             ("手动整备拍卖行 展示寻路失败并保留商人结果",
                 () => ManualMaintenanceShowsPartialResult(1, new("萨苏恩", "找不到前往拍卖师的可走路线。"), "前往拍卖师「萨苏恩」未完成")),
             ("整备名单全名匹配与保留丢弃优先", MerchantSaleTests.BagExactNames),
-            ("维护页血蓝坐地、维护规则、账号和方案保存", CareSettingsFlow),
+            ("维护页血蓝原地恢复、维护规则、账号和方案保存", CareSettingsFlow),
             ("维护页刷新技能与背包，下拉选择并保存动作", CareActionSelections),
             ("维护技能键位待确认时仍可执行其他已核实的规则", () => HuntTests.CareWithPendingSkillKeyAsync().GetAwaiter().GetResult()),
             ("技能名称索引短读保留已核实的技能名称", SkillTests.SpellNamesSurviveShortIndex),
@@ -525,17 +530,15 @@ internal static partial class Program
             ("维护消耗品悬停期间进入冷却时禁止右键", () => MerchantSaleTests.CareBagItemAsync(false, cooldownOnHover: true).GetAwaiter().GetResult()),
             ("维护消耗品悬停期间进入战斗时禁止吃食品", () => MerchantSaleTests.CareBagItemAsync(false, enterCombatOnHover: true).GetAwaiter().GetResult()),
             ("维护规则按角色、宝宝、血蓝、状态与作战时机执行", () => HuntTests.CareRulesUseResourcesAurasAndCombatPhaseAsync().GetAwaiter().GetResult()),
-            ("维护血量在坐下失败、缺值和换宠时重新核实", () => HuntTests.HealthBeforePullRetryAsync().GetAwaiter().GetResult()),
+            ("维护血量在原地等待、缺值和换宠时重新核实", () => HuntTests.HealthBeforePullRetryAsync().GetAwaiter().GetResult()),
             ("维护血量限制复活回程主动选怪", () => HuntTests.HealthBeforeRevivePullAsync().GetAwaiter().GetResult()),
             ("维护血量未达恢复线禁止主动开怪但保留反击", () => HuntTests.HealthBeforePullAsync().GetAwaiter().GetResult()),
-            ("维护坐地按血蓝恢复线起身，进战和无恢复时退出", () => HuntTests.CareRestWaitsForHealthAndManaAndYieldsAsync().GetAwaiter().GetResult()),
-            ("坐地宝宝血量按独立触发线及恢复线等待", () => HuntTests.CareRestWaitsForPetHealthAsync().GetAwaiter().GetResult()),
-            ("坐地宝宝血量保护死亡缺宠和换宠", () => HuntTests.CareRestSkipsMissingDeadOrReplacedPetsAsync().GetAwaiter().GetResult()),
-            ("坐地宝宝血量发键前复核同一宝宝", () => HuntTests.CareRestRechecksPetBeforeSittingAsync().GetAwaiter().GetResult()),
-            ("坐地宝宝血量无需另配维护规则即可读取和发键", () => HuntTests.CareRestReadsPetHealthWithoutActionRulesAsync().GetAwaiter().GetResult()),
-            ("维护坐下与起身发送同一个默认或自定义键", () => HuntTests.CareRestUsesOneKeyForBothDirectionsAsync().GetAwaiter().GetResult()),
-            ("维护坐地按键兼容旧设置并保存一个键", AccountConfigurationTests.CareRestKeyPersistence),
-            ("坐地宝宝血量阈值兼容旧配置并随方案保存", AccountConfigurationTests.CarePetRestThresholdPersistence),
+            ("维护原地恢复按血蓝恢复线等待，进战退出，回血慢时继续等待", () => HuntTests.CareRestWaitsForHealthAndManaAndYieldsAsync().GetAwaiter().GetResult()),
+            ("原地恢复宝宝血量按独立触发线及恢复线等待", () => HuntTests.CareRestWaitsForPetHealthAsync().GetAwaiter().GetResult()),
+            ("原地恢复宝宝血量保护死亡缺宠和换宠", () => HuntTests.CareRestSkipsMissingDeadOrReplacedPetsAsync().GetAwaiter().GetResult()),
+            ("原地恢复宝宝血量无需另配维护规则即可读取血量", () => HuntTests.CareRestReadsPetHealthWithoutActionRulesAsync().GetAwaiter().GetResult()),
+            ("维护兼容并忽略旧恢复按键", AccountConfigurationTests.CareRestKeyPersistence),
+            ("原地恢复宝宝血量阈值兼容旧配置并随方案保存", AccountConfigurationTests.CarePetRestThresholdPersistence),
             ("按键选择器的字母和数字按标准键盘排布", KeyboardPickerUsesStandardLayout),
             ("维护战斗中补宝宝，脱战后吃食品并确认恢复", () => HuntTests.CareFoodAndCombatSkillsUseTheRightPhaseAsync().GetAwaiter().GetResult()),
             ("宠物治疗召唤复活角色等级限制", () => HuntTests.PetLevelLimitAsync().GetAwaiter().GetResult()),
@@ -545,7 +548,7 @@ internal static partial class Program
             ("治疗宠物临发核验只依赖本次的必要字段", () => HuntTests.MendPetPreflightOnlyRequiresItsOwnFieldsAsync().GetAwaiter().GetResult()),
             ("治疗宠物巡逻途中先停步再等公共冷却", () => HuntTests.MendPetStopsPatrolBeforeCooldownEndsAsync().GetAwaiter().GetResult()),
             ("治疗宠物引导字段回绕和时间短读", HuntTests.MendPetReadsVerifiedChannelTiming),
-            ("维护等待法力恢复并起身后复活宝宝", () => HuntTests.CareRecoversManaBeforePetReviveAsync().GetAwaiter().GetResult()),
+            ("维护等待法力恢复后复活宝宝", () => HuntTests.CareRecoversManaBeforePetReviveAsync().GetAwaiter().GetResult()),
             ("维护读取真实角色与宝宝血蓝槽并排除集中值", HuntTests.CareReadsActualHealthAndManaSlots),
             ("维护快照短读保持、宠物身份和发键确认", () => HuntTests.CareSnapshotFaultsAndDispatchAsync().GetAwaiter().GetResult()),
             ("维护光环有效、到期、回绕和空状态", HuntTests.CareAuraRowsReadActiveAndExpired),
@@ -631,6 +634,10 @@ internal static partial class Program
             ("整备返程血蓝 关窗后先回血回蓝再返程", () => HuntTests.MaintenanceReturnRestoresVitalsAsync(duringWalk: false).GetAwaiter().GetResult()),
             ("整备返程血蓝 途中停步恢复后继续返程", () => HuntTests.MaintenanceReturnRestoresVitalsAsync(duringWalk: true).GetAwaiter().GetResult()),
             ("整备返程血蓝 飞行落地恢复后继续返程", () => HuntTests.MaintenanceTaxiRoundTripAsync(available: true, recoverAfterLanding: true).GetAwaiter().GetResult()),
+            ("整备返程 铁炉堡拍卖关窗后直接走到飞行师购票", () => HuntTests.IronforgeAuctionReturnAsync().GetAwaiter().GetResult()),
+            ("整备返程 铁炉堡飞行中和落地后重启只购票一次", () => HuntTests.IronforgeAuctionReturnAsync(true).GetAwaiter().GetResult()),
+            ("整备返程 铁炉堡飞行师持续不可达时切换步行", () => HuntTests.IronforgeAuctionReturnAsync(stationBlocked: true).GetAwaiter().GetResult()),
+            ("整备返程 怪物快照不完整时仍可返程", () => HuntTests.MaintenanceReturnSurveyDiagnosticsAsync().GetAwaiter().GetResult()),
             ("卡点回归 整备返程无路时限制原地脱困并可恢复", () => HuntTests.MaintenanceReturnStopsRepeatingRecoveryStepsAsync().GetAwaiter().GetResult()),
             ("寻路回归 整备去程反复中断且无进展时延后重算", () => HuntTests.MaintenanceTravelDefersAfterNoProgressAsync().GetAwaiter().GetResult()),
             ("寻路回归 整备去程短步脱困次数有上限", () => HuntTests.MaintenanceTravelDefersAfterNoProgressAsync(onlyRecoverySteps: true).GetAwaiter().GetResult()),
@@ -644,11 +651,16 @@ internal static partial class Program
             ("寻路回归 整备去程短步脱困进入危险圈后可续走", () => HuntTests.MaintenanceOutboundIgnoresDangerAsync("recovery").GetAwaiter().GetResult()),
             ("寻路回归 整备去程遇到危险怪攻击仍停步反击", () => HuntTests.MaintenanceOutboundIgnoresDangerAsync("attacked").GetAwaiter().GetResult()),
             ("寻路回归 整备返程跳过重叠危险圈", () => HuntTests.MaintenanceReturnIgnoresDangerAsync("multiple").GetAwaiter().GetResult()),
-            ("寻路回归 整备返程跳过途中出现的危险圈", () => HuntTests.MaintenanceReturnIgnoresDangerAsync("new_blocker").GetAwaiter().GetResult()),
+            ("寻路回归 整备返程途中出现主动怪继续走", () => HuntTests.MaintenanceReturnIgnoresDangerAsync("new_blocker").GetAwaiter().GetResult()),
+            ("寻路回归 整备返程遇到落单低级主动怪继续走", () => HuntTests.MaintenanceReturnIgnoresDangerAsync("low").GetAwaiter().GetResult()),
+            ("寻路回归 整备返程窄道有怪不等待", () => HuntTests.MaintenanceReturnIgnoresDangerAsync("narrow").GetAwaiter().GetResult()),
+            ("寻路回归 整备返程多种怪物同时出现不绕路", () => HuntTests.MaintenanceReturnIgnoresDangerAsync("mixed").GetAwaiter().GetResult()),
+            ("寻路回归 整备返程直接通过主动怪区域", () => HuntTests.MaintenanceReturnIgnoresDangerAsync("clears").GetAwaiter().GetResult()),
+            ("寻路回归 整备返程不同楼层不绕路", () => HuntTests.MaintenanceReturnIgnoresDangerAsync("other_floor").GetAwaiter().GetResult()),
             ("寻路回归 整备返程途中在危险圈内停步后可续走", () => HuntTests.MaintenanceReturnIgnoresDangerAsync("resume_inside").GetAwaiter().GetResult()),
             ("寻路回归 整备返程短步脱困跳过危险圈", () => HuntTests.MaintenanceReturnIgnoresDangerAsync("recovery").GetAwaiter().GetResult()),
             ("寻路回归 整备返程遇到危险怪攻击仍停步反击", () => HuntTests.MaintenanceReturnIgnoresDangerAsync("attacked").GetAwaiter().GetResult()),
-            ("寻路回归 整备返程保留自由打怪的主动怪抱团避让", () => HuntTests.MaintenanceReturnIgnoresDangerAsync("group").GetAwaiter().GetResult()),
+            ("寻路回归 整备返程未受攻击时穿过主动怪群", () => HuntTests.MaintenanceReturnIgnoresDangerAsync("group").GetAwaiter().GetResult()),
             ("寻路回归 绕路经过航点时直线距离变远仍算进展", () => HuntTests.MaintenanceLongWalkKeepsVerifiedProgressAsync(turnsAway: true).GetAwaiter().GetResult()),
             ("寻路回归 慢寻路结束后出发前复核主动怪抱团", () => HuntTests.MaintenanceChecksMonsterChangesAfterSlowPlanningAsync().GetAwaiter().GetResult()),
             ("挂机整备拍卖行 上架待确认时保留现场且不重发", () => HuntTests.AutomaticAuctionLastAsync("pending").GetAwaiter().GetResult()),
@@ -863,11 +875,15 @@ internal static partial class Program
             ("盗贼投掷晚到冷却后立即击杀仍记录成功", () => SkillTests.ThrowConfirmedBeforeKillAsync().GetAwaiter().GetResult()),
             ("盗贼投掷补放后时钟回绕、延迟确认与换怪换会话", () => SkillTests.ThrowRetryLifecycleAsync().GetAwaiter().GetResult()),
             ("盗贼投掷挂机超距保留起手和补放训练记录", () => SkillTests.ThrowRetryAcrossAttackLimitAsync().GetAwaiter().GetResult()),
+            ("盗贼快捷栏控制与临发复核", () => RoguePreferenceTests.HotbarAsync().GetAwaiter().GetResult()),
             ("盗贼动态技能决策", RogueTests.Decisions),
             ("战斗偏好 盗贼资源与终结", RoguePreferenceTests.Decisions),
             ("战斗学习 快照与动作反馈隔离", () => RoguePreferenceTests.LearningAsync().GetAwaiter().GetResult()),
             ("战斗学习 V2 资源类型和长战斗光环", RoguePreferenceTests.TrainingSampling),
             ("战斗学习 V2 多职业快照和伤害归因", RoguePreferenceTests.TrainingV2),
+            ("战斗学习 近期掉血与收尾", RoguePreferenceTests.RecentLoss),
+            ("战斗学习 模型包签名热更新与回滚", () => ModelBundleTests.Run().GetAwaiter().GetResult()),
+            ("战斗学习 跨职业伤害与收尾", () => RoguePreferenceTests.SharedLoss().GetAwaiter().GetResult()),
             ("战斗学习 快照边界与执行隔离", RoguePreferenceTests.LearningBoundary),
             ("战斗学习 模型与训练数据边界", () => RogueLearningModelTests.RunAsync().GetAwaiter().GetResult()),
             ("战斗学习 存储与留存", () => CombatStoreTests.RunAsync().GetAwaiter().GetResult()),
@@ -881,6 +897,7 @@ internal static partial class Program
             ("战斗学习 改招临发前增援复核", () => HuntTests.SequenceDispatchSafetyAsync().GetAwaiter().GetResult()),
             ("战斗学习 组合候选与发键核验", () => RogueSequenceGuardTests.RunAsync().GetAwaiter().GetResult()),
             ("战斗学习 盗贼残血追击与投掷", () => RoguePreferenceTests.ThrowPursuitAsync().GetAwaiter().GetResult()),
+            ("战斗学习 V3 挂机采集导出和独立客户训练", HuntTrainingTests.Run),
             ("战斗学习 账号监控中英文和运行期保护", CombatLearningMonitor),
             ("战斗学习 受控探索、晋升与回滚", () => CombatEvolutionTests.RunAsync().GetAwaiter().GetResult()),
             ("战斗偏好 盗贼临发复核", () => RoguePreferenceTests.RecheckAsync().GetAwaiter().GetResult()),
@@ -930,6 +947,7 @@ internal static partial class Program
             ("技能快照合并、临发校验、取消和会话隔离", () => SkillTests.ProviderAndGuardAsync().GetAwaiter().GetResult()),
             ("技能栏短读保留、换页失效和合法空值", () => SkillTests.CatalogSnapshotsAsync().GetAwaiter().GetResult()),
             ("技能簿单节点短读保留已校验技能并隔离角色", () => SkillTests.ShortSpellBookChainAsync().GetAwaiter().GetResult()),
+            ("战斗学习 承压补采间隔和耗时", () => HuntTests.PressureSurveyTimingAsync().GetAwaiter().GetResult()),
             ("挂机锁定 GUID、接近、Roadhog 技能顺序和拾取", () => HuntTests.AcquireFightAndLootAsync().GetAwaiter().GetResult()),
             ("击杀统计 只累计确认死亡且不依赖拾取", () => HuntTests.CountsConfirmedKillsWithoutLootAsync().GetAwaiter().GetResult()),
             ("连续死亡 滚动半小时与角色隔离", HuntTests.RepeatedDeathStops),
@@ -1192,7 +1210,7 @@ internal static partial class Program
             ("自由打怪危险怪半径 高等级被动怪与高两级以内主动怪不触发", () => HuntTests.FreeHuntDangerRadiusIgnoresMonstersBelowThresholdAsync().GetAwaiter().GetResult()),
             ("自由打怪危险怪半径在发选怪键前复核", () => HuntTests.FreeHuntDangerRadiusRevalidatesSelectionAsync(false).GetAwaiter().GetResult()),
             ("自由打怪危险怪半径在确认锁定时复核", () => HuntTests.FreeHuntDangerRadiusRevalidatesSelectionAsync(true).GetAwaiter().GetResult()),
-            ("自由打怪危险怪半径保留防守反击", () => HuntTests.FreeHuntDangerRadiusKeepsDefenseAsync().GetAwaiter().GetResult()),
+            ("自由打怪危险怪半径内撤离优先于防守", () => HuntTests.FreeHuntDangerPreemptsDefenseAsync().GetAwaiter().GetResult()),
             ("卡怪排除期间反击角色的攻击者", () => HuntTests.ExcludedMonsterCanBeFoughtInDefenseAsync(HuntMode.Free, alreadySelected: false).GetAwaiter().GetResult()),
             ("卡怪排除期间反击已经锁定的攻击者", () => HuntTests.ExcludedMonsterCanBeFoughtInDefenseAsync(HuntMode.Free, alreadySelected: true).GetAwaiter().GetResult()),
             ("卡怪排除期间反击宝宝的攻击者", () => HuntTests.ExcludedMonsterCanBeFoughtInDefenseAsync(HuntMode.Free, alreadySelected: false, attacksPet: true).GetAwaiter().GetResult()),
@@ -1223,8 +1241,11 @@ internal static partial class Program
             ("精英避障 自由与路径挂机跳过圈内目标", () => HuntTests.DangerSkipsUnsafeTargetsAsync(false).GetAwaiter().GetResult()),
             ("精英避障 分类短读保留且消失解除", () => HuntTests.EliteRankSurvivesPartialSnapshotAsync().GetAwaiter().GetResult()),
             ("精英避障 整备去程沿地形必经路线通过精英圈", () => HuntTests.MaintenanceUsesMandatoryRouteThroughEliteCircleAsync().GetAwaiter().GetResult()),
-            ("精英避障 角色或宝宝遭攻击时自卫后恢复原路线", () => HuntTests.DangerDefenseResumesSafeTravelAsync(false).GetAwaiter().GetResult()),
+            ("精英避障 角色或宝宝遭攻击时撤离后恢复原路线", () => HuntTests.DangerDefenseResumesSafeTravelAsync(false).GetAwaiter().GetResult()),
             ("精英避障 单怪、双怪、墙体和包围撤离", () => HuntTests.DangerExitDirectionsAsync().GetAwaiter().GetResult()),
+            ("逃生 多怪追击和脱战确认", () => HuntTests.RetreatAsync().GetAwaiter().GetResult()),
+            ("精英避障 已交战时优先撤离且受阻重试", () => HuntTests.DangerInterruptsActiveDefenseAsync().GetAwaiter().GetResult()),
+            ("精英避障 战斗移位和巡逻接近", () => HuntTests.CombatRepositionAsync().GetAwaiter().GetResult()),
             ("精英避障 撤离中复查路线、缓冲、自卫及会话", () => HuntTests.DangerExitRescansAsync().GetAwaiter().GetResult()),
             ("精英避障 巡逻预测", () => HuntTests.ElitePatrolAsync().GetAwaiter().GetResult()),
             ("精英避障 网格完整撤离", HuntTests.DangerExitOnMesh),
@@ -1235,7 +1256,7 @@ internal static partial class Program
             ("精英避障 被罩进圈后退出并恢复固定路线", () => HuntTests.EliteCircleEscapePrecedesFixedRouteAsync().GetAwaiter().GetResult()),
             ("高三级主动怪避障 已锁目标不动时前方堵路仍重算", () => HuntTests.DangerReplansRemainingChaseAsync(true).GetAwaiter().GetResult()),
             ("高三级主动怪避障 自由与路径挂机跳过圈内目标", () => HuntTests.DangerSkipsUnsafeTargetsAsync(true).GetAwaiter().GetResult()),
-            ("高三级主动怪避障 角色或宝宝遭攻击时自卫后恢复原路线", () => HuntTests.DangerDefenseResumesSafeTravelAsync(true).GetAwaiter().GetResult()),
+            ("高三级主动怪避障 角色或宝宝遭攻击时撤离后恢复原路线", () => HuntTests.DangerDefenseResumesSafeTravelAsync(true).GetAwaiter().GetResult()),
             ("40 码避障 33 级角色放弃精英或 36 级主动怪附近的 32 级主动怪", () => HuntTests.LowerLevelAggressiveTargetInDangerCircleIsAbandonedAsync(false).GetAwaiter().GetResult()),
             ("40 码避障 33 级角色转向后发现危险怪时不攻击 32 级主动怪", () => HuntTests.LowerLevelAggressiveTargetInDangerCircleIsAbandonedAsync(true).GetAwaiter().GetResult()),
             ("40 码避障 33 级角色使用猎人远程技能前复查 32 级主动怪周围的危险怪", () => HuntTests.LowerLevelAggressiveTargetInDangerCircleIsAbandonedAsync(true, hunter: true).GetAwaiter().GetResult()),
@@ -1251,7 +1272,7 @@ internal static partial class Program
             ("主动怪重叠 被怪圈罩住后向外退出", HuntTests.AggressiveGroupCanLeaveFromInside),
             ("主动怪重叠 探索路线绕圈", () => HuntTests.AggressiveGroupExplorationDetoursAsync().GetAwaiter().GetResult()),
             ("主动怪重叠 拾取绕行接近尸体", () => HuntTests.AggressiveGroupLootDetoursAsync().GetAwaiter().GetResult()),
-            ("主动怪重叠 整备去回程绕圈", () => HuntTests.AggressiveGroupMaintenanceDetoursRoundTripAsync().GetAwaiter().GetResult()),
+            ("主动怪重叠 整备去程绕圈返程直行", () => HuntTests.AggressiveGroupMaintenanceDetoursRoundTripAsync().GetAwaiter().GetResult()),
             ("主动怪重叠 角色遇袭自卫后恢复路线", () => HuntTests.AggressiveGroupDefenseResumesTravel(attacksPet: false)),
             ("主动怪重叠 宝宝遇袭自卫后恢复路线", () => HuntTests.AggressiveGroupDefenseResumesTravel(attacksPet: true)),
             ("自由打怪主动优先、最近可达目标和名称限制", () => HuntTests.FreeHuntPrioritiesAndReachabilityAsync().GetAwaiter().GetResult()),
@@ -1267,7 +1288,8 @@ internal static partial class Program
             ("自由打怪回中心 到过中心后离开打怪，没怪仍回同一中心", () => HuntTests.FreeHuntReturnsAfterLeavingCenterAsync().GetAwaiter().GetResult()),
             ("棕区脱困 46级拾取后回中心", () => HuntTests.OutsideGroundReplay(true)),
             ("棕区脱困 46级无中心继续探索", () => HuntTests.OutsideGroundReplay(false)),
-            ("棕区脱困 狭道回溯和悬崖", HuntTests.EscapeCorridor),
+            ("棕区脱困 原路返回、跨缺口和范围限制", HuntTests.EscapeCorridor),
+            ("棕区脱困 12月25日入水回放", HuntTests.WaterEscapeReplay),
             ("棕区脱困 轨迹、绕圈和单次记忆", HuntTests.EscapeMemory),
             ("自由打怪回中心 两码内有支撑的起点短步", HuntTests.FreeHuntReturnsFromNarrowGround),
             ("赶路遇宝宝目标漏扫，停步尝试选怪后恢复原路线", () => HuntTests.PetTargetMissingDuringTravelAsync(false).GetAwaiter().GetResult()),
@@ -1420,8 +1442,8 @@ internal static partial class Program
             ("猎人近战诊断 发键前记录当前技能受阻原因", () => SkillTests.MeleeInputRecheckReportsCurrentReasonAsync().GetAwaiter().GetResult()),
             ("猎人开关、旧账号及云端方案兼容", AccountConfigurationTests.HunterSettingsPersistence),
             ("自由打怪目标消失或接近无进展时切换", () => HuntTests.FreeHuntAbandonsUnavailableCandidateAsync().GetAwaiter().GetResult()),
-            ("自由打怪连续 15 秒接近无进展才切换候选", () => HuntTests.FreeHuntApproachWaitsFifteenSecondsWithoutProgressAsync().GetAwaiter().GetResult()),
-            ("自由打怪连续 15 秒卡住才结束精确寻路", () => HuntTests.FreeHuntPreciseWalkWaitsForApproachTimeoutAsync().GetAwaiter().GetResult()),
+            ("自由打怪连续 1 至 10 秒接近无进展才切换候选", () => HuntTests.FreeHuntApproachUsesRandomProgressTimeoutAsync().GetAwaiter().GetResult()),
+            ("自由打怪连续 1 至 10 秒卡住才结束精确寻路", () => HuntTests.FreeHuntPreciseWalkWaitsForApproachTimeoutAsync().GetAwaiter().GetResult()),
             ("自由打怪近处隔墙时先绕行再锁怪", () => HuntTests.FreeHuntCloseWallDetourAsync().GetAwaiter().GetResult()),
             ("自由打怪远距离绕行与死亡恢复", () => HuntTests.FreeHuntDetoursAndDeathAsync().GetAwaiter().GetResult()),
             ("自由打怪单位等级特征码及原始与覆盖等级", HuntTests.FreeUnitLevelSignatures),
@@ -1478,13 +1500,13 @@ internal static partial class Program
             ("账号主界面雷达按行打开、复用及关闭", AccountManagerRadar),
             ("账号启动失败 底部显示红色原因并恢复正常颜色", AccountStartErrorIsRed),
             ("账号启动失败 区分 DMA 离线、身份、编号和占用", () => RuntimeTests.WorkerStartReportsDmaCauseAsync().GetAwaiter().GetResult()),
-            ("界面语言默认中文、切换、取消及配置保存", LanguageSettingsFlow),
+            ("界面语言默认中文、切换、取消及配置保存", WithFormContext(LanguageSettingsFlow)),
             ("账号日志打开高亮账号的目录并响应自定义日志路径", AccountLogsFlow),
             ("账号角色列 按分钟更新等级并补齐缺失职业", () => HuntTests.AccountCharacterPartialReadAsync().GetAwaiter().GetResult()),
             ("背包金币 账号列表只读同会话钱包发布", () => HuntTests.AccountWalletSnapshotAsync().GetAwaiter().GetResult()),
-            ("击杀统计 账号列表显示累计击杀和杀怪每小时", AccountKillStatistics),
-            ("账号角色列显示等级、职业和名字", AccountCharacterColumn),
-            ("设置互斥、关闭嵌套窗口及退出失败重试", AccountManagerShutdownFlow),
+            ("击杀统计 账号列表显示累计击杀和杀怪每小时", WithFormContext(AccountKillStatistics)),
+            ("账号角色列显示等级、职业和名字", WithFormContext(AccountCharacterColumn)),
+            ("设置互斥、关闭嵌套窗口及退出失败重试", WithFormContext(AccountManagerShutdownFlow)),
             ("服务环境覆盖优先级及无效值回退", ServiceSettingsTests.EnvironmentPrecedence),
             ("日志配置兼容、隔离及最近有效值", ServiceSettingsTests.LoggingPolicy),
             ("配置旧格式迁移、原子更新与取消", () => RuntimeTests.ConfigurationAsync().GetAwaiter().GetResult()),
@@ -1527,8 +1549,12 @@ internal static partial class Program
             ("云配置 WinForms 上传、选择云端和切回本地", CloudPlanTests.WinFormsSource),
             ("云配置 双客户端上传、更新、版本冲突、回滚和离线运行", () => Task.Run(CloudPlanTests.TwoClientsAsync).GetAwaiter().GetResult()),
         ];
-        if (args is ["--test-filter", var filter])
-            tests = tests.Where(test => test.Name.Contains(filter, StringComparison.OrdinalIgnoreCase)).ToArray();
+        if (args is ["--test-filter", _, ..])
+        {
+            var filters = args[1..];
+            tests = tests.Where(test => filters.Any(filter =>
+                test.Name.Contains(filter, StringComparison.OrdinalIgnoreCase))).ToArray();
+        }
         if (tests.Length == 0)
         {
             Console.Error.WriteLine("No tests matched the filter.");
@@ -1763,6 +1789,21 @@ internal static partial class Program
         Expect<InvalidOperationException>(() => fixture.NewAccounts().Add(draft, "", discovery));
         Require(fixture.Setup.Load().Count == 0 && fixture.NewAccounts().Load().Count == 0);
     }
+
+    // All contexts on this STA share one marshaling window. Disposing one breaks later callbacks.
+    private static readonly Lazy<WindowsFormsSynchronizationContext> FormContext = new();
+
+    private static Action WithFormContext(Action test) => () =>
+    {
+        var previous = SynchronizationContext.Current;
+        var ui = FormContext.Value;
+        try
+        {
+            SynchronizationContext.SetSynchronizationContext(ui);
+            test();
+        }
+        finally { SynchronizationContext.SetSynchronizationContext(previous); }
+    };
 
     private static void FormFlow()
     {
@@ -2926,7 +2967,7 @@ internal static partial class Program
             }
             Find<Button>(dialog, "meleeUpSkill").PerformClick();
             var groups = Find<TabControl>(dialog, "skillGroups");
-            Require(groups.TabCount == 3 && groups.SelectedIndex == 1 &&
+            Require(groups.TabCount == 4 && groups.SelectedIndex == 1 &&
                 groups.SelectedTab?.Name == "hunterMeleeSkillsPage");
             Require(melee.Items.Cast<ConfiguredSkill>().Select(skill => skill.SpellId).SequenceEqual([1495u, 2973u]));
             Require(Find<ListBox>(dialog, "skillPriorityList").Items.Count == 0);
@@ -2964,7 +3005,7 @@ internal static partial class Program
             Find<TabControl>(dialog, "accountSettingsTabs").SelectTab("skillSettingsPage");
             System.Windows.Forms.Application.DoEvents();
             var groups = Find<TabControl>(dialog, "skillGroups");
-            Require(groups.TabCount == 3 && groups.TabPages[1].Name == "hunterMeleeSkillsPage");
+            Require(groups.TabCount == 4 && groups.TabPages.ContainsKey("disabledSkillsPage") && groups.TabPages[1].Name == "hunterMeleeSkillsPage");
             groups.SelectTab("hunterMeleeSkillsPage");
             System.Windows.Forms.Application.DoEvents();
         }
@@ -2990,6 +3031,14 @@ internal static partial class Program
             PumpUntil(() => tree.Nodes.Count == 3);
             var learned = tree.Nodes[0].Nodes.Cast<TreeNode>().ToDictionary(node => ((LearnedSkill)node.Tag!).SpellId);
             Require(learned[3044].Text == "奥术射击  [2]");
+            var mode = Find<ComboBox>(dialog, "skillSelectionMode");
+            Require(mode.SelectedIndex == 0);
+            mode.SelectedIndex = 2;
+            var skillTabs = Find<TabControl>(dialog, "skillGroups");
+            skillTabs.SelectTab("disabledSkillsPage");
+            tree.SelectedNode = learned[1978];
+            Find<Button>(dialog, "disabledAddSkill").PerformClick();
+            skillTabs.SelectedIndex = 0;
             Require(tree.Nodes[2].Nodes[0].Text == "冲锋  [Ctrl+4]");
             Require(tree.Nodes[1].Nodes[0].Text == UiText.Get("未知技能"));
             tree.SelectedNode = learned[3044];
@@ -3035,6 +3084,8 @@ internal static partial class Program
         Require(reopened.HasSaved && accounts.Load().Single(x => x.Id == id).Automation.Skills.Priority
             .Select(skill => skill.SpellId).SequenceEqual([1978u, 3044u]));
         OpenSkillTab(reopened);
+        Require(Find<ComboBox>(reopened, "skillSelectionMode").SelectedIndex == 2 &&
+            Find<ListBox>(reopened, "disabledSkillList").Items.Cast<ConfiguredSkill>().Single().SpellId == 1978);
         Require(Find<ListBox>(reopened, "skillPriorityList").Items.Cast<ConfiguredSkill>().Select(rule => rule.SpellId)
             .SequenceEqual([1978u, 3044u]));
         reopened.Close();
@@ -3989,14 +4040,7 @@ internal static partial class Program
                 Find<TabControl>(dialog, "accountSettingsTabs").SelectedTab = page;
                 Require(Find<TabPage>(dialog, "maintenanceSettingsPage").Text == "整备");
                 Find<CheckBox>(dialog, "careRestEnabled").Checked = true;
-                var restKey = Find<Button>(dialog, "careRestKey");
-                Require(restKey.Text == "X" && dialog.Controls.Find("careStandKey", true).Length == 0);
-                DriveDialog(restKey.PerformClick, picker => picker is KeyboardPickerDialog,
-                    picker => Find<Button>(picker, "cancelKeySelection").PerformClick());
-                Require(restKey.Text == "X");
-                DriveDialog(restKey.PerformClick, picker => picker is KeyboardPickerDialog,
-                    picker => picker.Controls.OfType<Button>().Single(button => Equals(button.Tag, "Ctrl+D6")).PerformClick());
-                Require(restKey.Text == "C+6");
+                Require(dialog.Controls.Find("careRestKey", true).Length == 0 && dialog.Controls.Find("careStandKey", true).Length == 0);
                 Find<NumericUpDown>(dialog, "careLowHealth").Value = 55;
                 Find<NumericUpDown>(dialog, "careLowMana").Value = 35;
                 Find<NumericUpDown>(dialog, "careResumeHealth").Value = 92;
@@ -4042,7 +4086,7 @@ internal static partial class Program
         {
             Find<TabControl>(dialog, "accountSettingsTabs").SelectedTab = Find<TabPage>(dialog, "careSettingsPage");
             var grid = Find<DataGridView>(dialog, "careRules");
-            Require(Find<Button>(dialog, "careRestKey").Text == "C+6" &&
+            Require(dialog.Controls.Find("careRestKey", true).Length == 0 &&
                 Find<NumericUpDown>(dialog, "careResumeMana").Value == 89 && grid.Rows.Count == 1 &&
                 Find<NumericUpDown>(dialog, "careLowPetHealth").Value == 50 &&
                 Find<NumericUpDown>(dialog, "careResumePetHealth").Value == 84 &&
@@ -4052,7 +4096,7 @@ internal static partial class Program
         static void Verify(HuntCareSettings saved)
         {
             Require(saved.Rest is
-                { Enabled: true, ToggleKey: "Ctrl+D6", BelowHealth: 55, BelowMana: 35, ResumeHealth: 92, ResumeMana: 89 } &&
+                { Enabled: true, BelowHealth: 55, BelowMana: 35, ResumeHealth: 92, ResumeMana: 89 } &&
                 saved.Rules.Single() is { Subject: CareSubject.PetAura, Timing: CareTiming.InCombat, AuraId: 136, RepeatSeconds: 8,
                     Action: { Method: CareMethod.Skill, ActionId: 136, Key: "Ctrl+D4" } });
             var rest = JsonSerializer.SerializeToElement(saved.Rest);

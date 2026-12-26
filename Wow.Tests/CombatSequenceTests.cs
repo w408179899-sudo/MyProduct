@@ -1,4 +1,6 @@
 using System.Text.Json;
+using Wow.Infrastructure.Paths;
+using Wow.Training;
 using Wow.Core.Hunting;
 using Wow.Application.Skills;
 using Wow.Core.Accounts;
@@ -61,7 +63,7 @@ internal static class CombatSequenceTests
             clock.Now+=60;
             session.Feedback(frame,1757,"confirmed");
             clock.Now+=120;
-            session.ObserveCombat(frame,style);
+            session.RecordPublishedCombat(frame,style);
             var proposed=session.Propose(frame,skills,style);
             var decision=RoguePlanner.Choose(frame,skills.Priority,skills.Rogue,proposed);
             if(mode==CombatLearningMode.Shadow) Check(proposed==style,"shadow input changed");
@@ -134,12 +136,13 @@ internal static class CombatSequenceTests
             s.Begin(current,foe,false);
             return s;
         }
+        var observed=new List<HuntSkill>();
         var initial=Session(null,CombatLearningMode.Shadow,"A");
         initial.End();
         var kit=JsonSerializer.Deserialize<BattleTimeline>(sink.Last!.Timeline!)!.Loadout+"-A";
         CombatStep Step(uint id,int at,int health,int stars) =>
             new(at,(uint)at+1,health,239,48,stars,1757,6760,id,id,id,"test","confirmed"){Acknowledged=true};
-        byte[] History(int count,int seed,bool confirmed=true, bool opener=false,string? creditScope=null)
+        byte[] History(int count,int seed,bool confirmed=true, bool opener=false,string? creditScope=null,int previousHp=110,int duration=3600)
         {
             var scope=creditScope??kit+".13";
             var policy=new CombatEvolution(seed);
@@ -151,8 +154,8 @@ internal static class CombatSequenceTests
                 if(opener)
                     policy.Observe(policy.Choose("opening",scope+".test","throw",["throw","approach"],false,true),
                         5000,false,true);
-                sequences.Learn(kit,[Step(1757,0,170,2),Step(1757,500,110,3),
-                    Step(6760,3300,60,4) with {Feedback=confirmed?"confirmed":"kill_pending"}],3600);
+                sequences.Learn(kit,[Step(1757,0,170,2),Step(1757,500,previousHp,3),
+                    Step(6760,duration-300,Math.Min(previousHp,60),4) with {Feedback=confirmed?"confirmed":"kill_pending"}],duration);
             }
             return new CombatProgress{Battles=count,Sequences=sequences}.Save(policy);
         }
@@ -161,6 +164,7 @@ internal static class CombatSequenceTests
             bool complete=true, bool terminal=false, int level=13, AccountSkillSettings? configuration=null)
         {
             var session=Session(history,mode,gear,level,configuration);
+            session.SkillObserved=(_,_,sample)=>observed.Add(sample);
             if(adverse || opening)
             {
                 session.Decide("opening","throw",["throw","approach"],"test",true);
@@ -172,7 +176,7 @@ internal static class CombatSequenceTests
             clock.Now+=120;
             session.Feedback(frame,1757,"confirmed");
             clock.Now+=150;
-            session.ObserveCombat(frame,style);
+            session.RecordPublishedCombat(frame,style);
             var proposed=session.Propose(frame,skills,style);
             var action=RoguePlanner.Choose(frame,skills.Priority,skills.Rogue,proposed);
             session.CheckReceipt(frame,true);
@@ -181,7 +185,7 @@ internal static class CombatSequenceTests
             {
                 clock.Now+=180;
                 session.Feedback(frame with {GameTick=1200,Rogue=frame.Rogue! with
-                    {Health=45,Points=action.SpellId==6760?0:4}},action.SpellId,"confirmed");
+                    {Health=Math.Min(45,frame.Rogue!.Health-1),Points=action.SpellId==6760?0:4}},action.SpellId,"confirmed");
             }
             clock.Now+=terminal ? 300 : 2100;
             if(adverse) session.End("death");
@@ -195,6 +199,65 @@ internal static class CombatSequenceTests
         var saved=History(9,1);
         static CombatSequenceTrace Trace(CombatRecord row) =>
             JsonSerializer.Deserialize<BattleTimeline>(row.Timeline!)!.Sequences.Single();
+        var normal=frame;
+        frame=frame with {Rogue=frame.Rogue! with {Health=40}};
+        var nearby=History(9,1,previousHp:64);
+        var sparse=Evaluate(nearby);
+        Check(Trace(sparse.Current).Discovery is {AdjacentChains:9,AdjacentDraw:true,LocalBuilders:0} &&
+            sparse.Decision.Choice is {Guided:true,Trial:true,Selected:"6760",SharedCredits:9,Probability:.5} &&
+            sparse.Decision.Comparison is {Accepted:true,TrialCount:1,ControlCount:0} &&
+            sparse.Current.Steps[^1].Intervened,"adjacent confirmed chains can fund a single sparse comparison");
+        var adjacentControl=Evaluate(History(9,12345,previousHp:64));
+        Check(adjacentControl.Decision.Choice is {Guided:true,Reason:"control",Selected:"1757",Probability:.5} &&
+            Trace(adjacentControl.Current).Discovery?.AdjacentDraw==true,"adjacent randomized control");
+        Check(observed.Count(s=>s.Sequence?.AdjacentDraw==true)==2,"both guided assignments published");
+        if (Environment.GetEnvironmentVariable("WOWWOW_TEST_TRIAL_EXPORT") is {Length:>0} destination)
+        {
+            var folder=Directory.CreateDirectory(Path.Combine(destination,"trial-"+Guid.NewGuid().ToString("N"))).FullName;
+            var account=Guid.NewGuid();
+            var profileKey=CombatLearningStore.Profile(account,role.Player,4,CombatProgress.BaselineVersion)!;
+            var writer=new CombatLearningStore(folder,new InMemoryAppLogger());
+            try
+            {
+                int revision=0;
+                foreach(var record in new[]{sparse.Current,adjacentControl.Current})
+                {
+                    writer.Enqueue(record with {ProfileKey=profileKey,ProfileVersion=CombatProgress.BaselineVersion,ProfileRevision=++revision});
+                    var sample=new HuntTrainingFrame(3,Guid.NewGuid(),1,DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(),1,
+                        4,13,1,0,0,0,"Fight","Alive",true,false,false,false,100,100,null,null,1,40,record.BattleId,
+                        "Adaptive",null,null,null,null)
+                    {
+                        Skills=observed.Where(s=>s.Battle==record.BattleId).Select(s=>s with {Token=1}).ToArray(),
+                        Policy=new("Free",null,null,null,null,false,false,false,false,false,false,null)
+                    };
+                    sample.Validate();
+                    writer.RecordHunt(profileKey,sample,profileKey);
+                }
+            }
+            finally {writer.DisposeAsync().AsTask().GetAwaiter().GetResult();}
+            var reader=new CombatLearningStore(folder,new InMemoryAppLogger());
+            try
+            {
+                string hunt=Path.Combine(folder,"hunt.jsonl.gz");
+                Check(reader.ExportTraining(profileKey,Path.Combine(folder,"combat.jsonl.gz"))==2 &&
+                    reader.ExportHunt(account,hunt)==2 && HuntDataset.Import(Path.Combine(folder,"hunt.db"),"A",hunt)==(2,0),
+                    "two paired exports");
+                Console.WriteLine(folder);
+            }
+            finally {reader.DisposeAsync().AsTask().GetAwaiter().GetResult();}
+        }
+        foreach (var excluded in new[]{Evaluate(nearby,CombatLearningMode.Shadow),Evaluate(nearby,gear:"B"),
+            Evaluate(History(8,1,previousHp:64)),Evaluate(History(9,1,false,previousHp:64)),
+            Evaluate(History(9,1,previousHp:71)),Evaluate(History(9,1,previousHp:64,duration:1500)),
+            Evaluate(sparse.Current.EvolutionState!)})
+            Check(!excluded.Decision.Changed && Trace(excluded.Current).Discovery?.AdjacentDraw!=true,
+                "no adjacent experiment after debit, unsafe evidence, short fight or different kit");
+        var timed=Evaluate(nearby,terminal:true);
+        Check(timed.Decision.Comparison is not {Accepted:true},"unconfirmed terminal cannot win a comparison");
+        frame=frame with {Rogue=frame.Rogue! with {Health=48}};
+        var above=Evaluate(History(9,1,previousHp:75));
+        Check(!above.Decision.Changed && Trace(above.Current).Discovery?.AdjacentChains==0,"outside 20 percent");
+        frame=normal;
         var upgraded=Evaluate(saved,level:14);
         Check(Trace(upgraded.Current).Discovery is {Eligible:true,LocalFinishers:9,Followups:9} &&
             Trace(upgraded.Current).Estimates.Single(x=>x.SpellId==1757).LocalSamples==9,

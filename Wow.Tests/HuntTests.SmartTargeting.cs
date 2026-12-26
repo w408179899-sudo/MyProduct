@@ -1,3 +1,4 @@
+using Wow.Application.Hunting;
 using Wow.Core.Accounts;
 using Wow.Core.Hunting;
 using Wow.Core.Paths;
@@ -64,8 +65,70 @@ internal static partial class HuntTests
         }
     }
 
+    private static async Task VerifySwitchVetoAsync()
+    {
+        var model = new HuntLossModel(RetainedApproach.Family, 40, 40, 0, .5, .0625, .25,
+            new Dictionary<string, HuntLossBucket>
+            {
+                [RetainedApproach.Key(4, Scope.Map, true, 25, 15, false)] = new(20, 0, .25),
+                [RetainedApproach.Key(4, Scope.Map, true, 25, 15, true)] = new(20, 20, .75)
+            });
+        var loaded = HuntLossModel.Load(new MemoryStream(System.Text.Json.JsonSerializer.SerializeToUtf8Bytes(model)),
+            RetainedApproach.Family)!;
+        foreach (var (enabled, incomplete, hp, trial) in new[] { (true, false, 100, 0), (false, false, 100, 0),
+            (true, true, 100, 0), (true, false, 50, 0), (true, false, 100, 1), (true, false, 100, 2) })
+        {
+            var original = FreeMonster("original", 15, 55);
+            var other = FreeMonster("alternative", 15, 45);
+            var game = FreeGame(original);
+            game.WorldGeneration = Guid.NewGuid();
+            game.World = game.World with { ForwardYaw = 0, PlayerInCombat = false, PlayerHealth = new(hp, 100) };
+            var clock = new Clock();
+            var logger = new Wow.Core.Diagnostics.InMemoryAppLogger();
+            var nav = new FakeHuntNavigation { ClearShot = true, ApproachTrace = SmoothExecutionTests.OpenFloor.Open() };
+            var bot = new HuntController(SmartSettings with { SmoothNavigation = true }, game, logger, [], [], clock,
+                nav, collectTargets: true, targetClass: 4, switchRiskModel: loaded, applySwitchRisk: enabled,
+                switchTrial: trial != 0, areaRecording: () => true)
+                { SwitchTrialId = () => new Guid(trial, 0, 0, new byte[8]) };
+            var frames = new List<HuntTrainingFrame>();
+            var recorder = new HuntTrainingRecorder(Scope.Player, 4, "Adaptive", frames.Add,
+                bot.TrainingContext, clock, policy: bot.TrainingPolicy(null), switchRiskModel: loaded);
+            game.FollowMovement = async (_, keepMoving, token) =>
+            {
+                recorder.Observe(game.World, game.WorldGeneration, 1, true);
+                game.Monsters = new(Scope, [original, other]) { Publication = 2, Incomplete = incomplete };
+                recorder.Survey(game.Monsters);
+                clock.Advance(550);
+                Check(await keepMoving(game.World, token), "continue on the verified route");
+                if (enabled && !incomplete && hp >= 60 && trial != 2)
+                {
+                    clock.Advance(550);
+                    game.Monsters = game.Monsters with { Publication = 3 };
+                    Check(await keepMoving(game.World, token), "recheck before continuing to the original target");
+                    recorder.Survey(game.Monsters with { Publication = 3, Incomplete = true });
+                }
+                recorder.Observe(game.World, game.WorldGeneration, 4, true);
+                return HuntMove.Interrupted;
+            };
+            await bot.TickAsync(default);
+            var veto = enabled && !incomplete && hp >= 60 && trial != 2;
+            if (trial != 0)
+                Check(HuntTrainingFrame.Unpack(frames.Last().Pack()).SwitchTrialId == new Guid(trial, 0, 0, new byte[8]),
+                    "both trial arms must retain their allocation");
+            Check(bot.TrainingContext().Nominated == (veto ? original.Id : other.Id) &&
+                logger.Entries.Count(e => e.EventName == "hunt.smart.switch_veto") == (veto ? 1 : 0),
+                $"moving switch veto enabled={enabled} partial={incomplete} hp={hp}");
+            if (veto)
+                Check(HuntTrainingFrame.Unpack(frames.Last().Pack()) is
+                    { RetainedApproach.ModelVeto: true, SwitchSurveyComplete: true, SurveyComplete: false,
+                        SwitchRisk.Keep.Risk: .25, SwitchRisk.Change.Risk: .75 },
+                    "record the actual veto and both forecasts");
+        }
+    }
+
     internal static async Task SmartSwitchAsync()
     {
+        await VerifySwitchVetoAsync();
         foreach (var (x, delay, change) in new[] { (58, 550, false), (50, 550, true), (26, 210, true), (50, 210, false) })
         {
             var original = FreeMonster("原目标", 15, 60);

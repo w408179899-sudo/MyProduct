@@ -34,7 +34,7 @@ internal sealed partial class WowSkillSnapshotProvider
     }
 
     // Field evidence stays in the provider. Input rules only receive the publication's values.
-    private static InputFields VerifyInputFields<T>(SkillObservation<T> sample, InputSubject subject) where T : class
+    private InputFields VerifyInputFields<T>(SkillObservation<T> sample, InputSubject subject) where T : class
     {
         var fields = new InputFields
         {
@@ -44,9 +44,11 @@ internal sealed partial class WowSkillSnapshotProvider
         {
             SkillCombatFrame combat => fields with
             {
-                SkillKey = subject.SpellId == MeleeStart.Spell && (combat.Attack is not null || sample.AttackMissed)
-                    ? combat.MeleeStartKey is not null : subject.OpeningSkill ? combat.OpeningSkills?.ContainsKey(subject.SpellId) == true :
-                    combat.Keys.ContainsKey(subject.SpellId)
+                SkillKey = !(combat.Rogue is { TargetCast: null } && reader.RogueSkills?.Priority.Any(s =>
+                    s.SpellId == subject.SpellId && RoguePlanner.Identify(s) is RogueAction.Kick or RogueAction.Gouge) == true) &&
+                    (subject.SpellId == MeleeStart.Spell && (combat.Attack is not null || sample.AttackMissed)
+                        ? combat.MeleeStartKey is not null : subject.OpeningSkill ? combat.OpeningSkills?.ContainsKey(subject.SpellId) == true :
+                        combat.Keys.ContainsKey(subject.SpellId))
             },
             HuntWorld world => fields with { PlayerLevel = world.PlayerLevel.HasValue, PlayerMana = world.PlayerMana.HasValue },
             NearbyPlayers players when !sample.Complete => fields with { PlayerIds = players.Distances.Keys.ToArray() },

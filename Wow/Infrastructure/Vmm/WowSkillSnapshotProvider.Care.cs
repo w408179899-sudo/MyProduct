@@ -158,14 +158,6 @@ internal sealed partial class WowSkillSnapshotProvider
             generation == _publicationGeneration;
     }
 
-    internal Task<bool> TryCarePostureAsync(HuntCareSnapshot expected, CareRestSettings rest, bool sit, CancellationToken token) =>
-        TryCareInputAsync(expected, rest.ToggleKey, default, (now, fields) => !now.Casting &&
-            (!sit || !now.InCombat &&
-                (fields.Player.Health && now.Player.Health?.Below(rest.BelowHealth) == true ||
-                 fields.Player.Mana && now.Player.Mana?.Below(rest.BelowMana) == true ||
-                 fields.Pet.Health && now.Pet?.Id == expected.Pet?.Id && now.LivePetHealth?.Below(rest.BelowPetHealth) == true)),
-            token);
-
     private async Task<bool> TryCareInputAsync(HuntCareSnapshot expected, string key, InputSubject subject,
         Func<HuntCareSnapshot, InputFields, bool> canDispatch, CancellationToken token, bool checkPetLevel = false)
     {

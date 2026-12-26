@@ -32,6 +32,14 @@ internal sealed partial class DmaHuntSession(WowSkillSnapshotProvider snapshots,
     private int _movementDepth;
     private SkillGameSession? _cameraSession;
     public long LastWorldVersion { get; private set; }
+    public Guid WorldGeneration { get; private set; }
+    internal HuntTrainingRecorder? Training { get; set; }
+    internal HuntPressureMonitor? PressureMonitor { get; set; }
+    public CombatPressure? CurrentPressure { get; private set; }
+    public ClearanceChoice? CaptureClearance(HuntWorld world,long survey,long observed,TargetChoice pick,Guid[] candidates)=>
+        Training?.CaptureClearance(world,WorldGeneration,survey,observed,pick,candidates);
+    public PackSignal? CurrentPack => Training?.CurrentPack;
+    public ChainSignal? CurrentChain => Training?.CurrentChain;
     private CameraFeedbackBoundary? _cameraRetryAfter;
     private WowSnapshotStamp? _lootSubmitted;
     private DateTimeOffset _nextRadarFailureLog;
@@ -58,13 +66,31 @@ internal sealed partial class DmaHuntSession(WowSkillSnapshotProvider snapshots,
         }
         stall?.Progress.ObservePublication(false, publication.Stamp.Generation, publication.Stamp.Version);
         if (stall is not null) ObserveActionFeedback(publication, moving);
+        WorldGeneration = publication.Stamp.Generation;
         LastWorldVersion = publication.Stamp.Version;
+        CurrentPressure = null;
+        try
+        {
+            var (survey,age) = PressureMonitor == null && Training == null ? (null,-1) : snapshots.SurveyFor(publication);
+            var (care,careAge) = PressureMonitor == null ? (null,-1) : snapshots.CareFor(publication);
+            CurrentPressure = PressureMonitor?.Observe(world,publication.Stamp.Generation,publication.Stamp.Version,
+                survey,age,care,careAge);
+            Training?.Observe(world, publication.Stamp.Generation, publication.Stamp.Version, moving,CurrentPressure,survey,age);
+        }
+        catch (Exception error)
+        {
+            Training = null;
+            PressureMonitor = null;
+            CurrentPressure = null;
+            logger?.Warn("hunt.training.disabled", new Dictionary<string, object?> { ["errorType"] = error.GetType().Name });
+        }
         return world;
     }
     public async Task<HuntMonsters> ReadMonstersAsync(CancellationToken token)
     {
         var publication = await snapshots.ReadHuntMonsterPublicationAsync(token).ConfigureAwait(false);
         stall?.Progress.ObservePublication(true, publication.Stamp.Generation, publication.Stamp.Version);
+        Training?.Survey(publication.Value);
         return publication.Value;
     }
     public async Task<bool?> ReadReclaimButtonAsync(HuntWorld expected, CancellationToken token)
@@ -73,8 +99,12 @@ internal sealed partial class DmaHuntSession(WowSkillSnapshotProvider snapshots,
         return ui is not null && ui.Session == expected.Session ? ui.ReclaimCorpse is not null : null;
     }
 
-    public Task<HuntMonsters?> ReadMonstersInSessionAsync(SkillGameSession session, CancellationToken token) =>
-        snapshots.ReadMonstersInSessionAsync(session, token);
+    public async Task<HuntMonsters?> ReadMonstersInSessionAsync(SkillGameSession session, CancellationToken token)
+    {
+        var survey = await snapshots.ReadMonstersInSessionAsync(session, token).ConfigureAwait(false);
+        Training?.Survey(survey);
+        return survey;
+    }
     public Task<HuntRevivalSurvey?> ReadRevivalSurveyAsync(SkillGameSession session, CancellationToken token) =>
         snapshots.ReadRevivalSurveyAsync(session, token);
     public Task<HuntLoot> ReadLootAsync(Guid id, CancellationToken token) => snapshots.ReadLootAsync(id, token, forHunt: true);
@@ -119,8 +149,6 @@ internal sealed partial class DmaHuntSession(WowSkillSnapshotProvider snapshots,
     public Task<bool> TryCareActionAsync(HuntCareSnapshot expected, CareRule rule, CancellationToken token) =>
         rule.Action.UsesBagItem ? TryUseCareBagItemAsync(expected, rule, token) : snapshots.TryCareActionAsync(expected, rule, token);
 
-    public Task<bool> TryCarePostureAsync(HuntCareSnapshot expected, CareRestSettings rest, bool sit, CancellationToken token) =>
-        snapshots.TryCarePostureAsync(expected, rest, sit, token);
 
     public async Task<bool> TryInputAsync(HuntWorld expected, HuntInput action, CancellationToken token, Guid petEnemy = default,
         Guid candidate = default, decimal? selectionReach = null, bool requireAttacker = false, ShotGuard? shotGuard = null,

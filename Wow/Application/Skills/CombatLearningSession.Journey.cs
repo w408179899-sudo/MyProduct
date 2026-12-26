@@ -10,18 +10,24 @@ namespace Wow.Application.Skills;
 internal sealed partial class CombatLearningSession
 {
     private CombatProgress _progress = new();
+    private string ProfileVersion => _classId==4 ? CombatProgress.BaselineVersion : CombatProgress.BuiltInVersion;
     private CombatEvolution _policy = new();
     private BattleTimeline _timeline = new();
     private string? _profile;
     private long _revision;
     private bool _frozen;
     private Guid _battleId = Guid.NewGuid(), _nominated, _ratedTarget;
+    internal bool AllowsTrail => ActiveModel && _mode==CombatLearningMode.Adaptive;
+    internal bool AllowsPack => ActiveModel && _mode==CombatLearningMode.Adaptive;
+    internal bool AllowsChain => ActiveModel && _mode==CombatLearningMode.Adaptive && _classId==4;
+    internal Guid? ActiveBattle => _target != Guid.Empty ? _battleId : null;
     private long? _searchAt, _selectedAt, _waitAt;
     private CombatRecord? _settling;
     private long _diedAt, _phaseStart;
     private HuntState _phase;
     private bool _outsideCycle;
     private CharacterSkill[] _catalog = [];
+    private string? _skillMode;
     private string _loadout = "unknown";
     private string? _loadoutSignature;
     private int? _loadoutLevel;
@@ -66,31 +72,52 @@ internal sealed partial class CombatLearningSession
         }
     }
 
+    private static uint SkillLabel(CharacterSkill skill) =>
+        Enum.TryParse<RogueAction>(skill.Role, out var role) ? SkillLabel(role, skill.Id) : skill.Id;
+
+    private static uint SkillLabel(RogueAction role, uint id) => role switch
+    {
+        RogueAction.Build => CombatStep.BuilderLabel,
+        RogueAction.Finish => CombatStep.FinisherLabel,
+        _ => id
+    };
+
     internal void Configure(AccountSkillSettings settings, SkillCatalog? catalog, int? level)
     {
         if (!Enabled || catalog is not null && catalog.Session != _scope) return;
         _mainPage = catalog?.MainPage;
+        _skillMode = settings.SelectionMode.ToString();
         var configured = settings.Priority.Concat(settings.Melee)
             .Concat(settings.OpeningEnabled ? settings.Opening : []).ToArray();
         var enabled = configured.Select(x => x.SpellId).ToHashSet();
+        _skillGroups.Clear();
+        if (_classId != 4)
+            foreach (var skill in configured)
+                if (!settings.IsDisabled(skill) && RecentSkillLoss.Group(skill) is {} group)
+                    _skillGroups[skill.SpellId] = group;
         var learned = catalog?.Learned.Where(x => !x.Pet).Select(x => new ConfiguredSkill(x.SpellId, x.Name)) ?? [];
-        _catalog = configured.Concat(learned).DistinctBy(x => x.SpellId).Take(96).Select(skill =>
+        var bindings = catalog?.BoundPlayerSkills().Select(s => s.SpellId).ToHashSet() ?? [];
+        _catalog = configured.Concat(settings.Disabled).Concat(learned.OrderByDescending(s => bindings.Contains(s.SpellId)))
+            .DistinctBy(x => x.SpellId).Take(96).Select(skill =>
         {
             var role = _classId == 4 ? RoguePlanner.Identify(skill) : RogueAction.Unknown;
-            var bound = catalog?.Slots.Any(s => !s.PetBar && s.Kind == SkillBarActionKind.Spell &&
-                s.Id == skill.SpellId && !s.Keys.IsDefaultOrEmpty) == true;
+            var bound = bindings.Contains(skill.SpellId);
+            var source = settings.IsDisabled(skill) ? "disabled" :
+                settings.Discovered.Contains(skill.SpellId) ? "discovered" :
+                enabled.Contains(skill.SpellId) ? "configured" : bound ? "observe" : "unbound";
             return new CharacterSkill(skill.SpellId, skill.SpellId == 2764 ? "throw" : role.ToString(),
-                role switch { RogueAction.Finish => settings.Rogue.FinisherCost,
-                    RogueAction.Build => settings.Rogue.BuilderCost, _ => (int?)null },
+                role is RogueAction.Finish or RogueAction.Build or RogueAction.Gouge or RogueAction.Kick or RogueAction.Expose
+                    ? RoguePlanner.EnergyCost(role, settings.Rogue) : (int?)null,
                 bound, settings.Enabled && enabled.Contains(skill.SpellId))
             {
                 Learned = catalog?.Learned.Any(x => !x.Pet && x.SpellId == skill.SpellId),
+                SelectionSource = source,
                 CatalogAvailable = catalog is not null,
-                Description = CombatSkillFacts.For(_classId, skill.SpellId)
+                Description = CombatSkillFacts.For(_classId, SkillLabel(role, skill.SpellId))
             };
         }).ToArray();
         // Use the actually configured ranks and costs. Rebinding a key is not a new combat ability.
-        var signature = string.Join(",", _catalog.Where(s => s.Enabled).Select(s => $"{s.Id}/{s.EnergyCost}"));
+        var signature = string.Join(",", _catalog.Where(s => s.Enabled).Select(s => $"{SkillLabel(s)}/{s.EnergyCost}"));
         _loadoutSignature = $"{signature}-{settings.Rogue.FinishAt}-{settings.Rogue.DamagePerPoint}";
         RefreshLoadout(level);
         Log("combat.learning.catalog", new() { ["classId"] = _classId, ["level"] = level, ["loadout"] = _loadout,
@@ -127,6 +154,7 @@ internal sealed partial class CombatLearningSession
         if (!Enabled || session != _scope || signature == _equipment) return;
         if (_target != Guid.Empty) _exclusion ??= "equipment_changed";
         _equipment = signature;
+        _recentLoss.Clear();
         Log("combat.learning.equipment", new() { ["available"] = signature is not null,
             ["inCombat"] = _target != Guid.Empty });
     }
@@ -138,6 +166,7 @@ internal sealed partial class CombatLearningSession
         {
             End("session_changed");
             StopCycle();
+            _recentLoss.Clear();
             CloseDeferred();
             ResetThrow();
             _surveyed = false;
@@ -148,6 +177,7 @@ internal sealed partial class CombatLearningSession
                 _progress = new();
                 _policy = new();
                 _catalog = [];
+                _skillGroups.Clear();
                 _equipment = null;
                 _mainPage = null;
                 _loadout = "unknown";
@@ -175,6 +205,7 @@ internal sealed partial class CombatLearningSession
         }
         _previousPosition = world.Position.Point;
         if (world.Target.Id == _target && world.Target.BlockedByClaim) _exclusion ??= "claimed";
+        if (_target != Guid.Empty && world.IsPetAttacking(_target)) _exclusion ??= "pet";
     }
 
     internal void ObserveSight(bool inRange, bool? clear)
@@ -184,7 +215,7 @@ internal sealed partial class CombatLearningSession
         if (clear == false) _timeline.ObstructedFrames++;
     }
 
-    internal void ObserveCombat(SkillCombatFrame frame, CombatPreferences style)
+    internal void RecordPublishedCombat(SkillCombatFrame frame, CombatPreferences style)
     {
         if (!Matches(frame)) return;
         CaptureEffects(frame);
@@ -193,11 +224,11 @@ internal sealed partial class CombatLearningSession
         if (frame.PlayerHealth is { } hp)
         {
             _timeline.FinalHealth = hp.Current;
-            if (frame.Rogue is { MaximumHealth: > 0 } enemy && hp.Maximum > 0 &&
-                _progress.Prior(_entry, _playerLevel, _level, enemy.MaximumHealth, _timeline.Aggressive)
+            if ((frame.Rogue?.MaximumHealth ?? frame.EnemyHealth?.Maximum) is >0 and {} maximum && hp.Maximum > 0 &&
+                _progress.Prior(_entry, _playerLevel, _level, maximum, _timeline.Aggressive)
                     ?.ExcessiveLoss(hp.Maximum) == true) _timeline.HighHistoricalLoss = true;
         }
-        _state = (frame.GameTick, frame.Rogue?.Health, frame.Rogue?.Energy, frame.Rogue?.Points,
+        _state = (frame.GameTick, frame.Rogue?.Health ?? frame.EnemyHealth?.Current, frame.Rogue?.Energy, frame.Rogue?.Points,
             frame.TargetDistance ?? frame.MeleeDistance);
         if (_state.Distance is { } d && !double.IsFinite(d)) _state.Distance = null;
     }
@@ -287,6 +318,7 @@ internal sealed partial class CombatLearningSession
         _timeline.Map = frame.Session.Map;
         _timeline.Mode = _mode.ToString();
         _timeline.MainPage = _mainPage;
+        _timeline.SkillMode = _skillMode;
         _timeline.Skills = _catalog;
         _timeline.AddedEnemy = _attackers > 1;
         if (_timeline.AddedEnemy) _exclusion ??= "additional_attacker";
@@ -369,7 +401,8 @@ internal sealed partial class CombatLearningSession
             var comparable = safe && _exclusion is null && _surveyed && !_crowded && !_timeline.AddedEnemy;
             // Keep the randomized control free of later interventions. Otherwise
             // changing the next action selectively drops observations from one arm.
-            var canChange = allowChange && comparable && CanExplore &&
+            var canChange = allowChange && comparable && (CanExplore ||
+                stage=="closer" && _classId!=4 && ActiveModel && _mode==CombatLearningMode.Adaptive) &&
                 !_timeline.Actions.Any(x => x.Changed || x.Choice.Reason is "control" or "holdout");
             var environment = _equipment is null ? _loadout : $"{_loadout}-{_equipment}";
             if (_scope is { Map: > 0 } scope) environment += $"-m{scope.Map}";
@@ -412,12 +445,12 @@ internal sealed partial class CombatLearningSession
         // The rogue frame has no verified next-swing clock. A recent, separate
         // health drop after a confirmed strike is only evidence for trying a brief wait.
         var continuedDamage = frame.Attack is { Mode: > 0 } ||
-            _steps.LastOrDefault() is { SpellId: 1757, Feedback: "confirmed", AfterHealth: > 0 } prior &&
+            _steps.LastOrDefault() is { Builder: > 0, Feedback: "confirmed", AfterHealth: > 0 } prior && prior.SpellId == prior.Builder &&
             frame.Rogue?.Health < prior.AfterHealth && unchecked(frame.GameTick - prior.Tick) is > 0 and <= 2500;
         var inReach = (frame.TargetDistance ?? frame.MeleeDistance) is > 0 and <= 2.5f;
         if (_waitAt is { } start)
         {
-            if (SafeToExperiment(frame) && decision.SpellId == 1757 && inReach && continuedDamage &&
+            if (SafeToExperiment(frame) && decision.Action == RogueAction.Build && inReach && continuedDamage &&
                 Elapsed(start, _time.GetTimestamp()) < 180) return true;
             CloseWait();
             return false;
@@ -427,7 +460,7 @@ internal sealed partial class CombatLearningSession
             _timeline.Skipped[decision.Reason] = _timeline.Skipped.GetValueOrDefault(decision.Reason) + 1;
             return false;
         }
-        if (decision.SpellId != 1757 || !style.Enabled || style.Resource <= 0 ||
+        if (decision.Action != RogueAction.Build || !style.Enabled || style.Resource <= 0 ||
             frame.Rogue is not { Health: > 0 and <= 16, Points: <= 1 } s || !continuedDamage || !inReach ||
             !SafeToExperiment(frame) || _sequencePending != null ||
             _timeline.Actions.Any(x => x.Choice.Stage == "melee")) return false;
@@ -450,6 +483,7 @@ internal sealed partial class CombatLearningSession
     {
         var t = _timeline;
         t.Clean = record.Outcome == "kill" && !record.Contested && !t.AddedEnemy;
+        if (t.Equipment == _equipment) _recentLoss.Learn(record, t);
         t.CycleMs = t.SearchMs + t.SelectionMs + record.DurationMs + t.PostMs;
         t.Learned = learned;
         if (ActiveModel && _profile is not null)
@@ -509,7 +543,7 @@ internal sealed partial class CombatLearningSession
                 _model.Save(buffer);
                 rogue = buffer.ToArray();
             }
-            record = record with { ProfileKey = _profile, ProfileVersion = CombatProgress.BaselineVersion,
+                record = record with { ProfileKey = _profile, ProfileVersion = ProfileVersion,
                 ProfileRevision = ++_revision, EvolutionState = _progress.Save(_policy),
                 RogueCheckpoint = rogue, HistoryKey = _historyKey };
             Log("combat.learning.cycle", new() { ["battleId"] = record.BattleId, ["entryId"] = record.EntryId,
@@ -524,6 +558,6 @@ internal sealed partial class CombatLearningSession
                 ["offeredRevision"] = _revision, ["bytes"] = record.EvolutionState.Length });
         }
         return record with { Timeline = JsonSerializer.SerializeToUtf8Bytes(t), ProfileKey = _profile,
-            ProfileRevision = _revision, ProfileVersion = CombatProgress.BaselineVersion };
+            ProfileRevision = _revision, ProfileVersion = ProfileVersion };
     }
 }

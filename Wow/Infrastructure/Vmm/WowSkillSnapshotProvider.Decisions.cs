@@ -15,6 +15,7 @@ internal sealed record CombatSpellReadings(uint SpellId, bool Melee, ImmutableAr
     WowSpellRange? Range, bool RangeVerified, bool Opening = false, bool AlsoRanged = false, bool? HotkeyInRange = null, bool CheckShot = false,
     bool CheckOpeningRange = false)
 {
+    internal bool ChaseUtility { get; init; }
     internal bool Ranged => !Melee || AlsoRanged;
 
     internal HunterRange? ShotRange(float distance)
@@ -124,7 +125,7 @@ internal sealed partial class WowSkillSnapshotProvider
                 value = value with { Keys = value.Keys.RemoveRange(value.Keys.Keys.Where(id =>
                     book is null || !book.Learned.Any(skill => !skill.Pet && skill.SpellId == id))) };
             }
-            return (SkillObservation<T>)(object)(combat with { Value = value, Complete = complete && !combat.AttackMissed });
+            return (SkillObservation<T>)(object)(combat with { Value = value, Complete = complete && !combat.AttackMissed && value.Rogue is not { TargetCast: null } });
         }
         if (observation is SkillObservation<HuntCareSnapshot> care)
         {
@@ -248,7 +249,7 @@ internal sealed partial class WowSkillSnapshotProvider
                 var id = spell.SpellId;
                 var shot = pageBlock is null ? spell.ShotRange(facts.Distance) : null;
                 if (shot.HasValue) shots[id] = shot.Value;
-                if (facts.LimitReach && facts.Distance > facts.AttackLimit)
+                if (!spell.ChaseUtility && facts.LimitReach && facts.Distance > facts.AttackLimit)
                 {
                     if (spell.Ranged) ranged[id] = new(SkillReadiness.OutsideSkillRange, facts.Distance);
                     // An outer-limit rejection must not look like a point-blank red throw key.
@@ -340,7 +341,10 @@ internal sealed partial class WowSkillSnapshotProvider
                 if (rangedAllowed)
                 {
                     approach = Math.Max(approach, approachRange ?? 0);
-                    ranged[id] = new(reason, facts.Distance, Action: action);
+                    ranged[id] = new(reason, facts.Distance, Action: action)
+                    {
+                        TargetedRange = range is { } limits && ((limits.Flags & 1) != 0 || limits.Maximum > 0)
+                    };
                 }
                 if (meleeAllowed) melee[id] = reason;
                 keys[id] = withinRange ? key : null;
@@ -377,6 +381,7 @@ internal sealed partial class WowSkillSnapshotProvider
         var keys = ImmutableDictionary.CreateBuilder<CareAction, string?>();
         var bagItems = ImmutableDictionary.CreateBuilder<CareAction, bool>();
         var mendPet = ImmutableDictionary.CreateBuilder<CareAction, SkillReadiness>();
+        var healthSkills = ImmutableDictionary.CreateBuilder<CareAction, SkillReadiness>();
         foreach (var action in facts.Actions)
         {
             var skill = action.Method == CareMethod.Skill;
@@ -386,6 +391,11 @@ internal sealed partial class WowSkillSnapshotProvider
                         SkillCooldown.IsActive(facts.Tick, row.CategoryStart, row.CategoryDuration)));
             SkillReadiness? blocker = facts.Special ? SkillReadiness.SpecialActionBar : skill && gcd ? SkillReadiness.GlobalCooldown :
                 cooldown ? SkillReadiness.Cooldown : null;
+            // Retain the independent cooldown even when a shorter global lock overlaps it.
+            // A manually assigned key is not a verified spell slot.
+            var inspect = skill && action.ActionId != 0 && action.Key.Length == 0;
+            if (inspect && blocker is { } blocked)
+                healthSkills[action] = cooldown ? SkillReadiness.Cooldown : blocked;
             if (action.UsesBagItem) bagItems.Add(action, blocker is null);
             else if (blocker is { } reason)
             {
@@ -397,13 +407,15 @@ internal sealed partial class WowSkillSnapshotProvider
                 var key = slots.FirstOrDefault(slot => slot.Requirements != 0 && slot.Resources == 0 && slot.Key is not null);
                 if (key is null && slots.Any(slot => !slot.Verified)) continue;
                 keys.Add(action, key?.Key);
+                if (inspect) healthSkills[action] = key == null ? SkillReadiness.NotReady : SkillReadiness.Ready;
                 if (action.IsMendPetSkill)
                     mendPet.Add(action, key is not null ? SkillReadiness.Ready : slots.IsEmpty ? SkillReadiness.ActionMissing :
                         slots.Any(slot => slot.Resources != 0) ? SkillReadiness.InsufficientResources :
                         slots.All(slot => slot.Requirements == 0) ? SkillReadiness.ActionRequirements : SkillReadiness.NoBinding);
             }
         }
-        return snapshot with { ReadyKeys = keys.ToImmutable(), ReadyBagItems = bagItems.ToImmutable(), MendPetReadiness = mendPet.ToImmutable() };
+        return snapshot with { ReadyKeys = keys.ToImmutable(), ReadyBagItems = bagItems.ToImmutable(),
+            MendPetReadiness = mendPet.ToImmutable(), HealthSkillReadiness=healthSkills.ToImmutable() };
     }
 
     private static StatusSkillFrame EvaluateStatus(StatusSkillFrame frame, PublishedWowSnapshot<StatusActionReadings> evidence,

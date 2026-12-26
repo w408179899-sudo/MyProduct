@@ -111,7 +111,7 @@ internal sealed partial class SkillRotation
     internal bool FinishingThrowPending => _attempts.Active?.Evidence.FinishingThrow == true;
 
     private bool ThrowReady(SkillCombatFrame frame) =>
-        huntOpening && _attack.Rogue.Enabled && _attack.OpeningEnabled &&
+        !HoldingControl(frame) && huntOpening && _attack.Rogue.Enabled && _attack.OpeningEnabled &&
         _attack.Opening is [{ SpellId: ThrowSpell } throwSkill] &&
         frame.CanFight && !frame.BlockedByClaim && frame.Target != Guid.Empty &&
         frame.Rogue is { Health: > 0, MaximumHealth: > 0 } && !frame.Busy && !HasPendingAction &&
@@ -132,6 +132,9 @@ internal sealed partial class SkillRotation
         _openingComplete = true;
         return true;
     }
+
+    internal bool CanChainThrow(SkillCombatFrame frame) => ThrowReady(frame) &&
+        frame.TargetDistance is > 8 and <= 35 && frame.TargetDistance<=OpeningThrowLimit;
 
     internal bool CanPursueWithThrow(SkillCombatFrame frame) =>
         !_finishingThrowSent && _engagement == (frame.Session, frame.Target) && RogueMeleePhase(frame) &&

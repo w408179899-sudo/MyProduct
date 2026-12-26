@@ -19,23 +19,18 @@ internal static class DmaPointTaxi
             throw new InvalidOperationException("角色当前无法乘机前往奥格瑞玛。");
         if (start.Life != HuntLife.Alive || start.OnTaxi != false || arrival.Contains(start.Position.Point, destination))
             return start;
-        // A short direct distance may still hide a detour that exceeds the flight threshold.
-        if (deferredGround is not null && PointTaxiRoute.GroundDistance(start.Position.Point, destination, null) <= threshold)
-        {
-            ground = deferredGround.Value;
-            deferredGround = null;
-        }
         var nextScan = DateTimeOffset.MinValue;
         var travel = new TaxiTravel(game, taxi, navigation, logger, TimeProvider.System, threshold);
         using var landingDeadline = CancellationTokenSource.CreateLinkedTokenSource(token);
         try
         {
-            await travel.TryTravelAsync(purpose, start, destination, arrival, ground, HuntMonsterObstacles.Empty,
+            var result = await travel.TryTravelAsync(purpose, start, destination, arrival, ground, HuntMonsterObstacles.Empty,
                 SafeAsync, WalkToStationAsync, token, deferredGround: deferredGround).ConfigureAwait(false);
-            if (required && !travel.AwaitingFlight)
+            if (result is null) return start;
+            if (required && !travel.AwaitingFlight && !travel.HasPendingFlight)
                 throw new InvalidOperationException("未能乘机前往奥格瑞玛，已停止本次移动。");
             if (!travel.AttemptedInput) return start;
-            landingDeadline.CancelAfter(travel.ObservationBudget);
+            if (travel.AwaitingFlight) landingDeadline.CancelAfter(travel.ObservationBudget);
             while (true)
             {
                 var current = await game.ReadWorldAsync(landingDeadline.Token).ConfigureAwait(false);
@@ -44,6 +39,17 @@ internal static class DmaPointTaxi
                 progress?.Invoke(current);
                 if (!travel.WaitForFlight(current))
                 {
+                    if (travel.HasPendingFlight)
+                    {
+                        landingDeadline.CancelAfter(Timeout.InfiniteTimeSpan);
+                        await Task.Delay(500, token).ConfigureAwait(false);
+                        if (!await SafeAsync(current, token).ConfigureAwait(false))
+                            throw new InvalidOperationException("飞行重试期间角色状态已变化，已停止本次移动。");
+                        await travel.TryTravelAsync(purpose, current, destination, arrival, ground, HuntMonsterObstacles.Empty,
+                            SafeAsync, WalkToStationAsync, token).ConfigureAwait(false);
+                        if (travel.AwaitingFlight) landingDeadline.CancelAfter(travel.ObservationBudget);
+                        continue;
+                    }
                     if (required && !TaxiStation.InOrgrimmar(current.Position.Point))
                         throw new InvalidOperationException("未确认在奥格瑞玛落地，已停止本次移动。");
                     return current;

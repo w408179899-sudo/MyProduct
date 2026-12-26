@@ -314,6 +314,30 @@ internal sealed partial class WowSkillSnapshotProvider(IWowSkillObservationSourc
     private long _publicationVersion;
     private long _lastCombatBindingsAttempt;
     private RadarPositionPublication? _radarPosition;
+    private sealed record SurveyPublication(PublishedWowSnapshot<HuntMonsters> Publication,long At);
+    private SurveyPublication? _lastSurvey;
+    private sealed record CarePublication(PublishedWowSnapshot<HuntCareSnapshot> Publication,long At);
+    private CarePublication? _lastCare;
+
+    internal (HuntCareSnapshot? Snapshot,int AgeMs) CareFor(PublishedWowSnapshot<HuntWorld> world)
+    {
+        var cached = Volatile.Read(ref _lastCare);
+        if (cached == null || cached.Publication.Stamp.Generation != world.Stamp.Generation ||
+            cached.Publication.Stamp.Version >= world.Stamp.Version ||
+            cached.Publication.Value.Session != world.Value.Session) return (null,-1);
+        var ms = Stopwatch.GetElapsedTime(cached.At).TotalMilliseconds;
+        return ms is >= 0 and <= 1000 ? (cached.Publication.Value,(int)ms) : (null,-1);
+    }
+
+    internal (HuntMonsters? Survey, int AgeMs) SurveyFor(PublishedWowSnapshot<HuntWorld> world)
+    {
+        var last = Volatile.Read(ref _lastSurvey);
+        if (last == null || last.Publication.Stamp.Generation != world.Stamp.Generation ||
+            last.Publication.Stamp.Version >= world.Stamp.Version || last.Publication.Value.Session != world.Value.Session)
+            return (null,-1);
+        var ms = Stopwatch.GetElapsedTime(last.At).TotalMilliseconds;
+        return ms is >= 0 and <= 1500 ? (last.Publication.Value,(int)ms) : (null,-1);
+    }
     private volatile bool _sessionAvailable;
     private Guid _lootPartition;
     private readonly Dictionary<(string Channel, string Stage, uint? SpellId), (long At, string Reason, string? Operation)> _readWarnings = [];
@@ -694,7 +718,7 @@ internal sealed partial class WowSkillSnapshotProvider(IWowSkillObservationSourc
                 });
                 return null;
             }
-            if (style.Advice is { SpellId: 6760 } && expected.PlayerHealth.HasValue &&
+            if (style.Advice is { SpellId: not 2764 } && expected.PlayerHealth.HasValue &&
                 (observed?.PlayerHealth is not { Maximum: > 0 } fresh || fresh.Below(75))) return null;
             if (style.Advice is { SpellId: 2764 } finish &&
                 (!opening || melee || spellId != finish.SpellId || !style.Enabled || style.Opener <= 0 ||
@@ -1026,6 +1050,8 @@ internal sealed partial class WowSkillSnapshotProvider(IWowSkillObservationSourc
     {
         inputFields = default;
         token.ThrowIfCancellationRequested();
+        if (ReferenceEquals(channel,Care) || ReferenceEquals(channel,CareFeedback))
+            Volatile.Write(ref _lastCare,null);
         if (channel.Partitioned != (partition != Guid.Empty))
             throw new ArgumentException($"快照分区与通道 {channel.Name} 不一致。", nameof(partition));
         var stage = "session";
@@ -1247,8 +1273,15 @@ internal sealed partial class WowSkillSnapshotProvider(IWowSkillObservationSourc
                 if (value is MerchantInteraction target && previous is MerchantInteraction prior)
                     value = (T)(object)(target with { SelectFriendlyKey = prior.SelectFriendlyKey });
             }
+            if (value is HuntMonsters nearby && nearby.Incomplete != !observed.Complete)
+                value = (T)(object)(nearby with { Incomplete = !observed.Complete });
             if (value is HuntWorld world)
             {
+                var peaceful = observed.PlayerCombatObserved && world.PlayerInCombat == false &&
+                    world.Life == HuntLife.Alive && !world.Target.Defending &&
+                    (!world.HasActivePet || world.LocalPets.Count > 0) &&
+                    !world.LocalPets.Any(p => p.InCombat);
+                if (world.PeaceConfirmed != peaceful) world = world with { PeaceConfirmed = peaceful };
                 var previousWorld = previous as HuntWorld;
                 if (world.CanSummonPet && world.PlayerMana is null && previousWorld is { CanSummonPet: true, PlayerMana: { } mana })
                     world = world with { PlayerMana = mana };
@@ -1266,6 +1299,9 @@ internal sealed partial class WowSkillSnapshotProvider(IWowSkillObservationSourc
             if (value is SkillCatalog catalog) value = (T)(object)(catalog with { Session = scope });
             _pending.Remove(key);
             var publication = Publish(channel, partition, value);
+            if (publication is PublishedWowSnapshot<HuntCareSnapshot> carePublication)
+                Volatile.Write(ref _lastCare,ReferenceEquals(channel,Care) && observed.Complete && request == null && input == null &&
+                    observed.CareActions != null ? new CarePublication(carePublication,Stopwatch.GetTimestamp()) : null);
             if (ReferenceEquals(channel, StartupCatalog) && publication.Value is SkillCatalog ready &&
                 (_startupCatalogBlocked || previous is null))
             {
@@ -1334,8 +1370,12 @@ internal sealed partial class WowSkillSnapshotProvider(IWowSkillObservationSourc
     private PublishedWowSnapshot<T> Publish<T>(Channel<T> channel, Guid partition, T value) where T : class
     {
         _publicationVersion++;
+        if (value is HuntMonsters survey)
+            value=(T)(object)(survey with { Publication=_publicationVersion });
         var publication = new PublishedWowSnapshot<T>(PublicationBoundary(channel, partition), value);
         _published[(channel, partition)] = publication;
+        if (publication is PublishedWowSnapshot<HuntMonsters> monsters)
+            Volatile.Write(ref _lastSurvey,new(monsters,Stopwatch.GetTimestamp()));
         return publication;
     }
 
@@ -1617,6 +1657,8 @@ internal sealed partial class WowSkillSnapshotProvider(IWowSkillObservationSourc
         _lastCombatBindingsAttempt = Environment.TickCount64 - 1000;
         Volatile.Write(ref _radarWalk, null);
         Volatile.Write(ref _radarPosition, null);
+        Volatile.Write(ref _lastSurvey, null);
+        Volatile.Write(ref _lastCare,null);
         Volatile.Write(ref _radarUnits, null);
         // Keep the last successful timestamp for diagnostics while offline. A new session
         // starts with no read history, even when reconnecting to the same character.
@@ -1656,6 +1698,8 @@ internal sealed partial class WowSkillSnapshotProvider(IWowSkillObservationSourc
         return current.Target == prior.Target
             ? current with
             {
+                Rogue = current.Rogue is { TargetCast: null } rogue && prior.Rogue is { } old
+                    ? rogue with { TargetCast = old.TargetCast } : current.Rogue,
                 Attack = observation.AttackMissed ? prior.Attack : current.Attack,
                 Keys = prior.Keys.SetItems(current.Keys),
                 RangedReadiness = prior.RangedReadiness.SetItems(current.RangedReadiness),
@@ -1696,7 +1740,14 @@ internal sealed partial class WowSkillSnapshotProvider(IWowSkillObservationSourc
             contacts.Remove(unit.Id);
             units[unit.Id] = merged;
         }
-        return observation.Value with { Units = units.Values.ToImmutableArray(), Contacts = contacts.Values.ToImmutableArray() };
+        // A partial publication can retain whole units that were absent from this scan.
+        var carried = units.Keys.Except(observation.Value.Units.Select(u => u.Id)).ToImmutableHashSet();
+        return observation.Value with
+        {
+            Units = units.Values.ToImmutableArray(), Contacts = contacts.Values.ToImmutableArray(), CarriedUnits = carried,
+            InheritedFactions = observation.UnobservedMonsterFactions.Intersect(units.Keys),
+            InheritedTargets = observation.UnobservedMonsterTargets.Intersect(units.Keys)
+        };
     }
 
     private static HuntWorld MergeWorld(SkillObservation<HuntWorld> observation, HuntWorld prior)

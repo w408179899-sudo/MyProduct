@@ -13,6 +13,24 @@ internal sealed partial class SkillRotation
         public HashSet<(uint Spell, string? Key)> Bindings { get; } = [];
     }
     private RogueAttempt? _roguePending;
+    private (uint Tick, long Health, uint Spell)? _control;
+    private System.Collections.Immutable.ImmutableHashSet<uint>? _spentUtility;
+
+    internal bool HoldingControl(SkillCombatFrame frame)
+    {
+        if (_control is not { } hold || _engagement != (frame.Session, frame.Target)) return false;
+        var elapsed = unchecked((int)(frame.GameTick - hold.Tick));
+        if (elapsed <= 0) return true;
+        if (elapsed >= 4000) return false;
+        if (frame.Rogue is not { } state) return true;
+        if (state.Health < hold.Health || state.TargetCast is > 0) return false;
+        return frame.Effects is not { Target: { } auras } effects ||
+            unchecked((int)(effects.Tick - hold.Tick)) <= 0 || auras.Any(a => a.SpellId == hold.Spell);
+    }
+
+    internal bool ReadyToStartAttack(SkillCombatFrame frame) => _attack.Rogue.Enabled &&
+        frame.MeleeStartKey is not null && _attack.Priority.Any(s => s.SpellId == MeleeStart.Spell);
+
     private RogueDecision? _lastRogueDecision;
     private long _lastRogueLog;
     private RogueMisses? _rogueMisses;
@@ -30,6 +48,10 @@ internal sealed partial class SkillRotation
             var newer = unchecked((int)(frame.GameTick - previous.GameTick)) > 0;
             var changed = newer && current is not null && (pending.Decision.Action switch
             {
+                RogueAction.Gouge => current.Points > old.Points ||
+                    frame.Effects?.Target?.Any(a => a.SpellId == pending.Decision.SpellId) == true,
+                RogueAction.Attack => frame.Attack is { Mode: > 0 },
+                RogueAction.Expose => current.Points < old.Points,
                 RogueAction.Build => current.Points > old.Points,
                 RogueAction.Finish => current.Points < old.Points,
                 RogueAction.Slice => current.SliceActive && current.Points < old.Points,
@@ -38,6 +60,18 @@ internal sealed partial class SkillRotation
             });
             if (!changed)
             {
+                // Utility casts may have no combo-point change and can go on long cooldown.
+                if (newer && pending.Decision.Action is (RogueAction.Gouge or RogueAction.Attack or
+                    RogueAction.Kick or RogueAction.Escape or RogueAction.Evade or RogueAction.Sprint or
+                    RogueAction.Expose or RogueAction.Unknown) &&
+                    unchecked((int)(frame.GameTick - previous.GameTick)) >= 1800)
+                {
+                    Learning?.Feedback(frame, pending.Decision.SpellId, "no_effect");
+                    LogRogue(frame, pending.Decision with { Reason = "no_effect" }, pending.Sent);
+                    _spentUtility = (_spentUtility ?? []).Add(pending.Decision.SpellId);
+                    _roguePending = null;
+                    return true;
+                }
                 if (newer && frame.GlobalCooldown) _observedGlobalCooldown = true;
                 // Only finish a failed attempt after sustained, advancing game time with
                 // unchanged points and a usable binding. A missed strike may spend
@@ -67,6 +101,10 @@ internal sealed partial class SkillRotation
                 LogRogue(frame, pending.Decision with { Reason = "waiting_for_feedback" });
                 return true;
             }
+            if (pending.Decision.Action == RogueAction.Gouge)
+                _control = (previous.GameTick, current!.Health, pending.Decision.SpellId);
+            if (pending.Decision.Action is RogueAction.Unknown or RogueAction.Expose)
+                _spentUtility = (_spentUtility ?? []).Add(pending.Decision.SpellId);
             _rogueMisses = null;
             Learning?.Feedback(frame, pending.Decision.SpellId, "confirmed");
             LogRogue(frame, pending.Decision with { Reason = "confirmed" }, pending.Sent);
@@ -74,6 +112,8 @@ internal sealed partial class SkillRotation
             // Yield once so the next decision runs through normal facing and distance checks.
             return true;
         }
+        if (HoldingControl(frame)) return true;
+        _control = null;
         if (!allowPriority) return false;
         if (_rogueMisses is { } failed)
         {
@@ -86,7 +126,8 @@ internal sealed partial class SkillRotation
             }
         }
         var mayAdvise = allowed is null && _rogueMisses is null;
-        var style = mayAdvise ? Learning?.Propose(frame, _attack, CombatStyle) ?? CombatStyle : CombatStyle;
+        var preferences = CombatStyle with { SpentUtility = _spentUtility };
+        var style = mayAdvise ? Learning?.Propose(frame, _attack, preferences) ?? preferences : preferences;
         var decision = RoguePlanner.Choose(frame, _attack.Priority, _attack.Rogue, style);
         if (_rogueMisses is { Count: >= MaximumPresses } limit &&
             limit.Bindings.Contains((decision.SpellId, frame.ReadyKey(decision.SpellId))))
@@ -102,13 +143,13 @@ internal sealed partial class SkillRotation
         if (allowed is not null && !allowed.Contains(decision.SpellId)) return false;
         if (beforeInput is not null && !await beforeInput(token).ConfigureAwait(false))
         {
-            Learning?.RogueStep(frame, _attack, CombatStyle, decision, submitted: false);
+            Learning?.RogueStep(frame, _attack, preferences, decision, submitted: false);
             return false;
         }
         var baseline = await session.TryCastAsync(frame, decision.SpellId, token, style: style).ConfigureAwait(false);
         if (baseline is null)
         {
-            Learning?.RogueStep(frame, _attack, CombatStyle, decision, submitted: false);
+            Learning?.RogueStep(frame, _attack, preferences, decision, submitted: false);
             LogRogue(frame, decision with { Reason = "input_blocked" });
             return false;
         }
@@ -123,7 +164,7 @@ internal sealed partial class SkillRotation
         _observedGlobalCooldown = false;
         _roguePending = new(baseline, decision, _clock.GetTimestamp());
         Learning?.CheckReceipt(baseline, session.LastCastAcknowledged);
-        Learning?.RogueStep(baseline, _attack, CombatStyle, decision, submitted: true);
+        Learning?.RogueStep(baseline, _attack, preferences, decision, submitted: true);
         LogRogue(baseline, decision with { Reason = "submitted" });
         return true;
     }

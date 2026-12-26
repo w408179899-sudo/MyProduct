@@ -14,7 +14,8 @@ internal sealed partial class HuntController
         bool RetryingArrows = false, bool ArrowStockLimitReached = false, bool RepairUnavailable = false,
         bool StoppedEarly = false, bool ReopenAfterClose = false, bool DeferSupplies = false,
         bool RetryAuction = false, bool CanCloseAuction = false, bool OpenAbandoned = false,
-        bool Stormwind = false, bool AtReturnStation = false, string? FixedCity = null, uint ReturnStation = 0);
+        bool Stormwind = false, bool AtReturnStation = false, string? FixedCity = null, uint ReturnStation = 0,
+        bool ReturnTaxi = false);
 
     internal sealed record Checkpoint(Guid Player, uint Map, HuntMode Mode, TripCheckpoint? Trip,
         TaxiTravel.Flight? Flight = null, HuntRoutePoint? Home = null, uint HomeMap = 0, bool ReturnAfterFight = false,
@@ -48,7 +49,7 @@ internal sealed partial class HuntController
             trip.BagsFull, trip.LowDurability, trip.RefillArrows, trip.StopIndex, trip.Waypoint, trip.MailboxVisited,
             trip.UsedTaxi, trip.RetryingArrows, trip.ArrowStockLimitReached, trip.RepairUnavailable, trip.StoppedEarly,
             trip.ReopenAfterClose, trip.DeferSupplies, trip.RetryAuction, trip.CanCloseAuction, trip.OpenAbandoned,
-            trip.City?.Key == "Stormwind", trip.AtReturnStation, trip.City?.Key, trip.ReturnStation);
+            trip.City?.Key == "Stormwind", trip.AtReturnStation, trip.City?.Key, trip.ReturnStation, trip.ReturnTaxi);
         var state = new Checkpoint(scope.Player, scope.Map, settings.Mode, snapshot, _pointTaxi?.Snapshot, _home,
             _homeMap, _returnAfterFight, _freeStarted, _recoveryState,
             _hearthstoneTried, _hearthstoneResume, _hearthstoneAttempt, _areaIndex, _area, UseStartingPosition);
@@ -116,7 +117,7 @@ internal sealed partial class HuntController
             {
                 Auctioneer = t.Auctioneer, Phase = phase, StopIndex = t.StopIndex, Waypoint = t.Waypoint,
                 City = CityRoute.Find(t.FixedCity ?? (t.Stormwind ? "Stormwind" : null), t.Stops.FirstOrDefault()?.Npc.EntryId),
-                AtReturnStation = t.AtReturnStation, ReturnStation = t.ReturnStation,
+                AtReturnStation = t.AtReturnStation, ReturnStation = t.ReturnStation, ReturnTaxi = t.ReturnTaxi,
                 MailboxVisited = t.MailboxVisited, UsedTaxi = t.UsedTaxi, RetryingArrows = t.RetryingArrows,
                 ArrowStockLimitReached = t.ArrowStockLimitReached, RepairUnavailable = t.RepairUnavailable,
                 StoppedEarly = t.StoppedEarly, ReopenAfterClose = t.ReopenAfterClose, DeferSupplies = t.DeferSupplies,
@@ -128,7 +129,11 @@ internal sealed partial class HuntController
             _pointTaxi = NewTaxiTravel();
             _pointTaxi.Restore(flight, () =>
             {
-                if (_maintenanceTrip is { } trip && flight.Purpose is "maintenance" or "city_in" or "city_out") trip.UsedTaxi = true;
+                if (_maintenanceTrip is { } trip && flight.Purpose is "maintenance" or "city_in" or "city_out")
+                {
+                    trip.UsedTaxi = true;
+                    if (trip.Phase == MaintenancePhase.Return) trip.ReturnTaxi = true;
+                }
             });
         }
         logger.Info("hunt.workflow.restored", new Dictionary<string, object?>

@@ -308,7 +308,10 @@ internal static partial class HuntTests
         var token = deadline.Token;
         var attempts = 0;
         reader.WorldRead = () => ++attempts == 1 ? partial : new(reader.World, true);
-        Check((await game.ReadWorldAsync(token)).PlayerInCombat == false && attempts >= 2, "首次短读等到战斗标记发布");
+        Check(await game.ReadWorldAsync(token) is { PlayerInCombat:false, PeaceConfirmed:true } && attempts >= 2, "首次短读等到战斗标记发布");
+        reader.WorldRead = () => partial with { Value = reader.World with { PlayerInCombat = null } };
+        Check(await game.ReadWorldAsync(token) is { PlayerInCombat:false, PeaceConfirmed:false },
+            "沿用上个战斗值不构成新的脱战确认");
         reader.WorldRead = null;
         async Task Face()
         {

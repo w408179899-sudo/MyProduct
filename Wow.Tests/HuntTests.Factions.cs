@@ -22,7 +22,7 @@ internal static partial class HuntTests
         var token = deadline.Token;
         using var source = new WowSkillSnapshotProvider(reader, NoOpAppLogger.Instance);
         var initial = await source.ReadMonstersAsync(token);
-        Check(initial.Units.Count == 0 && initial.Contacts.SequenceEqual([pending]),
+        Check(initial.Publication>0 && initial.Units.Count == 0 && initial.Contacts.SequenceEqual([pending]),
             "只有阵营待确认的单位时，首份快照仍能发布已证实的位置和目标。");
 
         var other = FreeMonster("已核实", 15, 7);
@@ -42,13 +42,16 @@ internal static partial class HuntTests
             UnobservedMonsterTargets = ImmutableHashSet.Create(pending.Id)
         };
         var verified = await source.ReadMonstersAsync(token);
-        Check(verified.Contacts.Count == 0 && verified.Units.ToHashSet().SetEquals([other, resolved]),
+        Check(verified.InheritedTargets.SetEquals([unit.Id]) && verified.InheritedFactions.IsEmpty, "target only");
+        Check(verified.CarriedUnits.SetEquals([other.Id]), "only units absent from this scan are carried");
+        Check(verified.Publication>initial.Publication && verified.Contacts.Count == 0 && verified.Units.ToHashSet().SetEquals([other, resolved]),
             "缺页恢复后同一单位立即参与选择，保留同会话其余单位。");
 
         var pet = Guid.NewGuid();
         var changedUnit = resolved with { Position = Point1, Target = pet, Level = 16, Tapped = true, Aggressive = false };
         reader.Monsters = FactionPending(changedUnit);
         var renewed = await source.ReadMonstersAsync(token);
+        Check(renewed.InheritedFactions.SetEquals([unit.Id]) && renewed.InheritedTargets.IsEmpty, "faction only");
         var retained = changedUnit with { Aggressive = true };
         Check(renewed.Contacts.Count == 0 && renewed.Units.ToHashSet().SetEquals([other, retained]),
             "同一单位阵营读失败时保留原有可打资格和主动敌对，立即更新有效的位置、等级、归属和目标。");
@@ -56,7 +59,9 @@ internal static partial class HuntTests
         {
             UnobservedMonsterTargets = ImmutableHashSet.Create(unit.Id)
         };
-        Check((await source.ReadMonstersAsync(token)).Units.Single(row => row.Id == unit.Id) == (retained with { Position = Point2 }),
+        var both = await source.ReadMonstersAsync(token);
+        Check(both.InheritedFactions.SetEquals([unit.Id]) && both.InheritedTargets.SetEquals([unit.Id]), "both inherited");
+        Check(both.Units.Single(row => row.Id == unit.Id) == (retained with { Position = Point2 }),
             "阵营和目标同时缺失时，同一单位保留各字段最后的可信值。");
         reader.Monsters = FactionPending(changedUnit with { Target = Guid.Empty });
         Check((await source.ReadMonstersAsync(token)).Units.Single(row => row.Id == unit.Id).Target == Guid.Empty,

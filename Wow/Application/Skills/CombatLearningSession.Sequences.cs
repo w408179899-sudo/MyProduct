@@ -27,8 +27,8 @@ internal sealed partial class CombatLearningSession
         foreach (var skill in _catalog)
         {
             if(!skill.Enabled) continue;
-            if(skill.Id is 1752 or 1757) builder=skill.Id;
-            if(skill.Id is 2098 or 6760) finisher=skill.Id;
+            if(skill.Role==nameof(RogueAction.Build)) builder=skill.Id;
+            if(skill.Role==nameof(RogueAction.Finish)) finisher=skill.Id;
         }
         if(builder==0 || finisher==0 || !_policy.ReadyToExplore(scope,builder.ToString(CultureInfo.InvariantCulture),
             finisher.ToString(CultureInfo.InvariantCulture))) return false;
@@ -37,10 +37,10 @@ internal sealed partial class CombatLearningSession
         int follows=0;
         foreach(var c in model.Cells)
         {
-            if(!model.MatchesKit(c.Kit,kit) || c.Spell!=finisher || c.Count==c.TimingCount || c.Stars is not (3 or 4)) continue;
+            if(!model.MatchesKit(c.Kit,kit) || c.Spell!=CombatStep.FinisherLabel || c.Count==c.TimingCount || c.Stars is not (3 or 4)) continue;
             int index=c.Stars-3;
             counts[index]+=c.Count-c.TimingCount;
-            if(c.Prefix is [..,var last] && last==builder) follows|=1<<index;
+            if(c.Prefix is [..,var last] && last==CombatStep.BuilderLabel) follows|=1<<index;
             if((follows & 1<<index)!=0 && counts[index]>=3) return true;
         }
         return false;
@@ -50,7 +50,7 @@ internal sealed partial class CombatLearningSession
     {
         try
         {
-            _sequenceSeed=Seed.Value;
+            _sequenceSeed=ModelLibrary.Current?.Seed ?? Seed.Value;
             _progress.Sequences ??= new();
             Log("combat.learning.sequences",new() { ["model"]=CombatSequenceModel.Name,
                 ["initial"]=_sequenceSeed.Samples, ["personal"]=_progress.Sequences.Samples,
@@ -80,53 +80,81 @@ internal sealed partial class CombatLearningSession
         var prefix=CombatSequenceModel.Prefix(_steps,_steps.Count);
         if(prefix.Length==0) return false;
         var started=Stopwatch.GetTimestamp();
-        var estimates=learner.Rank(SequenceKit(_timeline),prefix,state.Health,state.MaximumHealth,state.Energy,state.Points,legal,_sequenceSeed);
+        uint Label(uint id) => SkillLabel(RoguePlanner.Identify(skills.Priority.First(s => s.SpellId == id)), id);
+        var estimates=learner.Rank(SequenceKit(_timeline),prefix,state.Health,state.MaximumHealth,state.Energy,state.Points,
+            legal,_sequenceSeed,Label);
         uint baseline=legal[0];
         var original=estimates.Single(x=>x.SpellId==baseline);
         var other=estimates.First(x=>x.SpellId!=baseline);
+        var loss = legal.Length == 2 && _timeline.PetActive == false &&
+            Label(baseline) is CombatStep.BuilderLabel or CombatStep.FinisherLabel &&
+            Label(other.SpellId) is CombatStep.BuilderLabel or CombatStep.FinisherLabel
+            ? _recentLoss.Forecast(_entry,state) : null;
+        var remaining = 100d * state.Health / state.MaximumHealth;
+        uint close = loss?.BuilderPercent >= remaining ? CombatStep.BuilderLabel :
+            loss is { BuilderPercent: not null } && loss.FinisherPercent >= remaining ? CombatStep.FinisherLabel : 0;
+        bool keep = close != 0 && Label(baseline) == close;
+        bool preferOther = close != 0 && Label(other.SpellId) == close;
         // Separate observational estimates from randomized evidence. An unseen
         // continuation may earn a trial but cannot be presented as a faster action.
         bool comparable=original.Samples>=3 && other.Samples>=3;
         bool better=comparable && other.ExpectedMs+100 < original.ExpectedMs;
         bool expensive=comparable && other.ExpectedMs>original.ExpectedMs*1.2+250;
-        bool veto=RoguePlanner.CanCompare(frame,skills.Priority,skills.Rogue) && baseline==1757 &&
-            _model?.Predict(new(state.Health,state.MaximumHealth,state.Energy,state.Points,1757,6760))
-                is {Trusted:true, SpellId:1757};
+        bool comparison=RoguePlanner.CanCompare(frame,skills.Priority,skills.Rogue,out var buildId,out var finishId) &&
+            baseline==buildId && other.SpellId==finishId;
+        bool veto=comparison &&
+            _model?.Predict(new(state.Health,state.MaximumHealth,state.Energy,state.Points,baseline,other.SpellId))
+                is {Trusted:true} prediction && prediction.SpellId==baseline;
         var context=SequenceContext(state,prefix);
+        if (Label(baseline)==CombatStep.BuilderLabel && Label(other.SpellId)==CombatStep.FinisherLabel &&
+            (baseline!=CombatStep.BuilderLabel || other.SpellId!=CombatStep.FinisherLabel))
+            context += ".build-finish";
         var discovery=_timeline.Equipment is not null && legal.Length==2 &&
+            Label(baseline)==CombatStep.BuilderLabel && Label(other.SpellId)==CombatStep.FinisherLabel &&
             skills.Rogue.FinisherCost<=skills.Rogue.BuilderCost
             ? learner.Discover(SequenceKit(_timeline),prefix,state.Health,state.MaximumHealth,
-                state.Energy,state.Points,baseline,other.SpellId) : null;
+                state.Energy,state.Points,CombatStep.BuilderLabel,CombatStep.FinisherLabel) : null;
+        // A sparse seed alone cannot tell us how fast this character finishes.
+        // Only fund a randomized comparison, with the existing credit and safety checks.
+        bool adjacent=comparison && baseline==CombatStep.BuilderLabel && other.SpellId==CombatStep.FinisherLabel && last.Acknowledged==true && original.LocalSamples==0 && original.Samples<3 &&
+            other.Samples==0 && discovery is {AdjacentChains:>=3,LocalFinishers:>=3,Followups:>=3};
         var before=_timeline.Actions.Count;
         var time=Stopwatch.GetElapsedTime(started).TotalMilliseconds;
         var selected=baseline;
         if(time<=10)
         {
             var chosen=Decide("sequence",Number(baseline),[Number(baseline),Number(other.SpellId)],context,true,
-                allowChange: !expensive && !veto, rankingStarted: started,
-                discover: discovery?.Eligible==true && original.ExpectedMs>=1200);
+                allowChange: !keep && !expensive && !veto, rankingStarted: started,
+                discover: adjacent || discovery?.Eligible==true && original.ExpectedMs>=1200 ||
+                    preferOther && discovery is not null && last.Acknowledged == true);
             if(chosen==Number(other.SpellId)) selected=other.SpellId;
         }
         var d=_timeline.Actions.Count>before ? _timeline.Actions[before] : null;
+        if (adjacent && d?.Choice.Guided==true && d.Result!="expired") discovery=discovery! with {AdjacentDraw=true};
         var reason=d?.Choice.Reason??"observe";
         if(d?.Result=="expired" || time>10) reason="inference_timeout";
         uint suggested=better ? other.SpellId : baseline;
         if(d?.Choice is { Reason:"stable" or "holdout" } active && active.Suggested==Number(other.SpellId))
             suggested=other.SpellId;
+        if (keep) suggested = baseline;
+        else if (preferOther && !veto && !expensive) suggested = other.SpellId;
         var trace = new CombatSequenceTrace { Prefix=prefix, Baseline=baseline,Suggested=suggested,Selected=selected,
             AtMs=d?.AtMs??Offset, ActionIndex=d is null ? null : before, Estimates=estimates,Reason=reason,
             Discovery=discovery };
         _timeline.Sequences.Add(trace);
         _sequencePending=trace;
         _sequenceExpected=frame;
-        Log("combat.learning.sequence",new() { ["battleId"]=_battleId, ["prefix"]=prefix,
+        Log("combat.learning.sequence",new() { ["battleId"]=_battleId, ["prefix"]=string.Join(",",prefix),
             ["baseline"]=baseline,["suggested"]=suggested,["selected"]=selected,["reason"]=trace.Reason,
+            ["builderLossPct"]=loss?.BuilderPercent,["finisherLossPct"]=loss?.FinisherPercent,
+            ["recentClose"]=keep ? baseline : preferOther ? other.SpellId : 0,
             ["alternatives"]=estimates.Length,["rankMs"]=time,["veto"]=veto,["slower"]=expensive,
             ["localBuilders"]=discovery?.LocalBuilders,["localFinishers"]=discovery?.LocalFinishers,
             ["followups"]=discovery?.Followups,["guided"]=d?.Choice.Guided,
+            ["adjacentChains"]=discovery?.AdjacentChains,["adjacentDraw"]=discovery?.AdjacentDraw,
             ["credits"]=d?.Choice.SharedCredits,["eligible"]=discovery?.Eligible,
             ["depth"]=estimates[0].MatchedDepth,["samples"]=estimates[0].Samples,
-            ["local"]=estimates[0].LocalSamples,["next"]=estimates[0].Continuation });
+            ["local"]=estimates[0].LocalSamples,["next"]=string.Join(",",estimates[0].Continuation) });
         if(selected!=baseline)
             result=style with { Advice=new(frame.Session,frame.Target,state,selected) { Sequence=true,Tick=frame.GameTick } };
         return true;

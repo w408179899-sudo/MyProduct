@@ -7,8 +7,17 @@ internal sealed record CombatEffects(uint Tick,CombatAura[]? Player,CombatAura[]
 internal sealed record TrainingFrame(uint Tick,long? PlayerHealth,long? MaxPlayerHealth,long? TargetHealth,
     long? MaxTargetHealth,CombatPower? Power,int? ComboPoints,uint Casting,uint Channeling,
     bool GlobalCooldown,double? Distance,int? EffectsIndex);
+internal sealed record LossForecast(double? BuilderPercent, double? FinisherPercent);
 internal sealed record TrainingAction(int StepIndex,TrainingFrame Before,uint[] ReadySpells,uint? CooldownMs)
 {
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public LossForecast? RecentLoss { get; init; }
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public string? SkillGroup { get; init; }
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public double? RecentSkillLossPercent { get; init; }
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)]
+    public bool DelayedCast { get; set; }
     // Null indicates older files where retries were not recorded.
     public uint? SubmittedSpellId { get; init; }
     public int? RetryCount { get; set; }

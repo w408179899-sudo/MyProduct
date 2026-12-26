@@ -91,7 +91,7 @@ internal sealed partial class CombatEvolution
     }
 
     private static bool Supported(string stage) =>
-        stage is "pursuit" or "opening" or "melee" or "approach" or "target" or "wait" or "sequence";
+        stage is "pursuit" or "opening" or "melee" or "approach" or "target" or "wait" or "sequence" or "closer";
 
     private static bool Label(string? value, int max) =>
         !string.IsNullOrWhiteSpace(value) && value.Length <= max && !HasControl(value);
@@ -114,7 +114,8 @@ internal sealed partial class CombatEvolution
     {
         if (!key.StartsWith("sequence\u001f",StringComparison.Ordinal)) return null;
         var parts=key.Split('\u001f');
-        if (parts.Length!=4 || parts[2] is not ("1757" or "1752") || parts[3] is not ("6760" or "2098"))
+        if (parts.Length!=4 || !parts[1].EndsWith(".build-finish",StringComparison.Ordinal) &&
+            (parts[2] is not ("1757" or "1752") || parts[3] is not ("6760" or "2098")))
             return null;
         int start=parts[1].IndexOf(".n",StringComparison.Ordinal);
         if (start<=0 || parts[1].Length<start+5 || parts[1].Substring(start,5) is not (".n1.p" or ".n2.p" or ".n3.p"))

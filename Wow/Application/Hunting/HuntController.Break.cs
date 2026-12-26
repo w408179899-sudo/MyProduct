@@ -9,6 +9,7 @@ internal sealed partial class HuntController
 {
     private DateTimeOffset _breakAfter;
     private HuntRoutePoint? _breakOrigin;
+    private Guid _restEpisode;
     private int _restFailures;
     private bool _restedLastTick;
 
@@ -33,9 +34,15 @@ internal sealed partial class HuntController
         if (_breakOrigin is null)
         {
             _breakOrigin = position;
+            _restEpisode=Guid.NewGuid();
             logger.Info("hunt.break.started", new Dictionary<string, object?> { ["minSeconds"] = tempo.RestMin, ["maxSeconds"] = tempo.RestMax });
         }
         if (danger == null) return Failed();
+        var relocating = !danger.CoversDanger(position);
+        static bool Peaceful(HuntWorld w) => w.PeaceConfirmed && w.PlayerInCombat==false && !w.LocalPets.Any(p=>p.InCombat);
+        if (relocating && Peaceful(frame) && !survey.Incomplete &&
+            AvoidRespawn(frame,_restEpisode,"rest","site",position))
+            danger=danger.WithForecasts(ActiveRespawnZones(frame).ToList());
         if (!danger.CoversDanger(position))
         {
             if (State != HuntState.Resting)
@@ -51,7 +58,8 @@ internal sealed partial class HuntController
             var origin = _breakOrigin.Value;
             _breakOrigin = null;
             logger.Info("hunt.break.finished");
-            if (!IsAtNavigationPoint(position, origin, 3))
+            if (!IsAtNavigationPoint(position, origin, 3) &&
+                !AvoidRespawn(frame,_restEpisode,"rest","return",origin))
             {
                 SetState(HuntState.ReturnHome);
                 await MoveToPlannedPointAsync(frame, origin, 3, DefenseMovementGuard(), token,
@@ -77,7 +85,9 @@ internal sealed partial class HuntController
         // then the shortest safe route. A smaller buffer is still useful in a confined area.
         var route = navigation.PlanLocal(frame.Position, candidates, true, token, danger)
             .OfType<CoordinateRoute>().Where(r => r.Waypoints.Count > 0 && r.MapId == frame.Position.MapId &&
-                !danger.CoversDanger(r.Waypoints[^1]) && !danger.Blocks(r))
+                !danger.CoversDanger(r.Waypoints[^1]) && !danger.Blocks(r) &&
+                (!relocating || InsideHuntArea(frame,r.Waypoints[^1]) &&
+                    !AvoidRespawn(frame,_restEpisode,"rest","move",r.Waypoints[^1],r.Waypoints)))
             .Select(r => (Route: r, Clearance: danger.Clearance(r.Waypoints[^1])))
             .OrderByDescending(r => Math.Min(12, r.Clearance))
             .ThenBy(r => Math.Round(r.Route.Length, 2))
@@ -97,6 +107,8 @@ internal sealed partial class HuntController
         {
             if (next.Session != frame.Session || next.Life != HuntLife.Alive ||
                 next.Target is { Defending: true, Health: > 0 }) return false;
+            if (relocating && (!Peaceful(next) || AvoidRespawn(next,_restEpisode,"rest","move",route.Waypoints[^1],progress.Points,progress.NextPoint)))
+                return false;
             if (_clock.GetUtcNow() < nextScan) return true;
             nextScan = _clock.GetUtcNow() + MovingScanInterval;
             var fresh = await game.ReadMonstersInSessionAsync(next.Session, cancellation).ConfigureAwait(false);

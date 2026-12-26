@@ -35,6 +35,8 @@ internal static partial class HuntTests
             game.LastCastAcknowledged = true;
             game.World = game.World with { PlayerLevel = 13, PlayerHealth = new(100, 100) };
             var learning = new CombatLearningSession(4, sink, log, mode, clock, owner: Scope);
+            var observed=new List<HuntSkill>();
+            learning.SkillObserved=(_,_,step)=>observed.Add(step);
             learning.Attach("test", 0, state, false);
             learning.Configure(skills, null, 13);
             var actions = new HuntActionEngine(new RandomHuntPolicy(new Random(1)), clock);
@@ -99,11 +101,18 @@ internal static partial class HuntTests
             learning.StopCycle();
             var timeline = JsonSerializer.Deserialize<BattleTimeline>(sink.Last!.Timeline!)!;
             Check(timeline.Sequences.Count == 1, $"expected a proposal in {change}");
+            var recorded=timeline.Sequences.Single();
+            if (recorded.Actual!=0)
+                Check(observed.Any(x=>x.Sequence is {} detail && detail.Selected==recorded.Selected &&
+                    detail.Baseline==recorded.Baseline && x.Spell==recorded.Actual &&
+                    detail.StateChanged==recorded.StateChanged && detail.Valid),"export issued sequence choice");
+            else Check(observed.All(s=>s.Sequence==null),"blocked sequence must not count as an issued action");
             return (timeline, released, reads);
         }
 
         var first = await Fight(null, true, "attacker");
-        Check(first.Spells.SequenceEqual([1757u, 1757u]) && first.Reads == 0, "ordinary defense keeps the fast path");
+        // Every attack checks the danger circle. A trial must reuse the same survey.
+        Check(first.Spells.SequenceEqual([1757u, 1757u]) && first.Reads == 1, "ordinary defense checks danger once");
         var context = first.Timeline.Actions.Single(a => a.Choice.Stage == "sequence").Choice;
         var model = new CombatEvolution(17);
         byte[]? trial = null;
@@ -116,7 +125,7 @@ internal static partial class HuntTests
         }
         Check(trial is not null, "a supported trial must be reachable");
         var shadow = await Fight(trial, true, "attacker", CombatLearningMode.Shadow);
-        Check(shadow.Spells.SequenceEqual([1757u, 1757u]) && shadow.Reads == 0, "shadow does not read an extra survey");
+        Check(shadow.Spells.SequenceEqual([1757u, 1757u]) && shadow.Reads == first.Reads, "shadow does not read an extra survey");
         foreach (var defending in new[] { true, false })
         {
             var safe = await Fight(trial, defending, "safe");

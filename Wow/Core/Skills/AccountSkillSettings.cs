@@ -7,8 +7,19 @@ internal sealed record ConfiguredSkill(uint SpellId, string Name)
     public override string ToString() => $"{Name}  #{SpellId}";
 }
 
+internal enum SkillSelectionMode { Enhanced, Manual, Automatic }
+
 internal sealed record AccountSkillSettings
 {
+    public SkillSelectionMode SelectionMode { get; init; } = SkillSelectionMode.Enhanced;
+    public IReadOnlyList<ConfiguredSkill> Disabled { get; init; } = [];
+    [JsonIgnore]
+    public IReadOnlySet<uint> Discovered { get; init; } = System.Collections.Immutable.ImmutableHashSet<uint>.Empty;
+
+    internal bool IsDisabled(ConfiguredSkill skill) => Disabled.Any(blocked =>
+        blocked.SpellId == skill.SpellId || blocked.Name == skill.Name &&
+        blocked.Name != "技能" && !blocked.Name.StartsWith("技能 #", StringComparison.Ordinal));
+
     public RogueSettings Rogue { get; init; } = new();
     public bool Enabled { get; init; }
     public bool OpeningEnabled { get; init; }
@@ -26,6 +37,8 @@ internal sealed record AccountSkillSettings
 
     public AccountSkillSettings Normalize() => this with
     {
+        SelectionMode = Enum.IsDefined(SelectionMode) ? SelectionMode : SkillSelectionMode.Manual,
+        Disabled = Normalize(Disabled),
         Rogue = (Rogue ?? new()).Normalize(),
         Opening = Normalize(Opening),
         Priority = Normalize(Priority),

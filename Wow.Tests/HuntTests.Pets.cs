@@ -969,7 +969,7 @@ internal static partial class HuntTests
         memory.ResetSelectedLock();
         memory.SetMonsterTarget(memory.Pet);
         memory.SetOwner(Guid.NewGuid());
-        Check(!memory.AllowsAttacking() && memory.World() is { HasActivePet: false, LocalPets.Count: 0 },
+        Check(!memory.AllowsAttacking() && memory.World() is { HasActivePet: false, LocalPets.Count: 0, ObservedPets: { Alive:0, Dead:0 } },
             "宠物列表中不属于当前角色的对象不算在场宠物，也不参与协战。");
         memory.SetOwner(Scope.Player);
         memory.SetPetHealth(100);
@@ -981,7 +981,7 @@ internal static partial class HuntTests
         memory.SetPetCombat(true);
         memory.SetPetHealth(0);
         Check(!memory.AllowsAttacking() && memory.World(checkPetSummon: true) is
-            { HasActivePet: false, CanSummonPet: true, LocalPets.Count: 0 },
+            { HasActivePet: false, CanSummonPet: true, LocalPets.Count: 0, ObservedPets: { Alive:0, Dead:1 } },
             "仍在名单里的死亡宠物不算活动宠物，允许进入召唤与复活流程。");
         memory.SetPetHealth(100);
         memory.SetMonsterTarget(Guid.NewGuid());
@@ -1002,7 +1002,7 @@ internal static partial class HuntTests
         memory.SetPlayerSpell(0, 0);
         memory.SetPetCount(1);
         memory.SetActivePetId(Guid.NewGuid());
-        Check(memory.World() is { HasActivePet: true, LocalPets.Count: 0 }, "活动名单先出现时等待场景加载宠物对象。");
+        Check(memory.World() is { HasActivePet: true, LocalPets.Count: 0, ObservedPets:null }, "活动名单先出现时等待场景加载宠物对象。");
         memory.SetActivePetId(memory.Pet);
         memory.SetPetCount(0);
         memory.SetMonsterTarget(Scope.Player);
@@ -1010,7 +1010,7 @@ internal static partial class HuntTests
         memory.SetPetCount(1);
         memory.SetMonsterHealth(0);
         memory.SetDynamicFlags(0x14);
-        Check(memory.World().Target is { Health: 0, Lootable: false } && !memory.AllowsAttacking(),
+        Check(memory.World().Target is { Health: 0, MaximumHealth: 100, Lootable: false } && !memory.AllowsAttacking(),
             "协战资格不能放行他人归属尸体的拾取。");
 
         bytes[0x1E0AB00] = bytes[0x1E0AB00].Replace("00000800", "00000400", StringComparison.Ordinal);

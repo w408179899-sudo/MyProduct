@@ -10,6 +10,7 @@ internal sealed partial class HuntController
     private static readonly TimeSpan RecoveryProgressWait = TimeSpan.FromSeconds(7);
     private static readonly TimeSpan FoodAuraWait = TimeSpan.FromSeconds(12);
     private static readonly TimeSpan RecoveryLimit = TimeSpan.FromSeconds(45);
+    private SupplyCounts _supplies=new(0,0,0,0);
     private readonly Dictionary<CareAction, DateTimeOffset> _nextCareAction = [];
     private readonly bool _hasCombatCare = settings.Care.Rules.Any(rule => rule.IsConfigured &&
         rule.Timing != CareTiming.AfterCombat && rule.Action.Method != CareMethod.Food);
@@ -25,6 +26,8 @@ internal sealed partial class HuntController
     private bool _playerNeedsHealth;
     private Guid? _petNeedingHealth;
     private bool _healthChecked;
+
+    internal bool IsRecovering => _careRecovery is not null;
 
     private bool RequiresHealthCheck => settings.Care.Rest is { IsConfigured: true } rest &&
         (rest.BelowHealth > 0 || rest.BelowPetHealth > 0);
@@ -42,7 +45,7 @@ internal sealed partial class HuntController
         return true;
     }
 
-    // A posture change, combat interruption or retry timer cannot clear a health requirement.
+    // Combat interruption or retry timer cannot clear a health requirement.
     private void ObserveHuntHealth(HuntCareSnapshot snapshot)
     {
         var rest = settings.Care.Rest;
@@ -81,11 +84,11 @@ internal sealed partial class HuntController
         }
         if (!_hasOrdinaryCare || resourcesOnly && !_hasResourceCare || game is not IHuntCareSession care) return false;
         TrackStartup("care");
-        var restFeedback = _careRecovery is { Food: false } sitting
+        var restFeedback = _careRecovery is { Food: false } waiting
             ? settings.Care.Rest with
             {
-                BelowMana = sitting.ResumeMana > 0 ? settings.Care.Rest.BelowMana : 0,
-                BelowPetHealth = sitting.RestingPet is not null ? settings.Care.Rest.BelowPetHealth : 0
+                BelowMana = waiting.ResumeMana > 0 ? settings.Care.Rest.BelowMana : 0,
+                BelowPetHealth = waiting.RestingPet is not null ? settings.Care.Rest.BelowPetHealth : 0
             }
             : null;
         var snapshot = await ReadCareForHuntAsync(care, frame.Session, token, _careAttempt?.Rule, restFeedback)
@@ -110,11 +113,12 @@ internal sealed partial class HuntController
                     RestingPet = restingPet is not null && petHealth is { } observed ? restingPet with { Health = observed } : null,
                     LastProgress = improved ? now : recovery.LastProgress
                 };
+            var needsHealth = health?.Below(recovery.ResumeHealth) == true ||
+                restingPet is not null && petHealth?.Below(restingPet.ResumeHealth) == true;
+            var withinTimeout = now - recovery.LastProgress < RecoveryProgressWait && now - recovery.Started < RecoveryLimit;
             var stillRecovering = recovery.AuraId != 0
                 ? target?.Auras?.Contains(recovery.AuraId) == false && now - recovery.Started < FoodAuraWait
-                : (health?.Below(recovery.ResumeHealth) == true || mana?.Below(recovery.ResumeMana) == true ||
-                    restingPet is not null && petHealth?.Below(restingPet.ResumeHealth) == true) &&
-                    now - recovery.LastProgress < RecoveryProgressWait && now - recovery.Started < RecoveryLimit;
+                : needsHealth && !recovery.Food || withinTimeout && (needsHealth || mana?.Below(recovery.ResumeMana) == true);
             if (allowRecovery && !snapshot.InCombat && target?.Id == recovery.Recipient && stillRecovering)
             {
                 if (improved) progressMonitor?.Confirmed();
@@ -125,8 +129,8 @@ internal sealed partial class HuntController
 
             _careRecovery = null;
             _nextCareRest = now + RecoveryProgressWait;
-            await care.TryCarePostureAsync(snapshot, settings.Care.Rest, sit: false, token).ConfigureAwait(false);
-            return true;
+            // Passive recovery has no stand-up action to finish before defending.
+            return allowRecovery || recovery.Food;
         }
 
         if (_careAttempt is { } attempt)
@@ -139,6 +143,10 @@ internal sealed partial class HuntController
             {
                 _careAttempt = null;
                 progressMonitor?.Confirmed();
+                if (attempt.Rule.Action.Method==CareMethod.Potion)
+                    _supplies=_supplies with { PotionFeedback=_supplies.PotionFeedback+1 };
+                if (attempt.Rule.Action.Method==CareMethod.Food)
+                    _supplies=_supplies with { FoodFeedback=_supplies.FoodFeedback+1 };
                 logger.Info("hunt.care.confirmed", new Dictionary<string, object?>
                     { ["subject"] = attempt.Rule.Subject.ToString(), ["actionId"] = attempt.Rule.Action.ActionId });
             }
@@ -161,6 +169,10 @@ internal sealed partial class HuntController
             var recipient = snapshot.Recipient(rule)!;
             _nextCareAction[rule.Action] = now + TimeSpan.FromSeconds(rule.RepeatSeconds);
             if (!await care.TryCareActionAsync(snapshot, rule, token).ConfigureAwait(false)) return false;
+            if (rule.Action.Method==CareMethod.Potion)
+                _supplies=_supplies with { Potions=_supplies.Potions+1 };
+            if (rule.Action.Method==CareMethod.Food)
+                _supplies=_supplies with { Food=_supplies.Food+1 };
             _careAttempt = new(rule, recipient.Id, recipient.Resource(rule.Subject)?.Current, now + CareConfirmWait);
             logger.Info("hunt.care.requested", new Dictionary<string, object?>
                 { ["subject"] = rule.Subject.ToString(), ["method"] = rule.Action.Method.ToString(), ["actionId"] = rule.Action.ActionId });
@@ -179,8 +191,6 @@ internal sealed partial class HuntController
 
         var rest = settings.Care.Rest;
         if (_careAttempt is not null || !allowRecovery || !CanStartCareRest(snapshot, now)) return false;
-        _nextCareRest = now + RecoveryProgressWait;
-        if (!await care.TryCarePostureAsync(snapshot, rest, sit: true, token).ConfigureAwait(false)) return false;
         var player = snapshot.Player;
         var resting = snapshot.LivePetHealth is { } petVital && petVital.Below(rest.BelowPetHealth)
             ? new PetRest(snapshot.Pet!.Id, petVital, rest.ResumePetHealth) : null;
@@ -192,7 +202,7 @@ internal sealed partial class HuntController
     }
 
     private bool CanStartCareRest(HuntCareSnapshot snapshot, DateTimeOffset now) =>
-        now >= _nextCareRest && settings.Care.Rest.IsConfigured && snapshot.ShouldSit(settings.Care.Rest);
+        now >= _nextCareRest && settings.Care.Rest.IsConfigured && snapshot.ShouldRest(settings.Care.Rest);
 
     private CareRule? NextCareRule(HuntWorld frame, HuntCareSnapshot snapshot, DateTimeOffset now, bool allowRecovery, bool resourcesOnly) =>
         settings.Care.Rules.FirstOrDefault(rule => rule.IsConfigured && !rule.IsMendPet && now >= _nextCareAction.GetValueOrDefault(rule.Action) &&
@@ -237,12 +247,12 @@ internal sealed partial class HuntController
         }
     }
 
-    private void ResetCare(string reason)
+    private void ResetCare(string reason,bool keepCooldowns=false)
     {
         _playerNeedsHealth = false;
         _petNeedingHealth = null;
         _healthChecked = false;
-        _nextCareAction.Clear();
+        if (!keepCooldowns) _nextCareAction.Clear();
         _careAttempt = null;
         _careRecovery = null;
         if (_mendPetAttempt is { } heal)

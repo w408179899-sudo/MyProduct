@@ -55,16 +55,14 @@ internal sealed partial class WowRecoveryUi
             var bounds = VisibleFrame(viewport, native, name + "Button1");
             var (offset, mask) = _merchantButtonEnabled ??= WowMerchantLayout.ResolveButtonEnabled(memory.Relative);
             if (bounds.IsEmpty || !ButtonEnabled(native, offset, mask, name + "Button1")) return Rectangle.Empty;
-            var body = ReadLabel(memory, Native(Table(Get(dialog, "Text"))), 512);
             var label = ReadLabel(memory, Native(Table(Get(button, "Text"))));
-            return IsJunkPrompt(body, label) && Get(dialog, "which") == which &&
+            return IsJunkConfirmLabel(label) && Get(dialog, "which") == which &&
                 ShownDialogs(globals).AsSpan().SequenceEqual([dialog]) ? bounds : Rectangle.Empty;
         }
         return Rectangle.Empty;
     }
 
-    internal static bool IsJunkPrompt(string body, string label) => label == "是" &&
-        body.ReplaceLineEndings("\n").Trim() == "你即将出售所有垃圾物品，而且无法回购。\n你确定要继续吗？";
+    internal static bool IsJunkConfirmLabel(string label) => label == "是";
 
     private uint? _merchantGuid;
     private const uint CursorModeCode = 0x131E177;

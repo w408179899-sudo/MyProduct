@@ -183,7 +183,8 @@ internal static partial class HuntTests
         await VerifyNearestLootOrderAsync([blocked, clear], [clear, blocked], blockedAtOrigin: blocked.Position);
     }
 
-    private static async Task VerifyNearestLootOrderAsync(NearbyMonster[] kills, NearbyMonster[] expected, Guid skinOnly = default, HuntRoutePoint? blockedAtOrigin = null)
+    private static async Task VerifyNearestLootOrderAsync(NearbyMonster[] kills, NearbyMonster[] expected, Guid skinOnly = default, HuntRoutePoint? blockedAtOrigin = null,
+        HuntLossModel? respawn=null,bool apply=false)
     {
         var pet = Guid.NewGuid();
         var game = FreeGame(kills[0]);
@@ -191,8 +192,9 @@ internal static partial class HuntTests
         var clock = new Clock();
         var origin = game.World.Position.Point;
         var nav = new FakeHuntNavigation { ClearLoot = (from, target) => from.Point != origin || target != blockedAtOrigin };
-        var bot = FreeBot(game, clock, nav, Settings with { Mode = HuntMode.Stationary, EnableLoot = true });
-
+        var bot = respawn==null ? FreeBot(game, clock, nav, Settings with { Mode = HuntMode.Stationary, EnableLoot = true })
+            : RespawnBot(game,clock,nav,respawn,apply);
+        Action? verify=null;
         await bot.TickAsync(default);
         for (var i = 0; i < kills.Length; i++)
         {
@@ -204,12 +206,18 @@ internal static partial class HuntTests
             var lootable = unit.Id != skinOnly;
             game.Corpses[unit.Id] = new(unit.Position!.Value, lootable, Skinnable: true);
             game.World = game.World with { Target = new(unit.Id, 0, false, lootable, lootable ? unit.Position : null) };
+            if (respawn!=null && i+1==kills.Length)
+            {
+                game.World=game.World with {PeaceConfirmed=true,PlayerInCombat=false};
+                verify=PrepareRespawn(bot,game,clock,24,"loot",apply);
+            }
             game.Monsters = new(Scope, i + 1 == kills.Length ? [] :
                 [kills[i + 1] with { Target = i == 0 ? Scope.Player : pet }]);
             await bot.TickAsync(default);
             Check(game.LootActions.Count == 0, "连续战斗期间没有发拾取键，最后一具死亡时仍在交互距离外。");
         }
 
+        verify?.Invoke();
         game.World = game.World with { Target = NoTarget };
         var interactions = new List<(Guid Target, HuntLootAction Action)>();
         var destinations = new List<HuntRoutePoint>();

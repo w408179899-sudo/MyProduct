@@ -680,8 +680,9 @@ internal static class MerchantSaleTests
             "先一次卖完所有灰色，再乱序卖名单物品，保留受保护的非灰物品。");
 
         source.Bags = [grey, other];
-        Check(WowRecoveryUi.IsJunkPrompt("你即将出售所有垃圾物品，而且无法回购。\n你确定要继续吗？", "是") &&
-            !WowRecoveryUi.IsJunkPrompt("你确定要继续吗？", "是"), "拒绝无关的通用确认框。");
+        Check(WowRecoveryUi.IsJunkConfirmLabel("是") &&
+            !WowRecoveryUi.IsJunkConfirmLabel("否") && !WowRecoveryUi.IsJunkConfirmLabel("") &&
+            !WowRecoveryUi.IsJunkConfirmLabel("是的"), "卖灰只匹配按钮文字“是”，不依赖弹窗正文。");
         source.Popup = true;
         source.Cursor = new(160, 75);
         var ui = (await provider.ReadJunkWindowAsync(stop.Token))!;

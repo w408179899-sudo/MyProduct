@@ -348,11 +348,11 @@ internal static partial class HuntTests
             service.Supplies = Supplies(free: 5, arrows: 2000);
             return Task.FromResult(new MerchantSaleResult(0, [], [], null));
         };
-        var near = new FakeHuntNavigation
-        {
-            Near = (position, goal, _) => new(position.MapId, position.Point,
+        var near = new FakeHuntNavigation();
+        near.Near = (position, goal, _) => near.NearObstacles[^1]?.Blocks(position.Point,goal)==true
+            ? new(position.MapId, position.Point,
                 goal == Start ? [new(80, 26, 0), new(18, 26, 0), goal] : [new(18, 26, 0), new(80, 26, 0), goal], 130)
-        };
+            : GroundRoute(position,goal);
         var bot = new HuntController(Settings with { Mode = HuntMode.Free, Maintenance = new() { CleanupNpc = vendor } },
             game, NoOpAppLogger.Instance, [], [], clock, near, service);
 
@@ -362,9 +362,11 @@ internal static partial class HuntTests
             "去商人和返回各走一次，交易只执行一次。");
         HuntRoutePoint[] centers = [first.Position!.Value, second.Position!.Value];
         CheckGroupRoute(Start, game.Moves[0].Route.Points, centers);
-        CheckGroupRoute(vendor.Position!.Value, game.Moves[1].Route.Points, centers);
-        Check(near.NearObstacles.Count == 2 && near.NearObstacles.All(obstacles =>
-            obstacles?.Blocks(Start, vendor.Position.Value) == true), "去程和回程的规划都收到同一组怪圈。");
+        Check(near.NearObstacles.Count == 2 &&
+            near.NearObstacles[0]?.Blocks(Start, vendor.Position!.Value) == true &&
+            near.NearObstacles[1]?.Blocks(vendor.Position.Value, Start) == false &&
+            game.Moves[1].Route.Points.SequenceEqual([Start]),
+            "去程按怪圈绕路，返程未受攻击时直接回到挂机点。");
     }
 
     internal static void AggressiveGroupDefenseResumesTravel(bool attacksPet)

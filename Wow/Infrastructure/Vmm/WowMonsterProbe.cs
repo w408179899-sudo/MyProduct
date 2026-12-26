@@ -335,7 +335,7 @@ internal static class WowMonsterProbe
             MonsterRank? rank = null;
             try { rank = rankLayout?.Read(obj, template, (address, length) => memory.Read(address, length, fresh: true)); }
             catch (Exception error) when (IsReadIssue(error)) { }
-            return Confirm(new NearbyMonster(id, entry, Name(), point, tapped, level, aggressive, target) { Rank = rank });
+            return Confirm(new NearbyMonster(id, entry, Name(), point, tapped, level, aggressive, target) { Rank = rank, Health = hp, MaxHealth = maximum });
 
             string Name() => ReadName(memory,
                 ReadPointer(memory, template + Offset(Entities, "TemplateBaseNamePointerOffset"), aligned: false));

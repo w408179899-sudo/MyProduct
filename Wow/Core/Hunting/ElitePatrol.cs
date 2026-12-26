@@ -10,7 +10,7 @@ internal sealed class ElitePatrol
     private SkillGameSession? _session;
 
     internal HuntMonsterObstacles Observe(HuntWorld frame, IReadOnlyList<NearbyMonster> units,
-        HuntMonsterObstacles actual, MonsterAvoidanceSettings settings, DateTimeOffset now)
+        HuntMonsterObstacles actual, MonsterAvoidanceSettings settings, DateTimeOffset now, bool includeOrdinary = false)
     {
         if (_session != frame.Session)
         {
@@ -21,7 +21,8 @@ internal sealed class ElitePatrol
         var forecasts = new List<PatrolDirection>();
         foreach (var unit in units)
         {
-            if (!unit.IsElite || unit.Position is not { } point || unit.Id == Guid.Empty || !seen.Add(unit.Id)) continue;
+            if (!(unit.IsElite || includeOrdinary && unit.Aggressive) || unit.Position is not { } point ||
+                unit.Id == Guid.Empty || !seen.Add(unit.Id)) continue;
             if (!_tracks.TryGetValue(unit.Id, out var track)) _tracks[unit.Id] = track = [];
             track.RemoveAll(sample => (now - sample.Time).TotalSeconds > 5);
             var changed = true;
@@ -56,8 +57,10 @@ internal sealed class ElitePatrol
             var vy = (double)(track[^1].Point.Y - track[0].Point.Y);
             var length = Math.Sqrt(vx * vx + vy * vy);
             if (length < 1 || length / seconds > 12) continue;
-            forecasts.Add(new(point, vx / length, vy / length, Math.Min(40, 10 * length / seconds),
-                settings.DangerRadius, settings.FloorTolerance));
+            var high = unit.IsElite || unit.Level - frame.PlayerLevel >= settings.DangerLevelDifference;
+            forecasts.Add(new(point, vx / length, vy / length, Math.Min(40, (high ? 10 : 5) * length / seconds),
+                high ? settings.DangerRadius : settings.LowAggressorRadius, settings.FloorTolerance)
+                { Speed=length/seconds });
         }
         foreach (var id in _tracks.Keys.Where(id => !seen.Contains(id)).ToArray()) _tracks.Remove(id);
         return forecasts.Count == 0 ? actual : actual.WithPatrols(forecasts);
@@ -67,6 +70,18 @@ internal sealed class ElitePatrol
 internal readonly record struct PatrolDirection(HuntRoutePoint Origin, double X, double Y, double Travel,
     decimal Radius, decimal Height)
 {
+    internal double Speed {get;init;}
+    internal bool Approaches(HuntRoutePoint point)
+    {
+        if (Speed<=0 || Math.Abs(point.Z-Origin.Z)>Height) return false;
+        double dx=(double)(point.X-Origin.X),dy=(double)(point.Y-Origin.Y);
+        double along=dx*X+dy*Y;
+        double radius=(double)Radius;
+        if (along<=0 || dx*dx+dy*dy<=radius*radius) return false;
+        double delta=radius*radius-(dx*dx+dy*dy-along*along);
+        return delta>=0 && along-Math.Sqrt(delta)<=8*Speed;
+    }
+
     internal IEnumerable<HuntMonsterCircle> Project()
     {
         var count = (int)Math.Ceiling(Travel / Math.Clamp((double)Radius / 2, 1, 6));

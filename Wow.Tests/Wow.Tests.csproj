@@ -8,6 +8,35 @@
     <PlatformTarget>x64</PlatformTarget>
   </PropertyGroup>
   <ItemGroup>
+    <Compile Include="../Build/TrainHunt/HuntDataset.Areas.cs" Link="HuntDataset.Areas.cs" />
+    <Compile Include="../Build/TrainHunt/HuntDataset.Contacts.cs" Link="HuntDataset.Contacts.cs" />
+    <Compile Include="../Build/TrainHunt/HuntDataset.Approaches.cs" Link="HuntDataset.Approaches.cs" />
+    <Compile Include="../Build/TrainHunt/HuntDataset.Returns.cs" Link="HuntDataset.Returns.cs" />
+    <Compile Include="../Build/TrainHunt/HuntDataset.Respawns.cs" Link="HuntDataset.Respawns.cs" />
+    <Compile Include="../Build/TrainHunt/HuntDataset.FieldReview.cs" Link="HuntDataset.FieldReview.cs" />
+    <Compile Include="../Build/TrainHunt/HuntDataset.Releases.cs" Link="HuntDataset.Releases.cs" />
+    <Compile Include="../Build/TrainHunt/HuntDataset.Balance.cs" Link="HuntDataset.Balance.cs" />
+    <Compile Include="../Build/TrainHunt/HuntDataset.SurveyCost.cs" Link="HuntDataset.SurveyCost.cs" />
+    <Compile Include="../Build/TrainHunt/HuntDataset.cs" Link="HuntDataset.cs" />
+    <Compile Include="../Build/TrainHunt/HuntDataset.Batches.cs" Link="HuntDataset.Batches.cs" />
+    <Compile Include="../Build/TrainHunt/HuntDataset.Replay.cs" Link="HuntDataset.Replay.cs" />
+    <Compile Include="../Build/TrainHunt/HuntDataset.Upgrade.cs" Link="HuntDataset.Upgrade.cs" />
+    <Compile Include="../Build/TrainHunt/HuntDataset.Partitions.cs" Link="HuntDataset.Partitions.cs" />
+    <Compile Include="../Build/TrainHunt/HuntDataset.CycleImpact.cs" Link="HuntDataset.CycleImpact.cs" />
+    <Compile Include="../Build/TrainHunt/HuntDataset.Cycles.cs" Link="HuntDataset.Cycles.cs" />
+    <Compile Include="../Build/TrainHunt/HuntDataset.Readiness.cs" Link="HuntDataset.Readiness.cs" />
+    <Compile Include="../Build/TrainHunt/HuntDataset.Runs.cs" Link="HuntDataset.Runs.cs" />
+    <Compile Include="../Build/TrainHunt/HuntDataset.Collection.cs" Link="HuntDataset.Collection.cs" />
+    <Compile Include="../Build/TrainHunt/HuntDataset.Performance.cs" Link="HuntDataset.Performance.cs" />
+    <Compile Include="../Build/TrainHunt/HuntDataset.PatrolCosts.cs" Link="HuntDataset.PatrolCosts.cs" />
+    <Compile Include="../Build/TrainHunt/HuntDataset.PatrolCombat.cs" Link="HuntDataset.PatrolCombat.cs" />
+    <Compile Include="../Build/TrainHunt/HuntDataset.Patrols.cs" Link="HuntDataset.Patrols.cs" />
+    <Compile Include="../Build/TrainHunt/HuntDataset.Adds.cs" Link="HuntDataset.Adds.cs" />
+    <Compile Include="../Build/TrainHunt/HuntDataset.Combos.cs" Link="HuntDataset.Combos.cs" />
+    <Compile Include="../Build/TrainHunt/HuntDataset.Skills.cs" Link="HuntDataset.Skills.cs" />
+    <Compile Include="../Build/TrainHunt/HuntDataset.Packs.cs" Link="HuntDataset.Packs.cs" />
+    <Compile Include="../Build/TrainHunt/HuntDataset.Chains.cs" Link="HuntDataset.Chains.cs" />
+    <Compile Include="../Build/TrainHunt/HuntDataset.Capacity.cs" Link="HuntDataset.Capacity.cs" />
     <Reference Include="BehaviorEngine">
       <HintPath>..\Build\Dependencies\BehaviorEngine\BehaviorEngine.dll</HintPath>
       <Private>true</Private>

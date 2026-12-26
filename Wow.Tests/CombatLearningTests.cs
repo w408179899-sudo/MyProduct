@@ -29,7 +29,10 @@ internal static partial class RoguePreferenceTests
         var root = new DirectoryInfo(AppContext.BaseDirectory);
         while (root is not null && !File.Exists(Path.Combine(root.FullName, "WOWwow.sln"))) root = root.Parent;
         var wow = Path.Combine(root!.FullName, "Wow");
-        var sources = new[] { "Application/Skills/CombatLearningSession*.cs", "Core/Skills/RogueLearningModel.cs",
+        var sources = new[] { "Application/Hunting/HuntTrainingRecorder.cs", "Core/Hunting/HuntTrainingFrame.cs", "Core/Hunting/HuntLossModel.cs",
+            "Application/Hunting/HuntController.TargetRisk.cs", "Core/Hunting/RetreatPlanner.cs", "Core/Hunting/HuntPressureMonitor.cs",
+            "Core/Hunting/HuntCapacity.cs", "Core/Hunting/HuntPack.cs",
+            "Application/Skills/CombatLearningSession*.cs", "Application/Skills/RecentSkillLoss.cs", "Core/Skills/RogueLearningModel.cs",
             "Core/Hunting/Combat*.cs", "Core/Hunting/BattleTimeline*.cs", "Infrastructure/Paths/CombatLearningStore*.cs" };
         foreach (var source in sources.SelectMany(pattern => Directory.GetFiles(
             Path.Combine(wow, Path.GetDirectoryName(pattern)!), Path.GetFileName(pattern))))
@@ -86,7 +89,7 @@ internal static partial class RoguePreferenceTests
             uint tick=n*1500;
             var frame=start with {GameTick=tick,Effects=new(tick,[new(n,false,null)],[])};
             clock.Now=tick;
-            session.ObserveCombat(frame,new(false));
+            session.RecordPublishedCombat(frame,new(false));
             if(n!=1 && n!=40) continue;
             session.CheckReceipt(frame,true);
             session.OtherStep(frame,1757,"priority");
@@ -130,7 +133,14 @@ internal static partial class RoguePreferenceTests
             var frame=Sample(2,36,55);
             var clock=new BattleTime();
             var sink=new Battles();
-            var learning=new CombatLearningSession(role,sink,new InMemoryAppLogger(),CombatLearningMode.Collect,clock);
+            var learning=new CombatLearningSession(role,sink,new InMemoryAppLogger(),CombatLearningMode.Collect,clock,owner:frame.Session);
+            if (role==4)
+            {
+                var book=new SkillCatalog(1,[new(1757,"PRIVATE_MARKER",false)],
+                    [new(1,false,SkillBarActionKind.Spell,1757,["D1"])]) { Session=frame.Session };
+                var plan=StartupSkillConfiguration.ForClass(new(){Skills=new(){Enabled=true}},4,book);
+                learning.Configure(plan.Skills,book,13);
+            }
             var world=new HuntWorld(frame.Session,new(0,new(1,2,3),DateTimeOffset.UtcNow),HuntLife.Alive,
                 new(frame.Target,36,true,false,Level:12),null,13){PlayerHealth=new(250,300),HasActivePet=role==3};
             learning.Begin(world,new NearbyMonster(frame.Target,123,"PRIVATE_MARKER",Level:12),false);
@@ -138,8 +148,8 @@ internal static partial class RoguePreferenceTests
             var before=frame with {GameTick=100,PlayerHealth=new(250,300),EnemyHealth=new(36,220),
                 Rogue=role==4 ? frame.Rogue : null,ObservedPower=new(power,90,120),
                 Effects=new(100,[new(20,false,3500)],[new(21,true,4000)])};
-            learning.ObserveCombat(before,new(false));
-            learning.ObserveCombat(before with {GameTick=99,Effects=new(99,[],[])},new(false));
+            learning.RecordPublishedCombat(before,new(false));
+            learning.RecordPublishedCombat(before with {GameTick=99,Effects=new(99,[],[])},new(false));
             learning.CheckReceipt(before,true);
             uint spell=role==4 ? 1757u:role==8 ? 133u:role==3 ? 75u:78u;
             learning.OtherStep(before,spell,"priority");
@@ -191,6 +201,10 @@ internal static partial class RoguePreferenceTests
                 using var doc=System.Text.Json.JsonDocument.Parse(input.ReadLine()!);
                 var row=doc.RootElement;
                 var exported=row.GetProperty("Timeline").GetProperty("Observations")[0];
+                if (role==4)
+                    Check(row.GetProperty("Timeline").GetProperty("SkillMode").GetString()=="Enhanced" &&
+                        row.GetProperty("Timeline").GetProperty("Skills")[0].GetProperty("SelectionSource").GetString()=="discovered",
+                        "export skill mode and runtime discovery");
                 Check(row.GetProperty("ClassId").GetInt32()==role &&
                     row.GetProperty("Steps")[0].GetProperty("Rank").GetRawText()==(role==4 ? "2":"null") &&
                     row.GetProperty("Steps")[0].GetProperty("Points").GetRawText()==(role==4 ? "2":"null") &&

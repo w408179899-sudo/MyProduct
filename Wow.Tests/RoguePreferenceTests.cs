@@ -143,6 +143,59 @@ internal static partial class RoguePreferenceTests
             RoguePlanner.Choose(frame, priority ?? Plan.Priority, rules ?? Plan.Rogue, Eager);
     }
 
+    internal static async Task HotbarAsync()
+    {
+        var plan = Plan with { Priority=[new(1766,"脚踢"), new(1776,"凿击"), Finish, Build] };
+        var sample = Sample(1,180,55);
+        var before = sample with { Keys=sample.Keys.Add(1776,"D4").Add(1766,"D6"),
+            TargetDistance=2, PlayerHealth=new(99,100), Rogue=sample.Rogue! with { TargetCast=123 } };
+        var reader = new Reader(before, plan);
+        var keyboard = new HuntTests.RecordingInput();
+        var logger = new InMemoryAppLogger();
+        using var provider = new WowSkillSnapshotProvider(reader, logger, keyboard);
+        var rotation = new SkillRotation(plan, new DmaHuntSession(provider, keyboard, keyboard), logger, huntOpening:true);
+        var published = await provider.ReadAsync(default);
+        Check(RoguePlanner.Choose(published, plan.Priority, plan.Rogue).SpellId == 1766, "kick while casting");
+        reader.Frame = before with { GameTick=101, Rogue=sample.Rogue! with { TargetCast=null } };
+        await rotation.TickAsync(published,default);
+        Check(keyboard.Keys.Count == 0 && (await provider.ReadAsync(default)).Rogue?.TargetCast == 123,
+            "retain prior target cast for display but never authorize kick on a partial recheck");
+        reader.Frame = before with { GameTick=101, Rogue=sample.Rogue };
+        await rotation.TickAsync(published,default);
+        Check(keyboard.Keys.Count == 0, "cast ended before input");
+        async Task Tick(SkillCombatFrame f)
+        {
+            reader.Frame = f;
+            await rotation.TickAsync(await provider.ReadAsync(default),default);
+        }
+        var ready = reader.Frame with { GameTick=102 };
+        await Tick(ready);
+        Check(keyboard.Keys.SequenceEqual(["D4"]), "gouge dispatched");
+        var held = ready with { GameTick=200, Rogue=sample.Rogue! with { Points=2, Energy=10 } };
+        await Tick(held);
+        var recovered = held with { GameTick=2200, Rogue=held.Rogue! with { Energy=75 } };
+        await Tick(recovered);
+        Check(keyboard.Keys.Count == 1, "no damage during control");
+        await Tick(recovered with { GameTick=2400, Rogue=recovered.Rogue! with { Health=160 } });
+        Check(keyboard.Keys.SequenceEqual(["D4","D2"]), "damage ends control");
+        rotation.Reset();
+        await Tick(ready);
+        await Tick(held);
+        await Tick(recovered with { GameTick=4200 });
+        Check(keyboard.Keys.SequenceEqual(["D4","D2","D4","D2"]), "bounded control wait");
+        rotation.Reset();
+        await Tick(ready);
+        await Tick(held);
+        await Tick(recovered with { Target=Guid.NewGuid() });
+        Check(keyboard.Keys.Count==6 && keyboard.Keys.Last()=="D2","control scoped to the target");
+        rotation.Reset();
+        await Tick(ready);
+        await Tick(ready with {GameTick=2000});
+        Check(!rotation.HasPendingAction, "missed gouge must not stall on cooldown");
+        await Tick(ready with {GameTick=2100});
+        Check(keyboard.Keys.Count==8 && keyboard.Keys.Last()=="D2","missed control must not repeat indefinitely");
+    }
+
     internal static async Task RecheckAsync()
     {
         var before = Sample(2, 21, 39) with { Rogue = new(39, 105, 2, 21, 100, false) };
@@ -254,9 +307,9 @@ internal static partial class RoguePreferenceTests
         Check(mixed > 0 && perActor.Max() - perActor.Min() >= 32, "missing within-actor or between-actor diversity");
     }
 
-    private sealed class Reader(SkillCombatFrame before) : IWowSkillObservationSource
+    private sealed class Reader(SkillCombatFrame before, AccountSkillSettings? settings = null) : IWowSkillObservationSource
     {
-        public AccountSkillSettings RogueSkills => Plan;
+        public AccountSkillSettings RogueSkills => settings ?? Plan;
         internal SkillCombatFrame Frame = before;
         internal int Reads;
         public SkillGameSession? GetSession() => Frame.Session;
@@ -265,7 +318,7 @@ internal static partial class RoguePreferenceTests
         public SkillObservation<SkillCombatFrame> ObserveCombat(SkillGameSession scope, CancellationToken token)
         {
             Reads++;
-            return new(Frame, true);
+            return new(Frame, Frame.Rogue is not { TargetCast: null });
         }
     }
 

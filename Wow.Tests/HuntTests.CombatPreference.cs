@@ -108,7 +108,8 @@ internal static partial class HuntTests
                 nav.Direct = (_, p) => p == first.Position;
                 nav.Local = (_, _, _) => null;
             }
-            var bot = new HuntController(SmartSettings, game, log, [], [], clock, nav, actions: engine);
+            var bot = new HuntController(SmartSettings, game, log, [], [], clock, nav, actions: engine)
+                { ApproachTimeoutRandom = new Random(42) };
             var attempts = new List<Guid>();
             game.AuthorizeCandidate = (id, _) =>
             {
@@ -179,7 +180,16 @@ internal static partial class HuntTests
         {
             foreach (var (elapsed, x) in new[] { (5100, 12), (9600, 28) })
             {
-                clock.Advance(elapsed);
+                // Keep publishing movement progress during long travel, as the route follower does.
+                var initialX = game.World.Position.Point.X;
+                int steps = (elapsed + 499) / 500;
+                for (int step = 1; step < steps; step++)
+                {
+                    clock.Advance(elapsed * step / steps - elapsed * (step - 1) / steps);
+                    game.World = game.World with { Position = Position(new(initialX + (x - initialX) * step / steps, 0, 0)) };
+                    Check(await keepMoving(game.World, token), "continuing progress must retain the fallback target");
+                }
+                clock.Advance(elapsed - elapsed * (steps - 1) / steps);
                 game.World = game.World with { Position = Position(new(x, 0, 0)) };
                 decisions.Add(await keepMoving(game.World, token));
                 if (!decisions.Last()) break;

@@ -30,7 +30,7 @@ internal static partial class HuntTests
         };
         var updated = await game.ReadCareFeedbackAsync(Scope, null, rest, token);
         Check(reads == 2 && updated?.Player.Mana?.Current == 78 && updated.Pet?.Health?.Current == 54,
-            "坐地确认应跨次补齐本轮蓝量和宠物血量，不复用旧血量，不等待无关光环。");
+            "等待确认应跨次补齐本轮蓝量和宠物血量，不复用旧血量，不等待无关光环。");
         reader.CareRead = () => throw new IOException("普通观察短读");
         var retained = await provider.ReadCareAsync(token);
         Check(retained.Player.Mana == initial.Player.Mana && retained.Pet?.Health == initial.Pet?.Health,

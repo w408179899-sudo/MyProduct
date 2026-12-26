@@ -61,6 +61,12 @@ internal sealed class RogueFlight
 
 internal sealed partial class CombatLearningSession
 {
+    internal bool FreshOpeningThrow(SkillCombatFrame frame) =>
+        Matches(frame) && !_frozen && _mode==CombatLearningMode.Adaptive && _classId==4 &&
+        _steps is [{ SpellId:2764,Reason:"opening",Feedback:"confirmed",Acknowledged:true,FeedbackMs:int ms } first] &&
+        _timeline.Observations is [{ RetryCount:0,After:not null }] &&
+        Offset-first.OffsetMs-ms is >=0 and <=800;
+
     private RogueFlight _flight = new();
     private bool _openingCompared, _pursuitCompared;
     private (string Stage, string Action, uint Tick, HuntRoutePoint Player)? _moving;
@@ -90,7 +96,7 @@ internal sealed partial class CombatLearningSession
             world.TargetDistance is not > HunterCombatDistance.MeleeReach || world.Target.BlockedByClaim ||
             combat.Rogue is not { Health: > 0 } target || world.Target.Health != target.Health) return false;
         _openingCompared = true;
-        ObserveCombat(combat, style);
+        RecordPublishedCombat(combat, style);
         _state.Distance = world.TargetDistance;
         var distance = world.TargetDistance.Value;
         var travel = _openingStart is { } start ? PathRecordingBuffer.Distance(start.Player, world.Position.Point) : 0;
@@ -171,7 +177,7 @@ internal sealed partial class CombatLearningSession
             _timeline.Retreat = new(combat.GameTick, Offset, target.Health, target.MaximumHealth, distance, _flight.Speed, status);
         if (!canShoot) return false;
         _pursuitCompared = true;
-        ObserveCombat(combat, style);
+        RecordPublishedCombat(combat, style);
         _state.Distance = distance;
         var safe = style.Enabled && style.Opener > 0 && SafeToExperiment(combat);
         var range = distance <= 10 ? 1 : distance <= 18 ? 2 : 3;
@@ -207,7 +213,7 @@ internal sealed partial class CombatLearningSession
             world.PlayerHealth is not { Maximum: > 0 } hp || hp.Below(75) ||
             combat.TargetDistance is not { } range || Math.Abs(distance - range) > .75 ||
             _steps.LastOrDefault() is not { Feedback: "confirmed", Acknowledged: true, Exclusion: null,
-                SpellId: 1752 or 1757 or 2098 or 6760, Builder: > 0 } last ||
+                SpellId: > 0, Builder: > 0 } last || last.SpellId != last.Builder && last.SpellId != last.Finisher ||
             last.MaxHealth != state.MaximumHealth || state.Health > last.Health ||
             last.AfterPoints != state.Points || state.Health > last.AfterHealth ||
             unchecked(tick - last.Tick) is 0 or > 8000 || Offset - last.OffsetMs is <= 0 or > 8000)

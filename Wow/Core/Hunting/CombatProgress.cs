@@ -6,7 +6,9 @@ namespace Wow.Core.Hunting;
 // No runtime handles or account identifiers in this payload. One envelope per role.
 internal sealed class CombatProgress
 {
-    internal static readonly string BaselineVersion = VersionTag();
+    internal static readonly string BuiltInVersion = VersionTag();
+    internal static string BaselineVersion => ModelLibrary.Current?.Manifest.Files.GetValueOrDefault("Combat") is {} hash
+        ? CombatEvolution.Version + "-" + hash[..16] : BuiltInVersion;
 
     private static string VersionTag()
     {
@@ -212,6 +214,7 @@ internal sealed record StageDecision(EvolutionChoice Choice, int AtMs, uint Tick
 internal sealed record CombatSearchOption(uint EntryId, int? Level, bool Aggressive, double? Distance, string Eligibility);
 internal sealed record CharacterSkill(uint Id, string Role, int? EnergyCost, bool Bound, bool Enabled)
 {
+    public string? SelectionSource { get; init; }
     public CombatSkillFacts? Description { get; init; }
     public bool? Learned { get; init; }
     public bool CatalogAvailable { get; init; }
@@ -227,6 +230,7 @@ internal sealed record CombatSkillFacts(string Family, string Target, string? Po
     {
         1752 or 1757 => new("builder","hostile","increase","action",null,null,"RoguePlanner/feedback"),
         2098 or 6760 => new("finisher","hostile","consume","action",null,null,"RoguePlanner/feedback"),
+        14251 => new("riposte","hostile",null,"action",null,null,"RoguePlanner/feedback"),
         2764 => new("throw","hostile",null,"opening",true,true,"SkillRotation/OpeningSkills"),
         6603 => new("swing","hostile",null,"melee",null,null,"MeleeStart"),
         _ => null
@@ -244,6 +248,7 @@ internal sealed partial class BattleTimeline
     public bool HighHistoricalLoss { get; set; }
     public int ObstructedFrames { get; set; }
     public long? InRangeMs { get; set; }
+    public string? SkillMode { get; set; }
     public CharacterSkill[] Skills { get; set; } = [];
     public long Publication { get; set; }
     public int Nearby { get; set; }

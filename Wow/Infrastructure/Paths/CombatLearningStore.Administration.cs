@@ -160,6 +160,7 @@ internal sealed partial class CombatLearningStore
                 delete.CommandText = """
                     DELETE FROM Battles WHERE BattleId IN (SELECT BattleId FROM CombatTimeline WHERE Scope=$scope);
                     DELETE FROM CombatTimeline WHERE Scope=$scope;
+                    DELETE FROM HuntFrames WHERE Scope=$scope;
                     DELETE FROM RogueHistory WHERE Scope=$history;
                     """;
                 delete.Parameters.AddWithValue("$scope", key);

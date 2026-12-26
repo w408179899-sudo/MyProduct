@@ -75,7 +75,8 @@ internal sealed partial class CombatLearningStore
                     {
                         Format="combat-training-v2", BattleId=Guid.Parse(rows.GetString(0)),
                         ExportVersion=version,
-                        BaselineVersion=rows.GetString(12)==CombatProgress.BaselineVersion ? CombatProgress.BaselineVersion : null,
+                        BaselineVersion=rows.GetString(12)==(rogue?CombatProgress.BaselineVersion:CombatProgress.BuiltInVersion)
+                            ? rows.GetString(12) : null,
                         Policy=t?.Version==CombatEvolution.Version ? CombatEvolution.Version : null,
                         EndedAt=rows.GetInt64(1), ClassId=rows.GetInt32(2),
                         PlayerLevel=rows.IsDBNull(3)?(int?)null:rows.GetInt32(3), EntryId=rows.GetInt64(4),
@@ -95,14 +96,14 @@ internal sealed partial class CombatLearningStore
                         }),
                         Timeline=t is null ? null : new
                         {
-                            t.ObservationVersion,t.InitialTargetHealth,t.EnemyRank,t.PetActive,t.PetAttacking,
+                            SkillMode=Code(t.SkillMode),t.ObservationVersion,t.InitialTargetHealth,t.EnemyRank,t.PetActive,t.PetAttacking,
                             t.Effects,t.Observations,t.TravelYards,t.InRangeMs,t.ObstructedFrames,
                             GearGroup=Group(t.Equipment),SkillsGroup=Group(t.Loadout),
                             t.Complete,t.AddedEnemy,t.Aggressive,t.Nearby,t.InitialHealth,t.MaximumHealth,
                             t.FinalHealth,t.HealthLoss,t.SearchMs,t.SelectionMs,t.CycleMs,t.PostMs,t.CareMs,
                             t.LootMs,t.WaitMs,t.PursuitMs,t.PursuitYards,Exclusion=Code(t.Exclusion),
                             Skills=t.Skills.Select(s=>new {s.Id,Rank=Rank(s.Id),s.EnergyCost,Bound=s.CatalogAvailable ? s.Bound : (bool?)null,s.Enabled,s.Learned,
-                                s.CatalogAvailable,Family=Code(s.Description?.Family)}),
+                                s.CatalogAvailable,SelectionSource=Code(s.SelectionSource),Family=Code(s.Description?.Family)}),
                             Actions=t.Actions.Select(a=>new
                             {
                                 DecisionGroup=Group(a.Choice.Context),Stage=Code(a.Choice.Stage),Baseline=Option(a.Choice.Baseline,a.Choice.Stage),
@@ -144,11 +145,13 @@ internal sealed partial class CombatLearningStore
     private static string? Code(string? value) => value switch
     {
         null => null,
+        "Manual" or "Enhanced" or "Automatic" or "disabled" or "discovered" or "configured" or
+        "observe" or "unbound" or "riposte" or "Riposte" or "Shank" or "Slice" or
         "confirmed" or "kill_pending" or "no_effect" or "pending" or "blocked" or "aborted" or
         "planned" or "expired" or "kill" or "death" or "claimed" or "interrupted" or "cancelled" or
         "stalled" or "unsafe_area" or "defense_or_contest" or "deferred_defense" or "additional_attacker" or
         "input_unacknowledged" or "opening" or "target" or "approach" or "pursuit" or "melee" or
-        "wait" or "sequence" or "throw" or "chase" or "strike" or "brief_wait" or "trial" or "control" or
+        "wait" or "sequence" or "closer" or "throw" or "chase" or "strike" or "brief_wait" or "trial" or "control" or
         "builder" or "finisher" or "swing" or "priority" or "defense_switch" or "elite" or "pet" or
         "retry_out_of_order" or "stale_feedback" or "missing_rogue_state" or "combination_throw" or "finishing_throw" or "equipment_changed" or "session_changed" or
         "build" or "finish" or "near" or "far" or "Build" or "Finish" or "execute" or "learned_sequence" or
@@ -161,6 +164,7 @@ internal sealed partial class CombatLearningStore
 
     private static string? Option(string? value,string stage)
     {
+        if (stage=="closer" && value is {Length:16} && value.All(char.IsAsciiHexDigitUpper)) return value;
         if (stage=="sequence" && uint.TryParse(value,out var spell) && spell>0)
             return spell.ToString(System.Globalization.CultureInfo.InvariantCulture);
         if (stage is "target" or "approach" && value?.StartsWith("type_",StringComparison.Ordinal)==true &&

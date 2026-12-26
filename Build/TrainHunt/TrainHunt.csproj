@@ -1,0 +1,24 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net8.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="../../Wow/Core/Hunting/HuntTrainingFrame.cs" Link="HuntTrainingFrame.cs" />
+    <Compile Include="../../Wow/Core/Hunting/HuntClearance.cs" Link="HuntClearance.cs" />
+    <Compile Include="../../Wow/Core/Hunting/HuntPatrol.cs" Link="HuntPatrol.cs" />
+    <Compile Include="../../Wow/Core/Hunting/HuntRespawn.cs" Link="HuntRespawn.cs" />
+    <Compile Include="../../Wow/Core/Hunting/HuntPlace.cs" Link="HuntPlace.cs" />
+    <Compile Include="../../Wow/Core/Hunting/HuntPack.cs" Link="HuntPack.cs" />
+    <Compile Include="../../Wow/Core/Hunting/HuntCapacity.cs" Link="HuntCapacity.cs" />
+    <Compile Include="../../Wow/Core/Hunting/HuntLossModel.cs" Link="HuntLossModel.cs" />
+    <Compile Include="../../Wow.Runtime/Infrastructure/Diagnostics/FileLogCodec.cs" Link="FileLogCodec.cs" />
+    <Compile Include="../../Wow.Runtime/Infrastructure/Diagnostics/FileLogCompactor.cs" Link="FileLogCompactor.cs" />
+    <EmbeddedResource Include="../../Wow.Runtime/Infrastructure/Diagnostics/FileLogSymbols.v1.json"
+                      LogicalName="Wow.Infrastructure.Diagnostics.FileLogSymbols.v1.json" />
+    <PackageReference Include="Microsoft.Data.Sqlite.Core" Version="10.0.12" />
+    <PackageReference Include="SQLitePCLRaw.bundle_e_sqlite3" Version="2.1.12" />
+  </ItemGroup>
+</Project>

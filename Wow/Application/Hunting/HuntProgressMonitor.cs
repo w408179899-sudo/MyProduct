@@ -17,6 +17,26 @@ internal sealed class HuntProgressMonitor(TimeProvider clock)
     private readonly object _gate = new();
     private long _since = clock.GetTimestamp();
     private long? _uiRecoveryStart;
+    private long? _taxiPlanningStart;
+    private TimeSpan _taxiPlanningLimit;
+
+    internal void SetTaxiPlanningBudget(int? milliseconds)
+    {
+        lock (_gate)
+        {
+            if (milliseconds is int ms)
+            {
+                _taxiPlanningStart = clock.GetTimestamp();
+                _taxiPlanningLimit = TimeSpan.FromMilliseconds(ms);
+            }
+            else if (_taxiPlanningStart is long start)
+            {
+                // Exclude planning time from movement inactivity while retaining publication deadlines.
+                _since += clock.GetTimestamp() - Math.Max(_since, start);
+                _taxiPlanningStart = null;
+            }
+        }
+    }
 
     internal void SetUiRecovery(bool active)
     {
@@ -231,7 +251,8 @@ internal sealed class HuntProgressMonitor(TimeProvider clock)
             }
             if (_uiRecoveryStart is { } started && clock.GetElapsedTime(started) < TimeSpan.FromSeconds(70))
                 return HuntRecoveryAction.None;
-            var elapsed = clock.GetElapsedTime(_since);
+            var elapsed = _taxiPlanningStart is long planning && clock.GetElapsedTime(planning) < _taxiPlanningLimit
+                ? TimeSpan.Zero : clock.GetElapsedTime(_since);
             var worldAge = _world.Age(clock);
             var monsterAge = _monsters.Age(clock);
             var age = worldAge >= monsterAge ? worldAge : monsterAge;

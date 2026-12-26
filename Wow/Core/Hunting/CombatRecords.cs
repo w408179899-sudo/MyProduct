@@ -17,6 +17,11 @@ internal sealed record CombatRecord(Guid BattleId, DateTimeOffset EndedAt, byte 
 internal sealed record CombatStep(int OffsetMs, uint Tick, long Health, long MaxHealth, int Energy, int Points,
     uint Builder, uint Finisher, uint Baseline, uint Suggested, uint SpellId, string Reason, string Feedback)
 {
+    // Stable model vocabulary. Builder and Finisher are assigned from the learned skill names.
+    // Never send these model labels to the keyboard.
+    internal const uint BuilderLabel = 1757, FinisherLabel = 6760;
+    internal uint TrainingSpell => SpellId == 0 ? 0 : SpellId == Builder ? BuilderLabel :
+        SpellId == Finisher ? FinisherLabel : SpellId;
     public uint[] Candidates { get; init; } = [];
     public bool? Acknowledged { get; init; }
     public long? PlayerHealth { get; init; }

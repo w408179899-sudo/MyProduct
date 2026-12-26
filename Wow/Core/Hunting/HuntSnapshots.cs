@@ -1,3 +1,4 @@
+using System.Collections.Immutable;
 using Wow.Core.Accounts;
 using Wow.Core.Paths;
 using Wow.Core.Skills;
@@ -32,6 +33,7 @@ internal sealed record HuntTarget(Guid Id, long Health, bool Eligible, bool Loot
     int? Level = null, bool Defending = false)
 {
     public string? Name { get; init; }
+    internal long? MaximumHealth { get; init; }
     internal bool BlockedByClaim { get; init; }
 }
 internal sealed record HuntPetCombat(Guid Pet, Guid Target, bool InCombat = true)
@@ -65,10 +67,12 @@ internal sealed record HuntWorld(SkillGameSession Session, RoutePosition Positio
     public IReadOnlyList<HuntPetCombat> LocalPets { get; init; } = [];
     internal PetRecoveryKeys PetKeys { get; init; }
     public bool HasActivePet { get; init; }
+    internal PetVitals? ObservedPets { get; init; }
     public bool PlayerCastingOrChanneling { get; init; }
     public CareResource? PlayerMana { get; init; }
     public CareResource? PlayerHealth { get; init; }
     public bool? PlayerInCombat { get; init; }
+    internal bool PeaceConfirmed { get; init; }
     internal double? ForwardYaw { get; init; }
     internal bool? OnTaxi { get; init; }
     internal bool MeetsPetLevelRequirement => PlayerLevel is >= PetMinimumLevel;
@@ -91,7 +95,14 @@ internal sealed record HuntWorld(SkillGameSession Session, RoutePosition Positio
 internal sealed record HuntContact(Guid Id, HuntRoutePoint Position, Guid? Target);
 internal sealed record HuntMonsters(SkillGameSession Session, IReadOnlyList<NearbyMonster> Units)
 {
+    public bool Incomplete { get; init; }
     public IReadOnlyList<HuntContact> Contacts { get; init; } = [];
+    internal ImmutableHashSet<Guid> InheritedFactions { get; init; } = ImmutableHashSet<Guid>.Empty;
+    internal ImmutableHashSet<Guid> InheritedTargets { get; init; } = ImmutableHashSet<Guid>.Empty;
+    internal ImmutableHashSet<Guid> CarriedUnits { get; init; } = ImmutableHashSet<Guid>.Empty;
+    internal long Publication { get; init; }
+    internal string? SurveyIssue => Incomplete ? (Contacts.Count > 0 ? "both" : "partial") :
+        Contacts.Count > 0 ? "contacts" : null;
 }
 internal sealed record HuntRevivalSurvey(SkillGameSession Session, IReadOnlyList<NearbyMonster> Units,
     IReadOnlyList<HuntContact> Contacts);
@@ -118,9 +129,17 @@ internal sealed record HuntLoot(SkillGameSession Session, RoutePosition Position
 internal delegate bool ShotGuard(HuntWorld world, MonsterView? view, HuntRoutePoint target, CancellationToken token);
 internal sealed record MonsterView(CameraProjection Camera, System.Drawing.Rectangle Bounds);
 
+internal sealed record PackSignal(HuntWorld World,Guid Generation,long Publication,HuntMonsters Survey,PackEvidence Evidence);
+internal sealed record ChainSignal(HuntWorld World,Guid Generation,long Publication,Guid Battle,double CapacityRisk,double FinishRisk);
+
 internal interface IHuntSession : ISkillCombatSession
 {
     long LastWorldVersion => 0;
+    Guid WorldGeneration => Guid.Empty;
+    CombatPressure? CurrentPressure => null;
+    ClearanceChoice? CaptureClearance(HuntWorld world,long survey,long observed,TargetChoice pick,Guid[] candidates)=>null;
+    PackSignal? CurrentPack => null;
+    ChainSignal? CurrentChain => null;
     Task RecoverCharacterAsync(SkillGameSession expected, CancellationToken token) => Task.CompletedTask;
     Task RunStepAsync(Func<CancellationToken, Task> step, CancellationToken token) => step(token);
     Task<MonsterView?> ReadMonsterViewAsync(SkillGameSession session, CancellationToken token) =>

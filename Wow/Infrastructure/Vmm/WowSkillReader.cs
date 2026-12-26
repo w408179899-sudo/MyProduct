@@ -27,6 +27,9 @@ internal sealed partial class WowSkillReader(WowReadOnlyVmm vmm, bool contest = 
     public AccountSkillSettings? RogueSkills { get; private set; }
     private uint[] _sliceIds = [];
     private bool _hunterAttack;
+    private bool _watchTargetCast;
+    private HashSet<uint> _chaseUtilities = [];
+    private HashSet<uint> _effectUtilities = [];
     private uint[] _configured = [];
     private WowCombatBindings _combatBindings = new();
     private HashSet<uint> _hunterMelee = [];
@@ -42,6 +45,7 @@ internal sealed partial class WowSkillReader(WowReadOnlyVmm vmm, bool contest = 
     private WowSkillRanges _ranges = null!;
     private WowHuntLayout? _combatLifeLayout;
     internal bool ReadPlayerCombat { get; set; }
+    internal bool EnableRetreat { get; init; }
 
     internal void ConfigureAutomation(AccountAutomationSettings automation)
     {
@@ -50,7 +54,8 @@ internal sealed partial class WowSkillReader(WowReadOnlyVmm vmm, bool contest = 
         freeHunt = hunt;
         contest = !hunt || automation.ContestMonster;
         checkPetSummon = hunt && automation.HunterEnabled;
-        ReadPlayerCombat = hunt && automation.KeepRightMouseDown && automation.ReleaseRightInCombat;
+        ReadPlayerCombat = hunt && (automation.KeepRightMouseDown && automation.ReleaseRightInCombat ||
+            EnableRetreat && automation.Mode == HuntMode.Free);
         limitHuntSkillReach = hunt;
         attackLimit = automation.AttackLimit;
         observeCombatLife = !hunt;
@@ -65,6 +70,11 @@ internal sealed partial class WowSkillReader(WowReadOnlyVmm vmm, bool contest = 
     {
         var settings = automation.Skills.ForAttack();
         RogueSkills = settings.Enabled && settings.Rogue.Enabled && !automation.HunterEnabled ? settings : null;
+        _chaseUtilities = RogueSkills?.Priority.Where(s => RoguePlanner.Identify(s) is RogueAction.Sprint or RogueAction.Escape)
+            .Select(s => s.SpellId).ToHashSet() ?? [];
+        _effectUtilities = RogueSkills?.Priority.Where(s => RoguePlanner.Identify(s) is RogueAction.Escape or RogueAction.Expose)
+            .Select(s => s.SpellId).ToHashSet() ?? [];
+        _watchTargetCast = RogueSkills?.Priority.Any(s => RoguePlanner.Identify(s) is RogueAction.Kick or RogueAction.Gouge) == true;
         _sliceIds = RogueSkills?.Priority.Where(skill => RoguePlanner.Identify(skill) == RogueAction.Slice)
             .Select(skill => skill.SpellId).ToArray() ?? [];
         if (_sliceIds.Length != 0) _sliceIds = _sliceIds.Append(5171u).Append(6774u).Distinct().ToArray();
@@ -75,7 +85,7 @@ internal sealed partial class WowSkillReader(WowReadOnlyVmm vmm, bool contest = 
         var ids = automation.UsesHunterMelee ? _hunterRanged.Concat(_hunterMelee) :
             settings.Priority.Concat(settings.Opening).Select(skill => skill.SpellId);
         _hunterAttack = automation.AutoHuntEnabled && automation.HunterEnabled;
-        if (RogueSkills is not null) ids = settings.Priority.Where(skill => RoguePlanner.Identify(skill) != RogueAction.Unknown)
+        if (RogueSkills is not null) ids = settings.Priority
             .Select(skill => skill.SpellId)
             .Concat(settings.OpeningEnabled ? settings.Opening.Select(skill => skill.SpellId) : []);
         if (_hunterAttack) ids = ids.Append(MeleeStart.Spell);
@@ -279,9 +289,11 @@ internal sealed partial class WowSkillReader(WowReadOnlyVmm vmm, bool contest = 
         var layout = _memory.Layout;
         var now = ReadUInt32LittleEndian(_memory.Relative(layout.GameClock, 4));
         var selector = _memory.Relative(layout.SelectedTarget, 20);
+        var verifyEffects = inputSpellId is { } requested && _effectUtilities.Contains(requested);
         var units = _units.Read(session, token, contest, _huntSession == session ? _hunt : null,
             _huntSession == session ? _petCombat : null, RogueSkills is not null ? now : null, _sliceIds,
-            RecordCombatDetails && _huntSession == session ? now : null, inputSpellId is null);
+            verifyEffects || _effectUtilities.Count > 0 || RecordCombatDetails && _huntSession == session ? now : null,
+            inputSpellId is null, _watchTargetCast, verifyEffects);
         var cooldowns = ReadCooldowns(token);
         var page = default((int Page, bool Special));
         byte[] requirements = [], resources = [];
@@ -312,7 +324,7 @@ internal sealed partial class WowSkillReader(WowReadOnlyVmm vmm, bool contest = 
                         Require(DecodeAction(action) == (SkillBarActionKind.Spell, id), "盗贼技能栏位已变化。");
                     }
                 }
-                if (_hunterAttack && id == MeleeStart.Spell)
+                if ((_hunterAttack || RogueSkills is not null) && id == MeleeStart.Spell)
                 {
                     if (units.Distance <= MeleeStart.Reach && requirements.Length != 0 && slots is { Length: > 0 } bound)
                     {
@@ -368,7 +380,8 @@ internal sealed partial class WowSkillReader(WowReadOnlyVmm vmm, bool contest = 
                 }
                 if (checkOpeningRange && !hotkeyInRange.HasValue) rangeVerified = false;
                 if (hunterShot && !rangeVerified) checkShot = true;
-                actions.Add(new(id, melee, slots, range, rangeVerified, opening, alsoRanged, hotkeyInRange, checkShot, checkOpeningRange));
+                actions.Add(new(id, melee, slots, range, rangeVerified, opening, alsoRanged, hotkeyInRange, checkShot, checkOpeningRange)
+                { ChaseUtility = _chaseUtilities.Contains(id) });
             }
             Require(ReadPage() == page, "战斗动作页在读取期间变化。");
             if (difficulty is { } before)
