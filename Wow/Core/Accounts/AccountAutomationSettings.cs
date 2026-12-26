@@ -65,6 +65,7 @@ internal sealed record AccountAutomationSettings
     public bool EnableLoot { get; init; } = true;
     public Wow.Core.Input.MouseMotionSettings MouseMotion { get; init; } = new();
     public MonsterSnapSettings MonsterSnap { get; init; } = new();
+    public bool UseMiddleMouse { get; init; }
     public bool KeepRightMouseDown { get; init; } = true;
     public bool ReleaseRightInCombat { get; init; } = true;
     public AutoEquipSettings AutoEquip { get; init; } = new();

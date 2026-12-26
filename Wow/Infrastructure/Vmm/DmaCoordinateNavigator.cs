@@ -98,6 +98,7 @@ internal sealed class DmaCoordinateNavigator(DmaGameSnapshotReader snapshots, Dm
             var address = binding.KmBox;
             using var input = new KmBoxNetKeyboardInput(new() { IpAddress = address.IpAddress, Port = address.Port, Mac = address.Mac }) { Motion = account.Automation.MouseMotion };
             var game = new DmaHuntSession(provider, input, input, cameraCalibration: request.CameraCalibration ?? account.Automation.CameraCalibration,
+                useMiddleMouse: account.Automation.UseMiddleMouse,
                 logger: log, movementProgress: movementProgress, pointMouseMovement: account.PointMouseMovement);
             var start = await ReadPointWorldAsync(game, exclusive).ConfigureAwait(false);
             request.EnsureStart(start.Position);
@@ -107,10 +108,11 @@ internal sealed class DmaCoordinateNavigator(DmaGameSnapshotReader snapshots, Dm
             var initial = TaxiStation.RequiresOrgrimmarFlight(start.Position, request.Destination)
                 ? null : new Lazy<CoordinateRoute?>(() => FindGround(start.Position, exclusive));
             var reportedFlight = false;
-            var end = await DmaPointTaxi.BeforeGroundWalkAsync("coordinate_navigation", game, game, navigation, start,
+            var tower = StormwindMageTower.NeedsPortal(start.Position, request.Destination, request.ServiceArrival);
+            var end = tower ? start : await DmaPointTaxi.BeforeGroundWalkAsync("coordinate_navigation", game, game, navigation, start,
                 request.Destination, request.Arrival, account.Automation.Maintenance.Normalize().TaxiDistanceThreshold,
                 null, log, exclusive, ReportFlight, releaseInput: true, deferredGround: initial).ConfigureAwait(false);
-            if (end.Position.Point == start.Position.Point)
+            if (!tower && end.Position.Point == start.Position.Point)
             {
                 if (initial is { IsValueCreated: true }) preparedGround = (start.Position, initial);
                 return false;
@@ -121,10 +123,37 @@ internal sealed class DmaCoordinateNavigator(DmaGameSnapshotReader snapshots, Dm
             var walkToken = walking.Token;
             try
             {
+                if (tower)
+                {
+                    stage = "tower_entrance";
+                    var upper = navigation.PlanTowerEntrance(start.Position, walkToken)
+                        ?? throw new InvalidOperationException("无法规划到暴风城法师塔上层入口。");
+                    progress.Report(new("前往法师塔上层传送门", upper));
+                    var confirmed = await ReadPointWorldAsync(game, walkToken).ConfigureAwait(false);
+                    if (!StillMoving(confirmed) || confirmed.Position.MapId != 0 ||
+                        PathRecordingBuffer.Distance(confirmed.Position.Point, upper.Start) > .75)
+                        throw new InvalidOperationException("法师塔路线起点已变化。");
+                    var move = await game.MoveAsync(confirmed, upper.ToWalkRequest(),
+                        (frame, _) => Task.FromResult(StillMoving(frame) && frame.Position.MapId == 0 &&
+                            frame.Position.Point.Z > 75), walkToken).ConfigureAwait(false);
+                    stage = "tower_transition";
+                    var wait = Stopwatch.StartNew();
+                    while (true)
+                    {
+                        end = await ReadPointWorldAsync(game, walkToken).ConfigureAwait(false);
+                        if (!StillMoving(end) || end.Position.MapId != 0)
+                            throw new InvalidOperationException("法师塔换层期间角色状态变化。");
+                        if (StormwindMageTower.Landed(end.Position)) break;
+                        if (move != HuntMove.Arrived || !StormwindMageTower.InTrigger(end.Position.Point) ||
+                            wait.Elapsed >= TimeSpan.FromSeconds(5))
+                            throw new InvalidOperationException("未确认进入法师塔下层，移动已停止。");
+                        await Task.Delay(100, walkToken).ConfigureAwait(false);
+                    }
+                }
                 var retries = new WalkReplans();
                 while (true)
                 {
-                    var route = Plan(end.Position, walkToken, taxiLeg: true);
+                    var route = Plan(end.Position, walkToken, taxiLeg: !tower);
                     if (route.Waypoints.Count == 0) return true;
                     var current = await ReadPointWorldAsync(game, walkToken).ConfigureAwait(false);
                     if (!StillMoving(current) || PathRecordingBuffer.Distance(current.Position.Point, route.Start) > 0.75)

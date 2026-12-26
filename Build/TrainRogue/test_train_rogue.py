@@ -112,6 +112,9 @@ class TrainerTest(unittest.TestCase):
             self.assertEqual(r["StepGroups"]["aboveTwentyPercent"],1)
             self.assertEqual(sum(r["StepGroups"].values()),r["Steps"])
             self.assertEqual(r["WindowCoverage"]["Samples"],2)
+            self.assertEqual(r["WithinThird"],3)
+            self.assertEqual(r["RelativeCoverage"]["Samples"],3)
+            self.assertTrue(any(group["MaxMaximum"]==199 for group in r["TrainingCoverage"]["Groups"]))
 
     def test_sequence_compare_independent_customers(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -555,7 +558,10 @@ class TrainerTest(unittest.TestCase):
             report=inspect("--baseline-coverage",result)
             self.assertEqual(report.returncode,0,report.stderr)
             stats=json.loads(report.stdout)
-            self.assertEqual((stats["MinimumPerAction"],stats["SupportedGroups"],len(stats["Groups"])),(8,0,8))
+            self.assertEqual((stats["MinimumPerAction"],stats["SupportedGroups"],len(stats["Groups"])),(8,0,160))
+            self.assertEqual([sum(g["MaxMaximum"]==limit for g in stats["Groups"])
+                              for limit in [199,399,599,799,999,10000000]],[12,16,24,28,32,48])
+            self.assertEqual(sum(g["BuildCount"] for g in stats["Groups"]),2)
             self.assertEqual((stats["Groups"][0]["BuildShortfall"],stats["Groups"][0]["FinishShortfall"]),(6,8))
             self.assertNotEqual(inspect("--baseline-audit",result,archive).returncode,0)
             self.assertNotEqual(inspect("--baseline-audit",result,archive,"--later").returncode,0)

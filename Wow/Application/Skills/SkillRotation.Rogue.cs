@@ -127,6 +127,7 @@ internal sealed partial class SkillRotation
         }
         var mayAdvise = allowed is null && _rogueMisses is null;
         var preferences = CombatStyle with { SpentUtility = _spentUtility };
+        if (Learning is { } learning) preferences = learning.GuardUtility(frame, preferences);
         var style = mayAdvise ? Learning?.Propose(frame, _attack, preferences) ?? preferences : preferences;
         var decision = RoguePlanner.Choose(frame, _attack.Priority, _attack.Rogue, style);
         if (_rogueMisses is { Count: >= MaximumPresses } limit &&

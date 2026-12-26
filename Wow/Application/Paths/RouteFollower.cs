@@ -23,7 +23,7 @@ internal sealed partial class RouteFollower(
     private static readonly TimeSpan StuckTime = TimeSpan.FromMilliseconds(2500);
     private readonly TimeProvider _clock = clock ?? TimeProvider.System;
     private volatile bool _forward;
-    internal bool HasForwardInput => _forward && _cameraInput.RightDown;
+    internal bool HasForwardInput => _forward && (_cameraInput.UseMiddleMouse || _cameraInput.RightDown);
 
     public async Task ExecuteAsync(RouteExecutionRequest request, CancellationToken token)
     {
@@ -325,7 +325,7 @@ internal sealed partial class RouteFollower(
                         // The user's direct-chase setting remains the upper bound (zero
                         // keeps precision alignment). Planned links have no chase angle.
                         if (motion is not { Mode: "rolling_start" }) startAngle = Math.Min(startAngle, 1);
-                        else if (chaseAngle is null && Math.Abs(errors.Pitch) <= _drag.PitchTolerance)
+                        else if (chaseAngle is null)
                             startAngle = SmoothSteering.ApproachStartAngle;
                     }
                     var restartAngle = Math.Max(startAngle, _drag.RestartYawThreshold);
@@ -340,10 +340,13 @@ internal sealed partial class RouteFollower(
                     }
                     if (!_forward)
                     {
-                        var capture = !_cameraInput.RightDown;
-                        await EnsureRightMouseDownAsync(token).ConfigureAwait(false);
                         var quickTurn = approachStart && motion is { Mode: "turn_start" or "rolling_start" } &&
                             chaseAngle != 0 && Math.Abs(errors.Yaw) > Math.Max(1, startAngle);
+                        var turnInPlace = quickTurn || retreating && Math.Abs(errors.Yaw) > 2.5;
+                        var align = !retreating && (startAngle > 0 ? Math.Abs(errors.Yaw) > startAngle : restart || Math.Abs(errors.Yaw) > _drag.PathYawTolerance);
+                        var capture = !_cameraInput.RightDown;
+                        if (!_cameraInput.UseMiddleMouse || turnInPlace || align)
+                            await EnsureRightMouseDownAsync(token).ConfigureAwait(false);
                         if (quickTurn && capture)
                         {
                             // Let the game acquire the drag and recheck the target before
@@ -352,7 +355,7 @@ internal sealed partial class RouteFollower(
                             pose = await ReadTurnPoseAsync(map, token).ConfigureAwait(false);
                             continue;
                         }
-                        if (quickTurn || retreating && Math.Abs(errors.Yaw) > 2.5)
+                        if (turnInPlace)
                         {
                             // A precision turn can take longer than a moving pack takes
                             // to close the gap. Recheck the published pose after each batch.
@@ -386,7 +389,7 @@ internal sealed partial class RouteFollower(
                             if (Math.Abs(observed) < .2 || quickTurn && observed * errors.Yaw < 0) throw new RouteHazardException();
                             continue;
                         }
-                        if (!retreating && (startAngle > 0 ? Math.Abs(errors.Yaw) > startAngle : restart || !WithinTurnTolerance(errors, _drag.PathYawTolerance)))
+                        if (align)
                         {
                             var tolerance = Math.Min(_drag.TurnYawTolerance, _drag.PathYawTolerance);
                             var turnStarted = _clock.GetTimestamp();
@@ -408,9 +411,14 @@ internal sealed partial class RouteFollower(
                         var remaining = Distance(pose.Position.Point, target);
                         if (remaining <= reach)
                             continue;
+                        if (_cameraInput.UseMiddleMouse && _cameraInput.RightDown)
+                            await ReleaseRightAsync(token).ConfigureAwait(false);
                         _forward = true;
                         lastReadStarted = null;
-                        Check(await input.KeyDownAsync("W", token).ConfigureAwait(false), "按下 W");
+                        if (_cameraInput.UseMiddleMouse)
+                            Check(await input.MouseDownAsync(InputMouseButton.Middle, token).ConfigureAwait(false), "按下鼠标中键");
+                        else
+                            Check(await input.KeyDownAsync("W", token).ConfigureAwait(false), "按下 W");
                         if (jumpPending)
                         {
                             Check(await input.PressKeyAsync("Space", TimeSpan.FromMilliseconds(55), token).ConfigureAwait(false), "按下空格");
@@ -431,6 +439,7 @@ internal sealed partial class RouteFollower(
                                 ? AngleErrors(pose, lead).Yaw : errors.Yaw;
                             if (Math.Abs(yaw) > Math.Min(1, request.CombatYawTolerance) && distance > reach)
                                 await SteerAsync(Math.Clamp(yaw * .82, -21, 21), token).ConfigureAwait(false);
+                            await AdjustMovingPitchAsync(errors.Pitch, token).ConfigureAwait(false);
                         }
                         else if (steering is not null && motion is { } control)
                         {
@@ -442,17 +451,22 @@ internal sealed partial class RouteFollower(
                                 await SteerAsync(step, token).ConfigureAwait(false);
                                 steering.Corrected();
                             }
+                            await AdjustMovingPitchAsync(errors.Pitch, token).ConfigureAwait(false);
                         }
                         else if (chaseAngle.HasValue || distance > _drag.DisableMovingAdjustmentDistance)
                         {
                             var movingTolerance = chaseAngle.HasValue ? request.CombatYawTolerance : _drag.MovingYawTolerance;
                             (pose, crossedDuringAdjustment) = await TraceTurnAsync("moving", target,
-                                () => AdjustWhileMovingAsync(pose, target, reach, map, precise, checkHeight, restartAngle, movingTolerance, chaseAngle.HasValue, token), _ => true, pose)
+                                () => AdjustWhileMovingAsync(pose, target, reach, map, precise, checkHeight, restartAngle, movingTolerance, token), _ => true, pose)
                                 .ConfigureAwait(false);
                             current = pose.Position.Point;
                             var remaining = Distance(current, target);
                             if (crossedDuringAdjustment || remaining <= reach ||
                                 Math.Abs(AngleErrors(pose, target).Yaw) > restartAngle) continue;
+                        }
+                        else
+                        {
+                            await AdjustMovingPitchAsync(errors.Pitch, token).ConfigureAwait(false);
                         }
                         var now = _clock.GetTimestamp();
                         if (Distance(current, progressPoint) >= 0.5)
@@ -611,18 +625,17 @@ internal sealed partial class RouteFollower(
     }
 
     private async Task<(RouteFollowPose Pose, bool CrossedWaypoint)> AdjustWhileMovingAsync(RouteFollowPose pose, HuntRoutePoint target,
-        double reach, uint map, bool precise, bool checkHeight, double restartAngle, double yawTolerance, bool chasing, CancellationToken token)
+        double reach, uint map, bool precise, bool checkHeight, double restartAngle, double yawTolerance, CancellationToken token)
     {
-        const int maxStepCounts = 3;
         var errors = AngleErrors(pose, target);
         var remainingX = Math.Abs(errors.Yaw) > yawTolerance
             ? Math.Abs(DragX(errors.Yaw / 2, _drag.YawPixelsPerDegree, false)) : 0;
         var remainingY = Math.Abs(errors.Pitch) > _drag.PitchTolerance
             ? Math.Abs(DragY(errors.Pitch / 2, _drag.PitchPixelsPerDegree, false, invert: _drag.InvertPitch)) : 0;
-        using var xs = _drag.PrecisionTurning ? NaturalMotion.MovingSteps(remainingX, maxStepCounts).GetEnumerator() : null;
-        using var ys = _drag.PrecisionTurning ? NaturalMotion.MovingSteps(remainingY, maxStepCounts).GetEnumerator() : null;
+        using var xs = _drag.PrecisionTurning ? NaturalMotion.MovingSteps(remainingX, MovingStepLimit).GetEnumerator() : null;
+        using var ys = _drag.PrecisionTurning ? NaturalMotion.MovingSteps(remainingY, MovingStepLimit).GetEnumerator() : null;
         static int NextStep(IEnumerator<int>? steps, int remaining) =>
-            steps?.MoveNext() == true ? steps.Current : Math.Min(maxStepCounts, remaining);
+            steps?.MoveNext() == true ? steps.Current : Math.Min(MovingStepLimit, remaining);
 
         while (remainingX > 0 || remainingY > 0)
         {
@@ -653,7 +666,7 @@ internal sealed partial class RouteFollower(
         {
             errors = AngleErrors(pose, target);
             return !Reached(pose.Position.Point, target, Distance(pose.Position.Point, target), reach, checkHeight) &&
-                Math.Abs(errors.Yaw) <= restartAngle && !WithinTurnTolerance(errors, yawTolerance, chasing);
+                Math.Abs(errors.Yaw) <= restartAngle && !WithinTurnTolerance(errors, yawTolerance);
         }
 
         async Task<bool> SendAndReadAsync(int dx, int dy)
@@ -731,6 +744,16 @@ internal sealed partial class RouteFollower(
         }
     }
 
+    private const int MovingStepLimit = 3;
+
+    // Keep the steering loop responsive. Recheck pitch on the next published pose.
+    private Task AdjustMovingPitchAsync(double pitch, CancellationToken token)
+    {
+        if (Math.Abs(pitch) <= _drag.PitchTolerance) return Task.CompletedTask;
+        var dy = DragY(pitch, _drag.PitchPixelsPerDegree, false, invert: _drag.InvertPitch);
+        return SendCameraStepAsync(0, Math.Clamp(dy, -MovingStepLimit, MovingStepLimit), token);
+    }
+
     private async Task SteerAsync(double yaw, CancellationToken token, double pitch = 0)
     {
         var dx = DragX(yaw, _drag.YawPixelsPerDegree, false);
@@ -748,9 +771,18 @@ internal sealed partial class RouteFollower(
     private async Task StopForwardAsync(CancellationToken token, string? reason = null)
     {
         if (!_forward) return;
-        Check(await input.KeyUpAsync("W", token).ConfigureAwait(false), "松开 W");
+        if (_cameraInput.UseMiddleMouse)
+            Check(await input.MouseUpAsync(InputMouseButton.Middle, token).ConfigureAwait(false), "松开鼠标中键");
+        else
+            Check(await input.KeyUpAsync("W", token).ConfigureAwait(false), "松开 W");
         _forward = false;
         if (reason is not null) logger?.Info("route.forward.up", new Dictionary<string, object?> { ["reason"] = reason });
+    }
+
+    private async Task ReleaseRightAsync(CancellationToken token)
+    {
+        Check(await input.MouseUpAsync(InputMouseButton.Right, token).ConfigureAwait(false), "松开鼠标右键");
+        _cameraInput.RightDown = false;
     }
 
     private async Task ReleaseAsync(string? forwardReason = null, bool forceRightUp = false)
@@ -767,10 +799,7 @@ internal sealed partial class RouteFollower(
             finally
             {
                 if (ownsRight)
-                {
-                    Check(await input.MouseUpAsync(InputMouseButton.Right, timeout.Token).ConfigureAwait(false), "松开鼠标右键");
-                    _cameraInput.RightDown = false;
-                }
+                    await ReleaseRightAsync(timeout.Token).ConfigureAwait(false);
             }
         }
         catch when (input is IInputStateReset)

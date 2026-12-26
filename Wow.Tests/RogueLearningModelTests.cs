@@ -28,6 +28,21 @@ internal static class RogueLearningModelTests
             eligible with { Tick = 102, Candidates = [1757] }, eligible with { Tick = 103, Feedback = "no_effect" },
             eligible with { Tick = 104, Candidates = [1757, 6760, 5171] }], 350).ToArray();
         Check(selected is [{ Tick: 100, RemainingMs: 260 }], "duplicate or incomparable trial in learning cohort");
+        foreach (var (hp, max) in new[] { (23, 71), (150, 600) })
+        {
+            var probe = s with { Health = hp, MaximumHealth = max };
+            var learned = new RogueLearningModel();
+            for (int i = 0; i < 20; i++)
+            {
+                learned.Observe(probe, probe.Builder, 1500);
+                learned.Observe(probe, probe.Finisher, 250);
+            }
+            Check(learned.Predict(probe) is { Trusted: true, SpellId: 6760 }, "relative finisher window");
+            var paired = eligible with { Health = hp, MaxHealth = max, Candidates = [1757, 6760, 6603] };
+            Check(RogueLearningModel.TrainingRows([paired],350).Any() &&
+                !RogueLearningModel.TrainingRows([paired with { Candidates = [1757,6603] }],350).Any(),
+                "auto attack does not replace a damage alternative");
+        }
         var late=eligible with {OffsetMs=599900};
         Check(RogueLearningModel.TrainingRows([late],600000).Count()==1 &&
               !RogueLearningModel.TrainingRows([late],600001).Any() &&

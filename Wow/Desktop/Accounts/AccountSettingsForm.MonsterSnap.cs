@@ -5,6 +5,8 @@ namespace Wow.Desktop.Accounts;
 
 internal sealed partial class AccountSettingsForm
 {
+    private readonly RadioButton _snapMelee = new() { Name = "snapMelee", Text = UiText.Get("近战"), AutoSize = true };
+    private readonly RadioButton _snapRanged = new() { Name = "snapRanged", Text = UiText.Get("远程"), AutoSize = true };
     private readonly RadioButton _snapTab = new() { Name = "snapTab", Text = "Tab", AutoSize = true };
     private readonly RadioButton _snapMouse = new() { Name = "snapMouse", Text = UiText.Get("鼠标左键"), AutoSize = true };
     private readonly RadioButton _snapHybrid = new() { Name = "snapHybrid", Text = UiText.Get("混合"), AutoSize = true };
@@ -21,6 +23,8 @@ internal sealed partial class AccountSettingsForm
 
     private Control CreateMonsterSnapCard()
     {
+        var method = Row(Caption(UiText.Get("选怪方式")), _snapTab, _snapMouse, _snapHybrid);
+        var meleeHint = Row(Caption(UiText.Get("近战只用 Tab，边跑边选怪")));
         var card = SectionWithHelp("选怪吸附", "monsterSnapHelp", [
             "Tab 会先面向怪物再按键，只检查角色到怪物的视线。鼠标左键只在选怪时移到候选怪身上并单击，选完就停。纯鼠标模式下，目标出屏或未对准时不点击，也不按 Tab。",
             "混合模式每次选新目标时按比例决定先用哪种方式。鼠标点不到或未选中指定怪物时，改用 Tab。滑块只控制首次选择。",
@@ -28,7 +32,10 @@ internal sealed partial class AccountSettingsForm
             "瞄准高度从脚下算起。人形怪可先用 1.15 码，矮小的怪可试 0.5 码。点击误差默认 5 像素，可设 1–20。横向和纵向偏差都在设定范围内才算对准。调小更精确，调大更容易点到旁边的怪。",
             "自然鼠标模式沿用清包的移动设置。对准后只点击一次，松开左键后继续跟随，直到游戏确认选中。点击前后共用 3 秒，鼠标总时限更短时以该时限为准。最多吸附次数限制点击前重新对准的轮数。",
             "普通鼠标模式的最多吸附次数包含首次移动。默认 20 次，首次移动后最多再修正 19 次。对准就点击一次，次数用完仍未对准时，混合模式改用 Tab。"
-        ], Row(Caption(UiText.Get("选怪方式")), _snapTab, _snapMouse, _snapHybrid));
+        ], Row(Caption(UiText.Get("战斗类型")), _snapMelee, _snapRanged));
+        card.Controls.Add(method);
+        card.Controls.Add(meleeHint);
+        meleeHint.Visible = false;
         var ratio = Caption("");
         ratio.Name = "snapRatioLabel";
         var ratioRow = Row(_snapRatio, ratio);
@@ -39,6 +46,7 @@ internal sealed partial class AccountSettingsForm
         void UpdateRatio() => ratio.Text = $"{UiText.Get("鼠标")} {_snapRatio.Value}% / Tab {100 - _snapRatio.Value}%";
         UpdateRatio();
         _snapRatio.ValueChanged += (_, _) => { UpdateRatio(); MarkDirty(); };
+        _snapMelee.CheckedChanged += UpdateMode;
         _snapMouse.CheckedChanged += UpdateMode;
         _snapHybrid.CheckedChanged += UpdateMode;
         ratioRow.Visible = false;
@@ -46,11 +54,14 @@ internal sealed partial class AccountSettingsForm
 
         void UpdateMode(object? sender, EventArgs args)
         {
-            var mouse = _snapMouse.Checked || _snapHybrid.Checked;
+            var melee = _snapMelee.Checked;
+            var mouse = !melee && (_snapMouse.Checked || _snapHybrid.Checked);
             card.SuspendLayout();
             try
             {
-                ratioRow.Visible = _snapHybrid.Checked;
+                method.Visible = !melee;
+                meleeHint.Visible = melee;
+                ratioRow.Visible = !melee && _snapHybrid.Checked;
                 if (mouse && _snapHeight is null)
                 {
                     _snapHeight = Number("snapHeight", 0, 8, 2);
@@ -79,6 +90,8 @@ internal sealed partial class AccountSettingsForm
     private void ApplyMonsterSnap(MonsterSnapSettings settings)
     {
         _snapSettings = settings.Normalize();
+        _snapMelee.Checked = _snapSettings.Melee;
+        _snapRanged.Checked = !_snapSettings.Melee;
         _snapTolerance.Value = _snapSettings.TolerancePixels;
         _snapMaxMoves.Value = _snapSettings.MaxMoves;
         _snapTab.Checked = !_snapSettings.UseLeftClick;
@@ -91,6 +104,7 @@ internal sealed partial class AccountSettingsForm
     private MonsterSnapSettings ReadMonsterSnap() =>
         _snapSettings with
         {
+            Melee = _snapMelee.Checked,
             Height = _snapHeight?.Value ?? _snapSettings.Height,
             TolerancePixels = (int)_snapTolerance.Value,
             MaxMoves = (int)_snapMaxMoves.Value,

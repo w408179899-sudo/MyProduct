@@ -21,14 +21,16 @@ internal sealed partial class DmaHuntSession(WowSkillSnapshotProvider snapshots,
     PointMouseMovementMode pointMouseMovement = PointMouseMovementMode.Standard, HuntStallTracker? stall = null,
     MonsterAvoidanceSettings? monsterAvoidance = null, HuntActionEngine? actions = null,
     bool keepRightMouseDown = false, Action<string>? reportActivity = null,
-    MonsterSnapSettings? monsterSnap = null, bool releaseRightInCombat = false) :
+    MonsterSnapSettings? monsterSnap = null, bool releaseRightInCombat = false, bool useMiddleMouse = false) :
     IHuntSession, ISkinningSession, IHuntMaintenanceSession, IHuntCareSession, IMaintenanceDirectory,
     IHuntEquipmentSession, IHuntBagExpansionSession, ISpiritHealerRecoverySession, IStatusSkillSession
 {
+    private readonly MonsterSnapSettings? _snap = monsterSnap?.ForCombat;
     private readonly HandDrawnRadar _radar = new();
     private readonly RouteDragOptions _dragOptions = RouteDragOptions.ForCamera(cameraCalibration);
-    private readonly RouteCameraInputState _cameraInput = new() { KeepRightDown = keepRightMouseDown };
-    private readonly bool _combatRightMode = keepRightMouseDown && releaseRightInCombat;
+    private readonly RouteCameraInputState _cameraInput = new()
+        { UseMiddleMouse = useMiddleMouse, KeepRightDown = !useMiddleMouse && keepRightMouseDown };
+    private readonly bool _combatRightMode = !useMiddleMouse && keepRightMouseDown && releaseRightInCombat;
     private int _movementDepth;
     private SkillGameSession? _cameraSession;
     public long LastWorldVersion { get; private set; }
@@ -146,6 +148,9 @@ internal sealed partial class DmaHuntSession(WowSkillSnapshotProvider snapshots,
     public Task<bool> TryStatusSkillAsync(StatusSkillFrame expected, StatusSkill skill, StatusSkillAction action, CancellationToken token) =>
         snapshots.TryStatusSkillAsync(expected, skill, action, token);
 
+    public Task<bool> TryCarePostureAsync(HuntCareSnapshot expected, CareRestSettings rest, bool sit, CancellationToken token) =>
+        snapshots.TryCarePostureAsync(expected, rest, sit, token);
+
     public Task<bool> TryCareActionAsync(HuntCareSnapshot expected, CareRule rule, CancellationToken token) =>
         rule.Action.UsesBagItem ? TryUseCareBagItemAsync(expected, rule, token) : snapshots.TryCareActionAsync(expected, rule, token);
 
@@ -156,11 +161,11 @@ internal sealed partial class DmaHuntSession(WowSkillSnapshotProvider snapshots,
     {
         if (action is HuntInput.ReleaseSpirit or HuntInput.ReclaimCorpse)
             return await ClickResurrectionPopupAsync(expected, action, token).ConfigureAwait(false);
-        if (action == HuntInput.SelectEnemy && monsterSnap is { UseLeftClick: true })
+        if (action == HuntInput.SelectEnemy && _snap is { UseLeftClick: true })
             return await SelectWithMouseAsync(expected, candidate == Guid.Empty ? petEnemy : candidate, petEnemy,
-                selectionReach, requireAttacker, monsterSnap.Normalize(), shotGuard, onSelectionOutOfRange, onMouseMiss,
+                selectionReach, requireAttacker, _snap.Normalize(), shotGuard, onSelectionOutOfRange, onMouseMiss,
                 onSelectionBlocked, token).ConfigureAwait(false);
-        if (action == HuntInput.SelectEnemyTab && monsterSnap?.Hybrid != true) return false;
+        if (action == HuntInput.SelectEnemyTab && _snap?.Hybrid != true) return false;
         return await snapshots.TryHuntInputAsync(expected, (now, cancellation) => action switch
         {
             HuntInput.SelectEnemyTab => DispatchHybridTabAsync(now, cancellation),

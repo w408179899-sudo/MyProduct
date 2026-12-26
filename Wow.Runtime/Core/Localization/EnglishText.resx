@@ -248,7 +248,7 @@
   <data name="寻路方式" xml:space="preserve"><value>Navigation</value></data>
   <data name="精准移动" xml:space="preserve"><value>Precise movement</value></data>
   <data name="流畅移动" xml:space="preserve"><value>Smooth movement</value></data>
-  <data name="精准移动按原路线逐点转向。流畅移动在空旷处尽量按住 W 转弯，窄路、门口和终点仍按原精度通过或停下。" xml:space="preserve"><value>Precise movement follows each waypoint. Smooth movement keeps W held through turns when there is enough room. Narrow paths, doorways and final stops keep their usual precision.</value></data>
+  <data name="精准移动按原路线逐点转向。流畅移动在空旷处尽量边走边转，窄路、门口和终点仍按原精度通过或停下。" xml:space="preserve"><value>Precise movement follows each waypoint. Smooth movement keeps moving through turns when there is enough room. Narrow paths, doorways and final stops keep their usual precision.</value></data>
   <data name="原地、多点和自由打怪共用选怪方式。智能选怪遵守当前打怪范围。同等优先级下，比较走到射程内且视线畅通还要走多远。追击时可换到能立即攻击或少走至少 3 码的怪。" xml:space="preserve"><value>All hunting modes share this setting. Smart targeting respects the current hunting area and compares how far you need to walk to get in range with a clear line of sight. Among equal priorities, switch if you can attack immediately or save at least 3 yards.</value></data>
   <data name="优先攻击主动怪" xml:space="preserve">
     <value>Prioritize Aggressive Mobs</value>
@@ -1317,6 +1317,15 @@
   </data>
   <data name="选择战斗时按需按住后，平时保持右键，人物进战后只在移动或转向时按住。站着连续放技能时鼠标可自由使用。" xml:space="preserve">
     <value>In combat mode, the right button stays down outside combat. During combat it is held only while moving or turning, leaving the mouse free when casting in place.</value>
+  </data>
+  <data name="移动按键" xml:space="preserve">
+    <value>Movement</value>
+  </data>
+  <data name="按住中键前进" xml:space="preserve">
+    <value>Hold middle to move</value>
+  </data>
+  <data name="前三项使用右键和 W。选择中键后，按住中键前进，移动鼠标转向，松开即停。原地转向仍用右键。请先在游戏内绑定中键。" xml:space="preserve">
+    <value>The first three options use the right button and W. Bind the middle button in game to hold it to move, steer with the mouse and release to stop. Turning in place still uses the right button.</value>
   </data>
   <data name="战斗时按需按住" xml:space="preserve">
     <value>Hold as needed in combat</value>
@@ -3307,6 +3316,10 @@
   <data name="最多修正次数" xml:space="preserve"><value>Max corrections</value></data>
   <data name="屏幕边缘留白（像素）" xml:space="preserve"><value>Screen margin (px)</value></data>
   <data name="水平视场角（0 自动）" xml:space="preserve"><value>Horizontal FOV (0 auto)</value></data>
+  <data name="战斗类型" xml:space="preserve"><value>Combat type</value></data>
+  <data name="近战" xml:space="preserve"><value>Melee</value></data>
+  <data name="远程" xml:space="preserve"><value>Ranged</value></data>
+  <data name="近战只用 Tab，边跑边选怪" xml:space="preserve"><value>Melee uses Tab while moving</value></data>
   <data name="选怪吸附" xml:space="preserve"><value>Target snapping</value></data>
   <data name="Tab 会先面向怪物再按键，只检查角色到怪物的视线。鼠标左键只在选怪时移到候选怪身上并单击，选完就停。纯鼠标模式下，目标出屏或未对准时不点击，也不按 Tab。" xml:space="preserve"><value>Tab faces the enemy first and checks line of sight from the character only. Left click moves to the chosen enemy and clicks once during selection only. In mouse-only mode, an off-screen or misaligned target triggers neither a click nor Tab.</value></data>
   <data name="瞄准高度从脚下算起。人形怪可先用 1.15 码，矮小的怪可试 0.5 码。点击误差默认 5 像素，可设 1–20。横向和纵向偏差都在设定范围内才算对准。调小更精确，调大更容易点到旁边的怪。" xml:space="preserve"><value>Height is measured from the feet. Try 1.15 yd for humanoids or 0.5 yd for small enemies. Click tolerance defaults to 5 pixels (range 1–20). Both axes must be within this limit. Lower values improve precision. Higher values increase the risk of clicking a nearby enemy.</value></data>
@@ -3315,9 +3328,9 @@
   <data name="最多吸附次数包含首次移动。默认 20 次，首次移动后最多再修正 19 次。对准就点击一次，次数用完仍未对准时，混合模式改用 Tab。" xml:space="preserve"><value>The limit includes the first move. The default of 20 allows up to 19 corrections after that move. The mouse clicks once as soon as it aligns. If it misses after the last move, hybrid mode switches to Tab.</value></data>
   <data name="选怪方式" xml:space="preserve"><value>Target selection</value></data>
   <data name="两种方式都优先锁定距离内无遮挡的怪。选同一只怪时可多出 5 码，例如 45 码开始选，退到 50 码仍可选。直走到 30 码内起手，不绕路。同一目标可续打到 35 码，超过后追回 30 码。短射程技能需要再靠近。" xml:space="preserve"><value>Both modes prioritize unobstructed enemies within the acquisition distance. The same enemy can move 5 yards farther during selection (e.g. start at 45, continue up to 50). Walk straight to within 30 yards to open. Keep attacking the same target up to 35 yards. Beyond that, close to 30 yards again. Shorter-range skills require a closer position.</value></data>
-  <data name="直线追怪时，转向误差进入吸附角度就按 W，边走边修正。设为 0° 时按原精度起步。" xml:space="preserve"><value>On a direct chase, press W as soon as the turn error reaches the start angle and finish turning while moving. Set 0° to use the original precision.</value></data>
+  <data name="直线追怪时，转向误差进入吸附角度就起步，边走边修正。设为 0° 时按原精度起步。" xml:space="preserve"><value>On a direct chase, start moving as soon as the turn error reaches the start angle and finish turning while moving. Set 0° to use the original precision.</value></data>
   <data name="攻击距离 30 码、缓冲 5 码时，首次到 30 码就尝试发技能，原目标退到 35 码仍可续打。超过 35 码需重新接近到 30 码。技能本身的射程仍然有效。" xml:space="preserve"><value>With a 30 yd attack distance and 5 yd buffer, try a skill at 30 yd and keep attacking the same target up to 35 yd. Beyond 35 yd, close to 30 yd again. Each skill still has its own range.</value></data>
-  <data name="战斗朝向容差设为 5° 时，朝向误差不超过 5° 就停止修正。吸附角度设为 15° 时，远处追怪可提前按 W，近处已在射程内则只转向。" xml:space="preserve"><value>With 5° combat tolerance, turning stops within 5° of the target. A 15° start angle lets you move early on a long chase. In range, just turn to face the target.</value></data>
+  <data name="战斗朝向容差设为 5° 时，朝向误差不超过 5° 就停止修正。吸附角度设为 15° 时，远处追怪可提前起步，近处已在射程内则只转向。" xml:space="preserve"><value>With 5° combat tolerance, turning stops within 5° of the target. A 15° start angle lets you move early on a long chase. In range, just turn to face the target.</value></data>
   <data name="拍卖模式" xml:space="preserve"><value>Auction mode</value></data>
   <data name="模拟测试" xml:space="preserve"><value>Simulate</value></data>
   <data name="实机测试 · KMBox" xml:space="preserve"><value>Test on KMBox</value></data>

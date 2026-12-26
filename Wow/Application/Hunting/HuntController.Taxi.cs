@@ -11,7 +11,7 @@ internal sealed partial class HuntController
     private TaxiTravel? _pointTaxi;
 
     private Task<HuntMove?> TryTravelByTaxiAsync(string purpose, HuntWorld frame, HuntRoutePoint destination,
-        decimal reach, CoordinateRoute? ground, HuntMonsterObstacles obstacles,
+        decimal reach, Lazy<CoordinateRoute?> ground, HuntMonsterObstacles obstacles,
         Func<HuntWorld, CancellationToken, Task<bool>> keepMoving, CancellationToken token, Action? onFlight = null,
         Func<HuntWorld, CancellationToken, Task<bool>>? keepApproaching = null, bool ignoreDanger = false)
     {
@@ -21,12 +21,12 @@ internal sealed partial class HuntController
         _pointTaxi ??= NewTaxiTravel();
         var returningTrip = purpose is "maintenance" or "city_out" && _maintenanceTrip?.Phase == MaintenancePhase.Return
             ? _maintenanceTrip : null;
-        return _pointTaxi.TryTravelAsync(purpose, frame, destination, RouteArrival.Ground((double)reach), ground, obstacles, keepMoving,
+        return _pointTaxi.TryTravelAsync(purpose, frame, destination, RouteArrival.Ground((double)reach), null, obstacles, keepMoving,
             (current, station, cancellation) => MoveToPlannedPointAsync(current, station, RouteArrival.StationReach,
                 keepApproaching ?? keepMoving, cancellation, useStairNavigation: true, preciseEnd: false,
                 ignoreDanger: ignoreDanger, recoverStationApproach: true,
                 returningTrip: returningTrip), token, onFlight, returningTrip?.ReturnStation ?? 0,
-            returning: returningTrip != null);
+            deferredGround: ground, returning: returningTrip != null);
     }
 
     private TaxiTravel NewTaxiTravel() => new(game, taxi!, navigation!, logger, _clock,
@@ -162,7 +162,7 @@ internal sealed class TaxiTravel(IHuntSession game, IHuntTaxiSession taxi, IHunt
             try
             {
                 _plan = PointTaxiRoute.Choose(navigation, frame.Position, destination, arrival, threshold, ground, obstacles,
-                    budget.Token, out reason, frame.Session.Player, Trace, purpose, preferred);
+                    budget.Token, out reason, frame.Session.Player, Trace, purpose, preferred, deferredGround: deferredGround);
                 token.ThrowIfCancellationRequested();
             }
             catch (OperationCanceledException) when (!token.IsCancellationRequested && budget.IsCancellationRequested)
@@ -186,12 +186,13 @@ internal sealed class TaxiTravel(IHuntSession game, IHuntTaxiSession taxi, IHunt
             }
             else
             {
-                if (deferredGround is not null && !required)
+                if (deferredGround is not null && !required && reason != "planning_timeout")
                 {
                     ground = deferredGround.Value;
                     token.ThrowIfCancellationRequested();
                 }
-                var distance = PointTaxiRoute.GroundDistance(frame.Position.Point, destination, ground);
+                if (reason == "within_threshold") _leg = null; // Recheck reachability after a blocked walk.
+                var distance = PointTaxiRoute.Distance(frame.Position.Point, destination);
                 var retryPlan = required && reason != "same_station" || reason == "planning_timeout" ||
                     purpose == "maintenance" && reason == "departure_walk_unavailable";
                 if (retryPlan && (returning || !required && purpose == "maintenance") && ++_failedPlans >= PlanningFailureLimit)
@@ -207,6 +208,7 @@ internal sealed class TaxiTravel(IHuntSession game, IHuntTaxiSession taxi, IHunt
                 logger.Info(Event(purpose, retryPlan ? "retry" : "walk_selected"), new Dictionary<string, object?>
                 {
                     ["planId"] = planId, ["purpose"] = purpose, ["distance"] = distance,
+                    ["threshold"] = threshold, ["groundLength"] = ground?.Length,
                     ["reason"] = reason, ["mapId"] = frame.Position.MapId, ["groundRouteAvailable"] = ground is not null,
                     ["targetX"] = destination.X, ["targetY"] = destination.Y, ["targetZ"] = destination.Z,
                     ["elapsedMs"] = planning.ElapsedMilliseconds
@@ -386,9 +388,20 @@ internal sealed record PointTaxiRoute(TaxiStation From, TaxiStation To, double S
         RouteArrival arrival, int threshold, CoordinateRoute? ground, HuntMonsterObstacles obstacles, CancellationToken token,
         out string reason, Guid player = default, Action<string, Dictionary<string, object?>>? trace = null, string? purpose = null,
         uint preferred = 0, Func<uint, uint, bool>? excluded = null,
-        int pairBudgetMs = LegBudgetMs)
+        int pairBudgetMs = LegBudgetMs, Lazy<CoordinateRoute?>? deferredGround = null)
     {
         token.ThrowIfCancellationRequested();
+        if (purpose is not ("city_in" or "city_out") && !TaxiStation.RequiresOrgrimmarFlight(start, destination) &&
+            Distance(start.Point, destination) < threshold)
+        {
+            ground ??= deferredGround?.Value;
+            token.ThrowIfCancellationRequested();
+            if (ground is { Waypoints.Count: > 0 } && ground.MapId == start.MapId && !obstacles.Blocks(ground))
+            {
+                reason = "within_threshold";
+                return null;
+            }
+        }
         var stations = (navigation.Taxis?.Load(start.MapId, player) ?? TaxiStation.Catalog)
             .Where(station => station.MapId == start.MapId).ToArray();
         var from = stations.MinBy(station => Distance(start.Point, station.Master));
@@ -467,10 +480,7 @@ internal sealed record PointTaxiRoute(TaxiStation From, TaxiStation To, double S
         }
     }
 
-    internal static double GroundDistance(HuntRoutePoint start, HuntRoutePoint destination, CoordinateRoute? ground) =>
-        Math.Max(ground?.Length ?? 0, Distance(start, destination));
-
-    private static double Distance(HuntRoutePoint a, HuntRoutePoint b)
+    internal static double Distance(HuntRoutePoint a, HuntRoutePoint b)
     {
         var x = (double)(a.X - b.X);
         var y = (double)(a.Y - b.Y);

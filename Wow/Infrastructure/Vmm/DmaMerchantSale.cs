@@ -54,6 +54,7 @@ internal sealed partial class DmaMerchantSale(DmaGameSnapshotReader reader, Devi
                 using var navigation = new DmaHuntNavigation(readClientDirectory, radarMaps, account.Automation.Obstacle,
                     navigationCache, logger, npcFile: npcFile) { SmoothNavigation = account.Automation.SmoothNavigation };
                 var game = new DmaHuntSession(snapshots, input, input, cameraCalibration: account.Automation.CameraCalibration,
+                    useMiddleMouse: account.Automation.UseMiddleMouse,
                     logger: logger, pointMouseMovement: account.PointMouseMovement);
                 if (window.Merchant == Guid.Empty)
                 {
@@ -231,17 +232,18 @@ internal sealed partial class DmaMerchantSale(DmaGameSnapshotReader reader, Devi
 
         var departure = start;
         var taxiLeg = false;
+        var initial = new Lazy<CoordinateRoute?>(() => navigation.PlanArrival(start.Position, destination, arrival, token));
         if (game is IHuntTaxiSession taxi)
         {
             departure = await DmaPointTaxi.BeforeGroundWalkAsync(auctioneerDestination ? "manual_auction" : "manual_merchant",
                 game, taxi, navigation, start, destination, arrival, taxiThreshold, null,
-                logger ?? NoOpAppLogger.Instance, token).ConfigureAwait(false);
+                logger ?? NoOpAppLogger.Instance, token, deferredGround: initial).ConfigureAwait(false);
             if (departure.OnTaxi == true)
                 throw new InvalidOperationException(auctioneerDestination ? "角色仍在飞行中。" : "角色仍在飞行中，无法打开商人。");
             if (arrival.Contains(departure.Position.Point, destination)) return departure;
             taxiLeg = departure.Position.Point != start.Position.Point;
         }
-        var route = navigation.PlanArrival(departure.Position, destination, arrival, token, taxiLeg: taxiLeg);
+        var route = taxiLeg ? navigation.PlanArrival(departure.Position, destination, arrival, token, taxiLeg: true) : initial.Value;
 
         for (var attempt = 0; ; attempt++)
         {

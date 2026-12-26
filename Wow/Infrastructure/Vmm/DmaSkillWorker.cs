@@ -211,6 +211,7 @@ internal sealed class DmaSkillWorker(DeviceProbeGuard guard, string installRoot,
                             {
                                 reportActivity?.Invoke("在线休息");
                                 var game = new DmaHuntSession(session, keyboard, keyboard, logger: logger,
+                                    useMiddleMouse: automation.UseMiddleMouse,
                                     cameraCalibration: automation.CameraCalibration, pointMouseMovement: pointMouseMovement);
                                 using var restNavigation = automation.AutoHuntEnabled ? createHuntNavigation?.Invoke() : null;
                                 var restSettings = await ResolveCharacterSkillsAsync(ct).ConfigureAwait(false);
@@ -377,6 +378,7 @@ internal sealed class DmaSkillWorker(DeviceProbeGuard guard, string installRoot,
                                     currentRadar, runAutomation.Obstacle, logger, runAutomation.CameraCalibration,
                                     pointMouseMovement: pointMouseMovement, stall: stall,
                                     monsterAvoidance: runAutomation.EffectiveMonsterAvoidance,
+                                    useMiddleMouse: runAutomation.UseMiddleMouse,
                                     keepRightMouseDown: runAutomation.AutoHuntEnabled && runAutomation.KeepRightMouseDown,
                                     actions: actions, reportActivity: reportActivity,
                                     monsterSnap: runAutomation.MonsterSnap, releaseRightInCombat: runAutomation.ReleaseRightInCombat)

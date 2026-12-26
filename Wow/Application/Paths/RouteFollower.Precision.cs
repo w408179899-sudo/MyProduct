@@ -18,7 +18,7 @@ internal sealed partial class RouteFollower
         var pose = await ReadTurnPoseAsync(map, token).ConfigureAwait(false);
         var errors = AngleErrors(pose, target, routeMovement);
         var stopYaw = combatYawTolerance ?? startAngle;
-        if (stopYaw > 0 ? Math.Abs(errors.Yaw) <= stopYaw : WithinTurnTolerance(errors, PrecisionYawTolerance))
+        if (stopYaw > 0 ? Math.Abs(errors.Yaw) <= stopYaw : WithinTurnTolerance(errors, PrecisionYawTolerance, yawOnly: routeMovement))
             return (pose, true);
 
         var parts = Math.Abs(errors.Yaw) > 100 ? 2 : 1;
@@ -62,12 +62,12 @@ internal sealed partial class RouteFollower
                 _cameraInput.TurnsWithoutChange = 0;
                 return (pose, true);
             }
-            if (WithinTurnTolerance(errors, FineYawTolerance)) break;
+            if (WithinTurnTolerance(errors, FineYawTolerance, yawOnly: routeMovement)) break;
             // Do not repeat a large drag when the camera did not respond.
             if (!changed && Math.Max(Math.Abs(dx), Math.Abs(dy)) > 8) break;
         }
 
-        var aligned = WithinTurnTolerance(errors, PrecisionYawTolerance);
+        var aligned = WithinTurnTolerance(errors, PrecisionYawTolerance, yawOnly: routeMovement);
         if (aligned || responded) _cameraInput.TurnsWithoutChange = 0;
         else if (++_cameraInput.TurnsWithoutChange >= 2)
         {

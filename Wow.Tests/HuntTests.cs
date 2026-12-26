@@ -1174,6 +1174,14 @@ internal static partial class HuntTests
         internal bool CareAccepted=true;
 
         public Task<HuntCareSnapshot> ReadCareAsync(CancellationToken token) => Task.FromResult(Care);
+        public Task<bool> TryCarePostureAsync(HuntCareSnapshot expected, CareRestSettings rest, bool sit, CancellationToken token)
+        {
+            CarePosture.Add(sit);
+            return Task.FromResult(true);
+        }
+
+        internal readonly List<bool> CarePosture = [];
+
         public Task<bool> TryCareActionAsync(HuntCareSnapshot expected, CareRule rule, CancellationToken token)
         {
             CareActions.Add(rule);
@@ -1417,6 +1425,7 @@ internal static partial class HuntTests
         internal Action<int, int>? OnMouseMove;
         internal int Releases;
         internal int ForwardUps;
+        internal int ForwardDowns;
         internal bool ControlDown;
 
         public Task<OperationResult> PressKeyAsync(string key, TimeSpan holdDuration, CancellationToken cancellationToken)
@@ -1446,7 +1455,7 @@ internal static partial class HuntTests
         {
             cancellationToken.ThrowIfCancellationRequested();
             if (key == "ControlKey") ControlDown = true;
-            if (key == "W") OnForwardDown?.Invoke();
+            if (key == "W") { ForwardDowns++; OnForwardDown?.Invoke(); }
             return Task.FromResult(OperationResult.Ok());
         }
         public Task<OperationResult> KeyUpAsync(string key, CancellationToken cancellationToken)
@@ -1459,6 +1468,12 @@ internal static partial class HuntTests
         public Task<OperationResult> MouseDownAsync(InputMouseButton button, CancellationToken cancellationToken)
         {
             cancellationToken.ThrowIfCancellationRequested();
+            if (button == InputMouseButton.Middle)
+            {
+                CameraButtons.Add("middle-down");
+                OnForwardDown?.Invoke();
+                return Task.FromResult(OperationResult.Ok());
+            }
             (button == InputMouseButton.Left ? LeftButtons : CameraButtons).Add("down");
             if (button == InputMouseButton.Left) OnLeftDown?.Invoke();
             if (button == InputMouseButton.Right) OnRightDown?.Invoke();
@@ -1468,7 +1483,7 @@ internal static partial class HuntTests
         public Task<OperationResult> MouseUpAsync(InputMouseButton button, CancellationToken cancellationToken)
         {
             cancellationToken.ThrowIfCancellationRequested();
-            (button == InputMouseButton.Left ? LeftButtons : CameraButtons).Add("up");
+            (button == InputMouseButton.Left ? LeftButtons : CameraButtons).Add(button == InputMouseButton.Middle ? "middle-up" : "up");
             if (button == InputMouseButton.Right) OnRightUp?.Invoke();
             return Task.FromResult(button == InputMouseButton.Left && FailLeftUp
                 ? OperationResult.Fail("Simulated lost mouse-up acknowledgement.") : OperationResult.Ok());

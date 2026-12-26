@@ -925,8 +925,9 @@ internal static partial class HuntTests
         var owner = units.Single(unit => unit.EntryId == 4651);
         var group = FreeGame(summon, owner);
         group.World = group.World with { PlayerLevel = 33, LocalPets = [new(memory.Pet, Guid.Empty, false)] };
-        FreeBot(group, new Clock(), new FakeHuntNavigation(), settings).TickAsync(token).GetAwaiter().GetResult();
-        Check(group.Inputs.Count == 0, "两个主动怪相距 20 码时触发普通成组避让。");
+        FreeBot(group, new Clock(), new FakeHuntNavigation(), settings with { MonsterAvoidance = new() { GroupDistance = 30 } })
+            .TickAsync(token).GetAwaiter().GetResult();
+        Check(group.Inputs.Count == 0, "自定义抱团距离 30 码时，两个主动怪相距 20 码触发成组避让。");
 
         foreach (var attacked in new[] { Scope.Player, memory.Pet })
         {

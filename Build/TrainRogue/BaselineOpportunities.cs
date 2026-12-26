@@ -7,10 +7,10 @@ internal sealed class BaselineOpportunities
     private readonly HashSet<Guid> _seen=[];
     private readonly SortedDictionary<string,int> _reasons=new(StringComparer.Ordinal);
     private int _steps,_close,_choice,_window,_build,_finish,_timing;
-    private readonly RogueLearningModel _eligible=new();
+    private readonly RogueLearningModel _eligible=new(), _relative=new();
 
     private static bool Bucket(int points,long health,long maximum,int energy)=>
-        points is 2 or 3 && health is >0 and <=48 && maximum is >=200 and <400 && energy is >=45 and <=200;
+        energy <= 200 && RogueLearningModel.InWindow(health,maximum,points,energy);
 
     internal void Observe(Guid id,CombatStep[] steps,Battle battle,long duration)
     {
@@ -23,13 +23,13 @@ internal sealed class BaselineOpportunities
                 step.SpellId!=step.Builder && step.SpellId!=step.Finisher)
                 reason="otherActionOrRanks";
             else if (step.Points is not (2 or 3)) reason="otherPoints";
-            else if (step.MaxHealth is <200 or >=400) reason="otherMaximum";
-            else if (step.Health is <=0 or >48) reason="otherHealth";
+            else if (step.MaxHealth <= 0) reason="otherMaximum";
+            else if (step.Health <= 0 || step.Health > step.MaxHealth/3) reason="otherHealth";
             else if (!Bucket(step.Points,step.Health,step.MaxHealth,step.Energy)) reason="otherEnergy";
             else
             {
                 _close++;
-                if (step.Candidates is not {Length:2} || !step.Candidates.Contains(step.Builder) || !step.Candidates.Contains(step.Finisher))
+                if (step.Candidates is null || step.Candidates.Count(id=>id!=6603)!=2 || !step.Candidates.Contains(step.Builder) || !step.Candidates.Contains(step.Finisher))
                     reason="notExactPair";
                 else
                 {
@@ -43,6 +43,7 @@ internal sealed class BaselineOpportunities
         {
             var s=action.State;
             if (!Bucket(s.Points,s.Health,s.MaximumHealth,s.Energy)) continue;
+            _relative.Observe(s,action.Spell,action.Ms);
             if (s.Health>s.MaximumHealth/5) continue;
             _window++;
             if (action.Spell==s.Builder) _build++; else _finish++;
@@ -67,7 +68,8 @@ internal sealed class BaselineOpportunities
             throw new InvalidDataException("Comparison window and training counts disagree");
         return new {AdmittedBattles=_seen.Count,TrainingBattles=rows.Length,Steps=_steps,StepGroups=_reasons,
             BucketSteps=_close,ExactPair=_choice,FilteredPairSteps=_choice-close,TrainedPairSteps=close,
-            WithinTwentyPercent=_window,Builders=_build,Finishers=_finish,TimingOnly=_timing,
-            TrainingCoverage=BaselineAudit.Coverage(trained),WindowCoverage=BaselineAudit.Coverage(_eligible)};
+            WithinThird=close,WithinTwentyPercent=_window,Builders=_build,Finishers=_finish,TimingOnly=_timing,
+            TrainingCoverage=BaselineAudit.Coverage(trained),RelativeCoverage=BaselineAudit.Coverage(_relative),
+            WindowCoverage=BaselineAudit.Coverage(_eligible)};
     }
 }

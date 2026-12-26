@@ -273,9 +273,10 @@ internal sealed partial class HuntController
         if (obstacles is null) return HuntMove.Interrupted;
         var liveObstacles = obstacles;
         obstacles = WithBlocks(obstacles);
-        if (await TryTravelByTaxiAsync("area", frame, point, reach, null, obstacles, keepMoving, token)
+        var ground = new Lazy<CoordinateRoute?>(() => navigation?.PlanTravelLeg(frame.Position, point, (double)reach, token, obstacles));
+        if (await TryTravelByTaxiAsync("area", frame, point, reach, ground, obstacles, keepMoving, token)
                 .ConfigureAwait(false) is { } flight) return flight;
-        var route = navigation?.PlanTravelLeg(frame.Position, point, (double)reach, token, obstacles);
+        var route = ground.Value;
         if (route is null || route.MapId != frame.Position.MapId || obstacles.Blocks(route))
         {
             if (MonstersBlockGroundRoute(frame, point, reach, liveObstacles, route, token, travel: true))

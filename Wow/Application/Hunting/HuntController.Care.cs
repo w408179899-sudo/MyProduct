@@ -129,7 +129,8 @@ internal sealed partial class HuntController
 
             _careRecovery = null;
             _nextCareRest = now + RecoveryProgressWait;
-            // Passive recovery has no stand-up action to finish before defending.
+            if (!recovery.Food)
+                await care.TryCarePostureAsync(snapshot, settings.Care.Rest, sit: false, token).ConfigureAwait(false);
             return allowRecovery || recovery.Food;
         }
 
@@ -191,6 +192,7 @@ internal sealed partial class HuntController
 
         var rest = settings.Care.Rest;
         if (_careAttempt is not null || !allowRecovery || !CanStartCareRest(snapshot, now)) return false;
+        if (!await care.TryCarePostureAsync(snapshot, rest, sit: true, token).ConfigureAwait(false)) return false;
         var player = snapshot.Player;
         var resting = snapshot.LivePetHealth is { } petVital && petVital.Below(rest.BelowPetHealth)
             ? new PetRest(snapshot.Pet!.Id, petVital, rest.ResumePetHealth) : null;

@@ -706,6 +706,12 @@ internal sealed partial class WowSkillSnapshotProvider(IWowSkillObservationSourc
                 return null;
             var lostRange = expected.ShotRanges.ContainsKey(spellId) &&
                 observed?.ShotRanges.GetValueOrDefault(spellId, HunterRange.Pending) is null or HunterRange.Pending;
+            if (style.Advice is { UtilityTrial: true } trial &&
+                (opening || melee || !fields.Complete || !fields.SkillKey || observed is null ||
+                 spellId != trial.SpellId || reader.RogueSkills is not { Enabled: true } plan ||
+                 plan.SelectionMode == SkillSelectionMode.Manual || !plan.Discovered.Contains(spellId) ||
+                 RoguePlanner.Choose(observed, plan.Priority, plan.Rogue, style).Preference != "utility_trial"))
+                return null;
             if (style.Advice is { Sequence: true } &&
                 (opening || melee || !fields.Complete || !fields.SkillKey || observed is null ||
                  reader.RogueSkills is not { } configured ||

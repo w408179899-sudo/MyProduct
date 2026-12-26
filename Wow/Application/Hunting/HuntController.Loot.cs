@@ -9,6 +9,7 @@ internal sealed partial class HuntController
 {
     private static readonly TimeSpan CorpseUpdateWait = TimeSpan.FromMilliseconds(600);
     private static readonly TimeSpan CorpseDiscoveryWait = TimeSpan.FromSeconds(2);
+    private const double MaxLootDistance = 50;
     private static readonly TimeSpan LootTimeout = TimeSpan.FromSeconds(20);
     private static readonly TimeSpan LootOpenTimeout = TimeSpan.FromSeconds(2);
     private static readonly TimeSpan SkinTimeout = TimeSpan.FromSeconds(10);
@@ -193,6 +194,8 @@ internal sealed partial class HuntController
                 }
 
                 var distance = PathRecordingBuffer.Distance(frame.Position.Point, position);
+                // Recheck a distant entry against its own loot snapshot before walking to another corpse.
+                if (distance > MaxLootDistance) return queue.TakeAt(index);
                 var rank = !ClearLootLine(frame.Position, position, token) ? 2 :
                     distance <= (double)HuntLoot.Reach ? 0 : 1;
                 if (rank > bestRank || rank == bestRank && distance >= bestDistance) continue;
@@ -331,6 +334,8 @@ internal sealed partial class HuntController
         var action = attempt.Phase == LootPhase.Find && loot.Corpse is { Lootable: true }
             ? HuntLootAction.Loot : HuntLootAction.Skin;
         var timeout = action == HuntLootAction.Loot ? lootTimeout : SkinTimeout;
+        // Resolve submitted interactions above before considering a new approach.
+        if (SkipDistantCorpse(loot)) return false;
         if (loot.Selected != Guid.Empty && loot.Selected != attempt.Target)
         {
             if (loot.Corpse is not null && frame.Target.Id == loot.Selected && frame.Target.Health == 0 && elapsed < timeout)
@@ -377,6 +382,7 @@ internal sealed partial class HuntController
         var target = attempt.Target;
         var noDefense = DefenseMovementGuard();
         var interruptedForDefense = false;
+        var outsideRange = false;
         var clear = ClearLootLine(loot.Position, position, token);
         var approaching = !loot.CorpseWithinReach || !clear;
         attempt.Approaching = approaching;
@@ -393,6 +399,7 @@ internal sealed partial class HuntController
             if (now < attempt.NextApproach) return true;
             attempt.Faced = false;
             var moved = await ApproachCorpseAsync().ConfigureAwait(false);
+            if (outsideRange) return false;
             if (planFailed)
             {
                 attempt.PlanFailures++;
@@ -433,6 +440,7 @@ internal sealed partial class HuntController
                 return !bestEffort;
             }
             var faced = await game.FaceAsync(frame, position, KeepCorpseAsync, token).ConfigureAwait(false);
+            if (outsideRange) return false;
             attempt.Faced = !interruptedForDefense;
             if (faced == HuntMove.Died) await BeginRecoveryAsync(token).ConfigureAwait(false);
             return true;
@@ -539,6 +547,14 @@ internal sealed partial class HuntController
             }
         }
 
+        bool SkipDistantCorpse(HuntLoot snapshot)
+        {
+            if (snapshot.Corpse is not { } body ||
+                PathRecordingBuffer.Distance(snapshot.Position.Point, body.Position) <= MaxLootDistance) return false;
+            LogLootEnd(attempt, "too_far", snapshot: snapshot);
+            return true;
+        }
+
         async Task<bool> KeepCorpseAsync(HuntWorld current, CancellationToken cancellation)
         {
             if (!await noDefense(current, cancellation).ConfigureAwait(false))
@@ -551,6 +567,8 @@ internal sealed partial class HuntController
                 value.Life != HuntLife.Alive || value.Selected != Guid.Empty && value.Selected != target ||
                 value.Corpse is not { } corpse ||
                 (action == HuntLootAction.Loot ? !corpse.Lootable : corpse.Lootable || !corpse.Skinnable)) return false;
+            outsideRange |= SkipDistantCorpse(value);
+            if (outsideRange) return false;
             if (!approaching) return true;
             if (!walkingStraight && !value.CorpseWithinReach) return true;
             var visible = ClearLootLine(value.Position, corpse.Position, cancellation);

@@ -17,7 +17,7 @@ internal sealed partial class HuntController
         if (_engaged != Guid.Empty && await ContinueCombatAsync(frame, token).ConfigureAwait(false)) return true;
         var survey = await ReadNearbySnapshotAsync(frame, token).ConfigureAwait(false);
         if (survey?.Session != frame.Session) return true;
-        var attackers = survey.Units.Where(frame.IsDefenseTarget).ToArray();
+        var attackers = survey.Units.Where(unit => IsLivingAttacker(frame, unit)).ToArray();
         if (attackers.Length == 0 && !frame.Target.Defending) return false;
         return await TickDefenseAsync(frame, attackers, token, MonsterObstacles(frame, survey.Units)).ConfigureAwait(false);
     }
@@ -30,7 +30,7 @@ internal sealed partial class HuntController
             _petDefenseSelection = null;
 
         var selected = frame.Target;
-        var attackers = nearby.Where(frame.IsDefenseTarget).ToArray();
+        var attackers = nearby.Where(unit => IsLivingAttacker(frame, unit)).ToArray();
         if (_stalledAttacker != Guid.Empty && !attackers.Any(unit => unit.Id != _stalledAttacker && IsSelectable(frame, unit)))
             _stalledAttacker = Guid.Empty;
         var threats = attackers.Length > 0
@@ -121,9 +121,9 @@ internal sealed partial class HuntController
         Action? onSelectionBlocked = null)
     {
         if (candidate == Guid.Empty && travelPetEnemy == Guid.Empty) candidate = _nominated;
-        if (settings.MonsterSnap.UseLeftClick || candidate != Guid.Empty && candidate == _selectingTarget)
+        if (_snap.UseLeftClick || candidate != Guid.Empty && candidate == _selectingTarget)
             selectionReach = AcquisitionLimit(candidate);
-        var mixed = settings.MonsterSnap.Hybrid && candidate != Guid.Empty && candidate == _selectingTarget;
+        var mixed = _snap.Hybrid && candidate != Guid.Empty && candidate == _selectingTarget;
         var action = mixed && _hybridTab ? HuntInput.SelectEnemyTab : HuntInput.SelectEnemy;
         var checkArea = Limited && !_nominatedDefense && candidate != Guid.Empty;
         bool CheckSelection(HuntWorld current, MonsterView? view, HuntRoutePoint point, CancellationToken cancellation) =>
@@ -169,8 +169,8 @@ internal sealed partial class HuntController
             ["stage"] = stage, ["reason"] = reason, ["result"] = result?.ToString(),
             ["distance"] = position is { } point ? Distance(frame, point) : null,
             ["targetAcquireDistance"] = settings.TargetAcquireDistance,
-            ["petAttacking"] = frame.IsPetAttacking(target), ["key"] = settings.MonsterSnap.UseLeftClick &&
-                !(settings.MonsterSnap.Hybrid && _selectingTarget == target && _hybridTab) ? "MouseLeft" : HuntWorld.SelectEnemyKey
+            ["petAttacking"] = frame.IsPetAttacking(target), ["key"] = _snap.UseLeftClick &&
+                !(_snap.Hybrid && _selectingTarget == target && _hybridTab) ? "MouseLeft" : HuntWorld.SelectEnemyKey
         });
     }
 
@@ -179,8 +179,12 @@ internal sealed partial class HuntController
     private bool CanAssistPet(HuntWorld frame, NearbyMonster unit) => frame.PetCombatPriority(unit) > 0 &&
         IsSelectable(frame, unit) && (frame.IsDefenseTarget(unit) || !_excludedNames.Contains(unit.Name));
 
+    private bool IsLivingAttacker(HuntWorld frame, NearbyMonster unit) =>
+        !_confirmedDead.Contains(unit.Id) && frame.IsDefenseTarget(unit);
+
     private bool IsPriorityCombatTarget(HuntWorld frame, NearbyMonster unit, HuntMonsterObstacles? monsterObstacles = null) =>
-        frame.IsDefenseTarget(unit) || monsterObstacles?.BlocksTarget(unit.Id, unit.Position) != true && CanAssistPet(frame, unit);
+        !_confirmedDead.Contains(unit.Id) && (frame.IsDefenseTarget(unit) ||
+            monsterObstacles?.BlocksTarget(unit.Id, unit.Position) != true && CanAssistPet(frame, unit));
 
     private async Task<bool> ShouldDefendAsync(HuntWorld frame, Guid currentEngagement, CancellationToken token)
     {
@@ -192,7 +196,7 @@ internal sealed partial class HuntController
         var snapshot = await game.ReadMonstersInSessionAsync(frame.Session, token).ConfigureAwait(false);
         if (snapshot?.Session != frame.Session) return false;
         learning?.Survey(frame, snapshot.Units);
-        var attackers = snapshot.Units.Where(frame.IsDefenseTarget).ToArray();
+        var attackers = snapshot.Units.Where(unit => IsLivingAttacker(frame, unit)).ToArray();
         if (attackers.Any(unit => unit.Id == currentEngagement) || !attackers.Any(unit =>
             (currentEngagement == Guid.Empty || unit.Target == frame.Session.Player) && IsSelectable(frame, unit))) return false;
 

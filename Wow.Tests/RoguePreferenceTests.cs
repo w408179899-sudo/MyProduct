@@ -145,6 +145,7 @@ internal static partial class RoguePreferenceTests
 
     internal static async Task HotbarAsync()
     {
+        await UtilityTrialAsync();
         var plan = Plan with { Priority=[new(1766,"脚踢"), new(1776,"凿击"), Finish, Build] };
         var sample = Sample(1,180,55);
         var before = sample with { Keys=sample.Keys.Add(1776,"D4").Add(1766,"D6"),

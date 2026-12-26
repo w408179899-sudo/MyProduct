@@ -915,8 +915,9 @@ internal sealed partial class HuntController
         var checkTaxi = !(returning && trip.ReturnTaxi) && (cityIn || cityOut || trip.City is null);
         if (returning && checkTaxi)
             TraceReturn(trip, frame, destination, "taxi", cityOut ? "city_departure" : "checking");
+        var ground = new Lazy<CoordinateRoute?>(() => trip.UsedTaxi ? PlanTaxiWalk(() => Plan(monsterObstacles)) : Plan(monsterObstacles));
         if (checkTaxi &&
-            await TryTravelByTaxiAsync(cityIn ? "city_in" : cityOut ? "city_out" : "maintenance", frame, destination, reach, null, monsterObstacles, keepMoving, token,
+            await TryTravelByTaxiAsync(cityIn ? "city_in" : cityOut ? "city_out" : "maintenance", frame, destination, reach, ground, monsterObstacles, keepMoving, token,
                 onFlight: () =>
                 {
                     trip.UsedTaxi = true;
@@ -932,7 +933,7 @@ internal sealed partial class HuntController
         var observedAt = _clock.GetTimestamp();
         if (returning) TraceReturn(trip, frame, destination, "ground",
             trip.ReturnTaxi ? "landing_walk" : fixedLeg ? "fixed_leg" : "planning");
-        var route = trip.UsedTaxi ? PlanTaxiWalk(() => Plan(monsterObstacles)) : Plan(monsterObstacles);
+        var route = ground.Value;
         var planningTicks = _clock.GetTimestamp() - observedAt;
         if (returning) TraceReturn(trip, frame, destination, "ground", route is null ? "no_route" : "planned",
             route: route, started: observedAt);

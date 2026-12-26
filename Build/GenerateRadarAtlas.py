@@ -151,11 +151,16 @@ def columns(row):
 with zipfile.ZipFile(classic) as archive:
     locale = next(n for n in archive.namelist() if n.endswith('Chinese/locales_creature.sql'))
     chinese = {}
+    titles = {}
     for line in archive.read(locale).decode().splitlines():
         if ' VALUES (' in line:
-            key, name, _ = columns(line.split(' VALUES (', 1)[1].rstrip(');'))
+            key, name, title = columns(line.split(' VALUES (', 1)[1].rstrip(');'))
+            if title and title != 'NULL':
+                titles[int(key)] = title
             chinese[int(key)] = name
     templates = {}
+    mailboxes = set()
+    objects = []
     spawns = []
     quests = set()
     values = re.compile(r"\(((?:[^()']|'(?:[^'\\]|\\.)*')*)\)")
@@ -165,7 +170,12 @@ with zipfile.ZipFile(classic) as archive:
             if not line.startswith('INSERT INTO '):
                 continue
             table = line.split(' ', 3)[2].strip(chr(96))
-            if table == 'creature_template':
+            if table == 'gameobject_template':
+                mailboxes.update(int(row.split(',')[0]) for row in values.findall(line)
+                                 if row.split(',')[1] == '19')
+            elif table == 'gameobject':
+                objects.extend(row.split(',') for row in values.findall(line))
+            elif table == 'creature_template':
                 for row in values.findall(line):
                     fields = columns(row)
                     templates[int(fields[0])] = fields[1], int(fields[16])
@@ -193,6 +203,12 @@ for spawn in spawns:
     name = chinese.get(entry) or name
     counts['localized' if re.search('[一-龥]', name) else 'fallback'] += 1
     rows[mid].append((entry, *xyz, int(spawn[11]), ','.join(kinds), name))
+boxes = sorted({(int(obj[2]), *map(float, obj[4:7])) for obj in objects if int(obj[1]) in mailboxes})
+Path(output).with_name('RadarMailboxes.tsv').write_text(
+    ''.join(f'{mid}\t{x:.3f}\t{y:.3f}\t{z:.3f}\n' for mid, x, y, z in boxes), encoding='utf8')
+trainers = {i for records in rows.values() for i, _, _, _, _, kind, _ in records if 'Trainer' in kind}
+Path(output).with_name('RadarTrainers.tsv').write_text(
+    ''.join(f'{i}\t{titles[i]}\n' for i in sorted(trainers & titles.keys())), encoding='utf8')
 print(len(spawns), counts, 'maps', len(rows))
 with zipfile.ZipFile(output, 'w', compression=zipfile.ZIP_DEFLATED) as atlas:
     if seen - areas.keys() or max(seen) > 65535:

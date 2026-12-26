@@ -25,6 +25,86 @@ internal sealed partial class NavigationRadarForm
     private long _totalLoadMs;
 
     private readonly Button _refreshNpcs = Button("刷新附近 NPC", "radarRefreshNpcs");
+    private readonly ComboBox _services = new()
+    {
+        Name = "radarServices", Width = 120, DropDownWidth = 170, MaxDropDownItems = 16,
+        DropDownStyle = ComboBoxStyle.DropDownList, AccessibleName = "选择服务并走过去"
+    };
+
+    internal sealed record ServiceChoice(string Label, HuntRoutePoint Point, RouteArrival? Arrival, RadarAtlas Atlas)
+    {
+        public override string ToString() => Label;
+    }
+
+    private void LoadServices()
+    {
+        while (_services.Items.Count > 1)
+            _services.Items.RemoveAt(_services.Items.Count - 1);
+        if (_position is not { } player || _canvas.Atlas is not { } atlas) return;
+        foreach (var choice in ServiceChoices(player, atlas)) _services.Items.Add(choice);
+    }
+
+    internal static IEnumerable<ServiceChoice> ServiceChoices(RoutePosition player, RadarAtlas atlas)
+    {
+        var city = CityAt(player.MapId, player.Point);
+        var choices = atlas.Marks
+            .SelectMany(mark => mark.Services.Select(label => new ServiceChoice(label, mark.Point, mark.ServiceArrival, atlas)))
+            .Concat(Mailboxes(player.MapId, atlas))
+            .Where(choice => CityAt(player.MapId, choice.Point) == city &&
+                (city != null || PathRecordingBuffer.Distance(player.Point, choice.Point) <= 350));
+        foreach (var group in choices.GroupBy(choice => choice.Label).OrderBy(group => group.Key))
+        {
+            var nearby = group.DistinctBy(choice => choice.Point)
+                .OrderBy(choice => PathRecordingBuffer.Distance(player.Point, choice.Point)).ToArray();
+            for (var i = 0; i < nearby.Length; i++)
+                yield return nearby.Length == 1 ? nearby[i] : nearby[i] with { Label = $"{group.Key}{i + 1}" };
+        }
+    }
+
+    private static string? CityAt(uint mapId, HuntRoutePoint point)
+    {
+        var x = point.X;
+        var y = point.Y;
+        if (mapId == 0)
+        {
+            if (x is >= -9150 and <= -8100 && y is >= 200 and <= 1800) return "暴风城";
+            if (x is >= -5300 and <= -4500 && y is >= -1550 and <= -700) return "铁炉堡";
+            if (x is >= 1250 and <= 1750 && y is >= 100 and <= 600) return "幽暗城";
+        }
+        if (mapId == 1)
+        {
+            if (x is >= 1300 and <= 2250 && y is >= -4900 and <= -3900) return "奥格瑞玛";
+            if (x is >= -1550 and <= -900 && y is >= -350 and <= 450) return "雷霆崖";
+            if (x is >= 9400 and <= 10400 && y is >= 1850 and <= 2850) return "达纳苏斯";
+        }
+        return null;
+    }
+
+    private static IEnumerable<ServiceChoice> Mailboxes(uint mapId, RadarAtlas atlas)
+    {
+        using var reader = new StreamReader(typeof(NavigationRadarForm).Assembly.GetManifestResourceStream("RadarMailboxes.tsv")!);
+        while (reader.ReadLine() is { } line)
+        {
+            var fields = line.Split('\t');
+            if (uint.Parse(fields[0]) != mapId) continue;
+            yield return new("邮箱", new(Number(fields[1]), Number(fields[2]), Number(fields[3])), RouteArrival.Ground(1.15), atlas);
+        }
+
+        static decimal Number(string value) => decimal.Parse(value, System.Globalization.CultureInfo.InvariantCulture);
+    }
+
+    private async Task WalkToServiceAsync()
+    {
+        if (_services.SelectedItem is not ServiceChoice choice) return;
+        _services.SelectedIndex = 0;
+        if (!_services.Enabled || _canvas.Atlas != choice.Atlas) return;
+        _serviceArrival = choice.Arrival;
+        if (CanScan) _previewMode.SelectedIndex = (int)RadarPreviewKind.ClientMesh;
+        _target = choice.Point;
+        InvalidatePreview();
+        UpdateControls();
+        await WalkOrStopAsync();
+    }
 
     private Control AtlasBar(Func<CancellationToken, Task<CampNpcSaveResult>>? scan)
     {
@@ -231,6 +311,7 @@ internal sealed partial class NavigationRadarForm
             _loadedAtlas = key;
             var initial = _canvas.Atlas is null;
             _canvas.Atlas = atlas;
+            UpdateControls();
             if (!initial) _matches.Items.Clear();
             if (initial && _canvas.ServiceFocus) _canvas.FocusServices();
             _canvas.Invalidate();

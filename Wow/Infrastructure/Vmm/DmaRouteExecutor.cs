@@ -58,7 +58,8 @@ internal sealed class DmaRouteExecutor(DmaGameSnapshotReader reader, DeviceProbe
                 return true;
 
                 Task FollowAsync(RouteExecutionRequest walk, CancellationToken cancellation) =>
-                    new RouteFollower(read, input, progress, dragOptions: RouteDragOptions.ForCamera(calibration), logger: logger)
+                    new RouteFollower(read, input, progress, dragOptions: RouteDragOptions.ForCamera(calibration),
+                        cameraInput: new() { UseMiddleMouse = account.Automation.UseMiddleMouse }, logger: logger)
                         .ExecuteAsync(walk, cancellation);
                 Task<RouteExecutionRequest?> ReplanAsync(RouteWalkBlockedException error, CancellationToken cancellation) =>
                     replanGround!(stream.ReadAsync, error, cancellation);

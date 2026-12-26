@@ -63,6 +63,7 @@ internal sealed partial class HuntController(AccountAutomationSettings settings,
     private bool _returnAfterFight;
     private Guid _engaged;
     private Guid _lastCountedKill;
+    private readonly HashSet<Guid> _confirmedDead = [];
     private DateTimeOffset _lastProgress;
     private Guid _nominated;
     private bool _nominatedDefense;
@@ -305,6 +306,7 @@ internal sealed partial class HuntController(AccountAutomationSettings settings,
             _reportedPetCandidate = null;
             ResetPetRecovery();
             ResetPetDefenseSelection();
+            _confirmedDead.Clear();
             if (IsFreeHunt) _skipped.Clear();
             ResetEngagement();
             ClearLoot();
@@ -417,6 +419,10 @@ internal sealed partial class HuntController(AccountAutomationSettings settings,
         var survey = await ReadNearbySnapshotAsync(frame, token, planning: true).ConfigureAwait(false);
         if (survey?.Session != frame.Session) return;
         var nearby = survey.Units;
+        // The nearby list can still contain an attacker after its death was confirmed.
+        // Forget the exclusion once it leaves the list or is explicitly seen alive again.
+        _confirmedDead.RemoveWhere(id => frame.Target.Id == id && frame.Target.Health > 0 ||
+            !nearby.Any(unit => unit.Id == id));
         var monsterObstacles = MonsterObstacles(frame, survey.Units);
         if (checkDanger && await TryLeaveDangerCircleAsync(frame, monsterObstacles, token).ConfigureAwait(false)) return;
         TrackStartup("defense");
@@ -761,7 +767,7 @@ internal sealed partial class HuntController(AccountAutomationSettings settings,
         }
         if (await SelectEnemyAsync(current, token).ConfigureAwait(false))
             _selectedAt = _clock.GetUtcNow();
-        else if (!settings.MonsterSnap.Hybrid || !_hybridTab)
+        else if (!_snap.Hybrid || !_hybridTab)
             Exclude(candidate);
 
         Task<bool> MaintainCandidateAsync(HuntWorld current, CancellationToken cancellation) =>
@@ -1059,7 +1065,8 @@ internal sealed partial class HuntController(AccountAutomationSettings settings,
         return name is null ? null : byDistance.First(unit => MonsterSelection.Names.Equals(unit.Name, name));
     }
 
-    private bool IsSelectable(HuntWorld frame, NearbyMonster unit, bool allowBelowLevel = false) => unit.Position is { } position &&
+    private bool IsSelectable(HuntWorld frame, NearbyMonster unit, bool allowBelowLevel = false) =>
+        !_confirmedDead.Contains(unit.Id) && unit.Position is { } position &&
         (frame.IsDefenseTarget(unit) ||
             (!unit.IsElite && MatchesHuntFilters(frame,unit,position,allowBelowLevel)));
 
@@ -1195,6 +1202,7 @@ internal sealed partial class HuntController(AccountAutomationSettings settings,
 
     private void RecordConfirmedKill(Guid target,HuntWorld frame,HuntRoutePoint? corpse)
     {
+        _confirmedDead.Add(target);
         if (_lastCountedKill == target) return;
         if (corpse is { } point) _trailMemory?.Kill(frame,point,game.WorldGeneration,_clock.GetUtcNow());
         _lastCountedKill = target;

@@ -203,7 +203,45 @@ internal static partial class HuntTests
             "进入三维锁距时边走边按 Tab，继续接近原怪到技能射程，先出手再松 W。");
     }
 
-    internal static async Task FreeHuntMovingTabUsesTheSameForwardPressAsync()
+    internal static async Task MeleeTabApproachAsync()
+    {
+        foreach (var smart in new[] { false, true })
+        foreach (var confirm in new[] { false, true })
+        {
+            var unit = FreeMonster("近战目标", 15, 20);
+            var game = FreeGame(unit);
+            var clock = new Clock();
+            var bot = FreeBot(game, clock, new FakeHuntNavigation { ClearShot = true }, Settings with
+            {
+                Mode = HuntMode.Free, SmartTargeting = smart, AttackDistance = 5, TargetAcquireDistance = 20,
+                MonsterSnap = new() { Melee = true, Hybrid = true, UseLeftClick = true, MousePercent = 100 }
+            });
+            var stopped = false;
+            game.FollowMovement = async (_, keepMoving, token) =>
+            {
+                Task<bool> Step(decimal x, int ms, double? yaw = 0)
+                {
+                    clock.Advance(ms);
+                    game.World = game.World with { Position = Position(new(x, 0, 0)), ForwardYaw = yaw };
+                    return keepMoving(game.World, token);
+                }
+                Check(await Step(1, 50, null) && game.Inputs.Count == 0, "朝向未就绪时继续接近");
+                Check(await Step(2, 50) && game.Inputs.Count == 1, "在锁怪距离内边走边选");
+                game.World = game.World with { Target = new(Guid.NewGuid(), 100, true, false, unit.Position, 15) };
+                Check(await Step(4, 200) && game.Inputs.Count == 1, "等待反馈时保持移动");
+                Check(await Step(6, 200) && game.Inputs.Count == 2, "选错后继续移动并重试");
+                if (confirm) game.World = game.World with { Target = new(unit.Id, 100, true, false, unit.Position, 15) };
+                Check(await Step(8, 100) && await Step(17, 100), "近战距离外不因选怪停车");
+                stopped = !await Step(17.5m, 100);
+                return HuntMove.Interrupted;
+            };
+            await bot.TickAsync(default);
+            Check(stopped && game.Moves.Count == 1 && game.Inputs.SequenceEqual([HuntInput.SelectEnemy, HuntInput.SelectEnemy]),
+                $"近战到位停车，智能={smart}，确认={confirm}");
+        }
+    }
+
+    internal static async Task FreeHuntMovingTabUsesTheSameForwardPressAsync(bool melee = false)
     {
         var candidate = FreeMonster("正常移动入口的锁怪目标", 15, 60);
         var reader = new FakeReader { World = FrameWorld() with { PlayerLevel = 15 }, Monsters = new(new(Scope, [candidate]), true) };
@@ -224,21 +262,23 @@ internal static partial class HuntTests
             {
                 releasesAtTab ??= input.ForwardUps;
                 reader.World = reader.World with { Target = new(candidate.Id, 100, true, false, candidate.Position, candidate.Level) };
-                ObservePosition(++confirmedReads < 3 ? 19 : 32);
+                ObservePosition(++confirmedReads < 3 ? 19 : melee ? 58 : 32);
             }
             return new(reader.World, true);
         };
         reader.CombatRead = () => new(FrameWithOpening(reader.World.Target.Id), true);
         ObservePosition(0);
         using var provider = new WowSkillSnapshotProvider(reader, NoOpAppLogger.Instance, input);
-        var game = new DmaHuntSession(provider, input, input);
-        var bot = new HuntController(Settings with { Mode = HuntMode.Free }, game, NoOpAppLogger.Instance, [], [],
-            navigation: new FakeHuntNavigation());
+        var snap = new MonsterSnapSettings { Melee = melee, Hybrid = melee, UseLeftClick = melee, MousePercent = 100 };
+        var game = new DmaHuntSession(provider, input, input, monsterSnap: snap);
+        var bot = new HuntController(Settings with { Mode = HuntMode.Free, MonsterSnap = snap }, game, NoOpAppLogger.Instance, [], [],
+            navigation: new FakeHuntNavigation { ClearShot = melee });
         using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(5));
 
         await bot.TickAsync(deadline.Token);
         Check(forwardDowns == 1 && releasesAtTab == 0 && input.ForwardUps == 1 &&
-            input.Keys.SequenceEqual([HuntWorld.SelectEnemyKey, "D1"]) && confirmedReads >= 3,
+            input.Keys.SequenceEqual([HuntWorld.SelectEnemyKey, "D1"]) && confirmedReads >= 3 &&
+            (!melee || reader.World.TargetDistance <= HunterCombatDistance.MeleeReach),
             "正式移动入口保持同一次 W 发 Tab，接近到技能距离后出手并松开 W。");
 
         void ObservePosition(decimal x)

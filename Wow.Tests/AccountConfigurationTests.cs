@@ -170,11 +170,11 @@ internal static class AccountConfigurationTests
             """{"enabled":true,"sitKey":" c ","standKey":"Space"}""", strictJson)!.Normalize();
         var missing = JsonSerializer.Deserialize<CareRestSettings>(
             """{"sitKey":" ","standKey":"Space"}""", strictJson)!.Normalize();
-        Require(previous.IsConfigured && !missing.IsConfigured, "旧按键不影响恢复开关。");
+        Require(previous.IsConfigured && previous.ToggleKey == "C" && missing.ToggleKey == "X" && !missing.IsConfigured, "旧按键不影响恢复开关。");
         var saved = new CloudPlanSettings { Automation = new() { Care = new() { Rest = previous } } }.ToJson();
         var settings = saved.GetProperty("automation").GetProperty("care").GetProperty("rest");
-        Require(!settings.TryGetProperty("sitKey", out _) && !settings.TryGetProperty("standKey", out _),
-            "方案不再保存坐下或起身键。");
+        Require(settings.GetProperty("sitKey").GetString() == "C" && !settings.TryGetProperty("standKey", out _),
+            "方案保存统一的坐下和起身键。");
     }
 
     public static void CarePetRestThresholdPersistence()

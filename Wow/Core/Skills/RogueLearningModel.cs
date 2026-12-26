@@ -153,8 +153,8 @@ internal sealed class RogueLearningModel
             long ms = durationMs - s.OffsetMs;
             if (!Accepts(state, s.SpellId, ms)) continue;
             // A forced action is not a comparison. Exclude it from cells which can affect a choice.
-            if (s.Points is 2 or 3 && s.Health <= 48 && s.Energy >= 45 &&
-                (s.Candidates.Length != 2 || !s.Candidates.Contains(s.Builder) || !s.Candidates.Contains(s.Finisher))) continue;
+            if (InWindow(s.Health, s.MaxHealth, s.Points, s.Energy) &&
+                (s.Candidates.Count(id => id != 6603) != 2 || !s.Candidates.Contains(s.Builder) || !s.Candidates.Contains(s.Finisher))) continue;
             if (seen.Add(s.Tick)) yield return (state, s.SpellId, s.Tick, ms);
         }
     }
@@ -169,6 +169,9 @@ internal sealed class RogueLearningModel
         Samples++;
     }
 
+    internal static bool InWindow(long health, long maximum, int points, int energy) =>
+        points is 2 or 3 && energy >= 45 && health > 0 && health <= maximum / 3;
+
     public RoguePrediction Predict(RogueObservation state)
     {
         if (!Valid(state)) return new(0, false, 0, 0, 0, 0, "unsupported");
@@ -178,8 +181,7 @@ internal sealed class RogueLearningModel
         var finishMs = _finisher.Predict(state);
         var choice = b.Count == 0 || f.Count == 0 ? 0u : buildMs < finishMs ? state.Builder : state.Finisher;
         var reason = choice == 0 ? "missing_arm" :
-            state.Points is not (2 or 3) || state.Energy < 45 || state.Health > 48 ||
-            state.Health > state.MaximumHealth / 5 || state.MaximumHealth is < 200 or >= 400 ? "outside_window" :
+            !InWindow(state.Health, state.MaximumHealth, state.Points, state.Energy) ? "outside_window" :
             Math.Min(b.Count, f.Count) < MinimumArmSamples ? "sparse" :
             (buildMs - finishMs) * (b.Mean - f.Mean) <= 0 || Math.Abs(buildMs - finishMs) <= 100 ? "disagreement" :
             Math.Abs(b.Mean - f.Mean) <= 100 + 2 * Math.Sqrt(b.VarianceOfMean + f.VarianceOfMean)

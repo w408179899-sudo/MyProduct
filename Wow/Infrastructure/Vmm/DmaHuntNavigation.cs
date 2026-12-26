@@ -72,6 +72,11 @@ internal sealed class DmaHuntNavigation(Func<string> readDirectory, INavigationR
         {
             var arrival = serviceArrival ?? (auctioneer ? RouteArrival.Auctioneer : RouteArrival.RadarCoordinate);
             var reach = arrival.Radius;
+            if (StormwindMageTower.NeedsPortal(position, goal, serviceArrival))
+            {
+                var upper = navigation.PlanTowerEntrance(position, deadline.Token);
+                return new(position.MapId, [], [], [], upper?.Waypoints.ToArray() ?? [], false);
+            }
             var route = navigation.PlanArrival(position, goal, arrival, deadline.Token);
             if (route is not null && !arrival.Contains(route.Waypoints.LastOrDefault(route.Start), goal))
                 route = null;
@@ -101,6 +106,9 @@ internal sealed class DmaHuntNavigation(Func<string> readDirectory, INavigationR
             return PlanTravel(start, destination, arrival.Radius, token, monsterObstacles, null, taxiLeg);
 
         token.ThrowIfCancellationRequested();
+        var city = StormwindMaintenance.Route;
+        var stormwindCounter = arrival == RouteArrival.Auctioneer && start.MapId == city.MapId &&
+            RouteDistance(destination, city.Auction.Position!.Value) <= 1;
         RadarSurfaceProbe? probe = null;
         var checkedPoints = new Dictionary<HuntRoutePoint, bool>();
         var map = LoadMap(start.MapId);
@@ -111,7 +119,38 @@ internal sealed class DmaHuntNavigation(Func<string> readDirectory, INavigationR
             try { if (Accept(start.Point)) return new(start.MapId, start.Point, [], 0); }
             catch (Exception error) when (IsNavigationFailure(error)) { LogFailure(start.MapId, error); }
         }
-        var route = PlanTravel(start, destination, arrival.Radius, token, monsterObstacles, Accept, taxiLeg);
+        var route = stormwindCounter && RouteDistance(start.Point, city.Flight) <= 30
+            ? city.Plan(start, city.Auction.Position!.Value, this, monsterObstacles, token)
+            : null;
+        if (start.MapId == 0 && TryCounterStand(destination, arrival) is { } stand)
+        {
+            var approach = RouteDistance(start.Point, stand) <= .15
+                ? new CoordinateRoute(start.MapId, start.Point, [], 0)
+                : arrival == RouteArrival.Auctioneer
+                ? PlanTravel(start, stand, .85, token, monsterObstacles, null, taxiLeg)
+                : PlanCollisionGrid(start, stand, .5, IncludeWalls(start, [stand], monsterObstacles), token,
+                    acceptLanding: point => RouteDistance(point, stand) <= .15);
+            var endPoint = approach?.Waypoints.LastOrDefault(start.Point) ?? start.Point;
+            var margin = arrival.Radius - RouteDistance(endPoint, destination);
+            if (approach is not null && margin >= .12 && RouteDistance(endPoint, stand) <= .85 &&
+                arrival.Contains(endPoint, destination) && HandDrawnRadar.IsDirect(endPoint, destination, map, _wallSettings) &&
+                !CrossesWallOnSlope(endPoint, destination, map.Walls))
+            {
+                var geometry = new WowMapGeometry(GetArchive(token), start.MapId);
+                var x = (float)destination.X;
+                var y = (float)destination.Y;
+                var counter = new RadarSurfaceProbe(geometry.Read(x - 8, y - 8, x + 8, y + 8, token));
+                var eye = System.Numerics.Vector3.UnitY * 1.45f;
+                if (counter.ClearShot(RadarSurfaceProbe.ToMesh(endPoint) + eye, null, RadarSurfaceProbe.ToMesh(destination) + eye))
+                    return approach with { FinalReach = (decimal)Math.Min(.85, margin) };
+            }
+        }
+        if (start.MapId == 0 && !taxiLeg && RouteDistance(start.Point, city.Flight) < 30 &&
+            arrival is { Radius: 4 or 1.15, MaxHeight: 2.5m } &&
+            destination is { X: >= -9150 and <= -8100, Y: >= 200 and <= 1800, Z: >= 80 and <= 150 } &&
+            StormwindService(start, destination, arrival, monsterObstacles, token, p => CheckStand(p, .2)) is { } service)
+            return service;
+        route ??= PlanTravel(start, destination, arrival.Radius, token, monsterObstacles, Accept, taxiLeg);
         if (route is null) return null;
         var end = route.Waypoints.LastOrDefault(route.Start);
         // A fixed route may reach this final check without loading the local terrain archive.
@@ -131,18 +170,21 @@ internal sealed class DmaHuntNavigation(Func<string> readDirectory, INavigationR
             });
         return route;
 
-        bool Accept(HuntRoutePoint point)
+        bool Accept(HuntRoutePoint point) => CheckStand(point, .85);
+
+        bool CheckStand(HuntRoutePoint point, double reserve)
         {
             token.ThrowIfCancellationRequested();
             var distance = RouteDistance(point, destination);
             if (!arrival.Contains(point, destination)) return false;
             if (distance <= .85) return true;
             // The follower may stop .85 yards before its planned endpoint.
-            if (distance > arrival.Radius - .85) return false;
+            if (distance > arrival.Radius - reserve) return false;
             if (checkedPoints.TryGetValue(point, out var safe)) return safe;
             if (!HandDrawnRadar.IsDirect(point, destination, map, _wallSettings) ||
                 CrossesWallOnSlope(point, destination, map.Walls)) return checkedPoints[point] = false;
             if (OrgrimmarAuctionRoute.IsRecordedEndpoint(start.MapId, point, destination)) return true;
+            if (stormwindCounter && point == city.Legs[2].Approach[^1]) return true;
             if (probe is null)
             {
                 var source = new WowMapGeometry(GetArchive(token), start.MapId);
@@ -151,9 +193,77 @@ internal sealed class DmaHuntNavigation(Func<string> readDirectory, INavigationR
                 var geometry = source.Read(center.X - pad, center.Z - pad, center.X + pad, center.Z + pad, token);
                 probe = new RadarSurfaceProbe(geometry).Around(center, pad, token);
             }
-            return checkedPoints[point] = probe.SupportsArrival(point, destination,
+            var supported = probe.SupportsArrival(point, destination,
                 arrival == RouteArrival.RadarCoordinate, arrival == RouteArrival.Auctioneer);
+            if (!supported && reserve == .2 && arrival.Radius == 4 &&
+                (Math.Abs(point.Z - destination.Z) <= .5m ||
+                 TryCounterStand(destination, arrival) is { } known && RouteDistance(known, point) < .15))
+            {
+                var eye = Vector3.UnitY * 1.45f;
+                var npc = RadarSurfaceProbe.ToMesh(destination);
+                supported = probe.FindFloor(npc, .5f, out _) &&
+                    probe.ClearShot(RadarSurfaceProbe.ToMesh(point) + eye, null, npc + eye);
+            }
+            return checkedPoints[point] = supported;
         }
+    }
+
+    internal CoordinateRoute? PlanTowerEntrance(RoutePosition start, CancellationToken token)
+    {
+        var route = StormwindService(start, StormwindMageTower.Entrance, RouteArrival.Ground(1.15),
+            null, token, p => StormwindMageTower.InTrigger(p, .85m));
+        return route != null && StormwindMageTower.InTrigger(route.Waypoints[^1], route.FinalReach) ? route : null;
+    }
+
+    private CoordinateRoute? StormwindService(RoutePosition start, HuntRoutePoint goal, RouteArrival arrival,
+        HuntMonsterObstacles? obstacles, CancellationToken token, Func<HuntRoutePoint, bool> accept)
+    {
+        HuntRoutePoint oldTown = new(-8747, 569, 98);
+        HuntRoutePoint canal = new(-8843, 711, 97);
+        HuntRoutePoint square = new(-8718, 729, 99);
+        HuntRoutePoint[] via = goal switch
+        {
+            { X: > -8500, Y: < 660 } => [oldTown, new(-8558, 516, 100)],
+            { X: > -8500 } => [square, new(-8501, 661, 100)],
+            { Y: < 530, X: > -8810 } => [oldTown],
+            { Y: > 950, X: > -8820 } => [square, new(-8724, 926, 101)],
+            { Y: > 760, X: > -8810 } => [square],
+            { Y: > 920 } => [canal, new(-8901, 912, 111)],
+            { Y: > 770 } => [canal],
+            _ => []
+        };
+        var current = start;
+        var legs = new List<CoordinateRoute>();
+        foreach (var stop in via.Append(goal))
+        {
+            var final = stop == goal;
+            var leg = PlanCollisionGrid(current, stop, final ? arrival.Radius - .2 : 4,
+                IncludeWalls(current, [stop], obstacles), token, acceptLanding: final ? accept : _ => true);
+            if (leg is null || !final && leg.ThroughDoor || legs.Count > 0 && leg.StartCorrection.HasValue) return null;
+            legs.Add(leg);
+            current = current with { Point = leg.Waypoints[^1] };
+        }
+        var margin = arrival.Radius - RouteDistance(current.Point, goal);
+        if (margin < .19 || !accept(current.Point)) return null;
+        return legs[0] with
+        {
+            Waypoints = legs.SelectMany(l => l.Waypoints).ToArray(),
+            ThroughDoor = legs[^1].ThroughDoor,
+            DoorExits = legs[^1].DoorExits.Select(i => i + legs.SkipLast(1).Sum(l => l.Waypoints.Count)).ToArray(),
+            PreciseCorners = [.. legs.SelectMany(l => l.PreciseCorners), .. legs.Skip(1).Select(l => l.Start)],
+            Length = legs.Sum(l => l.Length), ProjectedGoal = current.Point,
+            FinalReach = Math.Min(.85m, (decimal)margin),
+            SmoothGround = legs.Any(l => l.SmoothGround is null) ? null : new(() =>
+            {
+                var traces = legs.Select(l => l.SmoothGround!.Open()).ToArray();
+                return (from, to) =>
+                {
+                    foreach (var trace in traces)
+                        if (trace(from, to) is { } hit) return hit;
+                    return null;
+                };
+            }, obstacles?.ForSteering ?? HuntMonsterObstacles.Empty, AllowReplan: false)
+        };
     }
 
     private CoordinateRoute? PlanTravel(RoutePosition start, HuntRoutePoint destination, double reach,
@@ -449,7 +559,11 @@ internal sealed class DmaHuntNavigation(Func<string> readDirectory, INavigationR
                     return null;
                 }
                 phase = "search";
-                return surface.Search(start, destination, Math.Max(.5, goalReach), monsters, budget.Token, verifyDeparture, acceptLanding);
+                var path = surface.Search(start, destination, Math.Max(.5, goalReach), monsters, budget.Token,
+                    verifyDeparture, acceptLanding);
+                return path ?? (start.MapId == 0 && !verifyDeparture
+                    ? StormwindShopThreshold(surface, start, destination, goalReach, monsters, budget.Token, acceptLanding)
+                    : null);
             }
             var route = SearchGrid(grid);
             // Expand only a failed local search. Both attempts share the four-second budget.
@@ -472,7 +586,7 @@ internal sealed class DmaHuntNavigation(Func<string> readDirectory, INavigationR
                 return null;
             }
             result = "planned";
-            if (SmoothNavigation)
+            if (SmoothNavigation && !route.ThroughDoor)
             {
                 var passage = PassageCheck(map, _wallSettings);
                 route = route with { SmoothGround = new(() => (from, to) =>
@@ -510,6 +624,65 @@ internal sealed class DmaHuntNavigation(Func<string> readDirectory, INavigationR
                 ["elapsedMs"] = watch.ElapsedMilliseconds
             });
         }
+    }
+
+    // Surveyed floor positions outside the Stormwind counters, keyed by NPC position.
+    private static HuntRoutePoint? TryCounterStand(HuntRoutePoint destination, RouteArrival arrival)
+    {
+        if (arrival == RouteArrival.Auctioneer && RouteDistance(destination, new(-8821.531m, 659.8862m, 97.38125m)) <= .5)
+            return new(-8820.857m, 664.2889m, 95.4257m);
+        if (arrival != RouteArrival.Ground(4)) return null;
+        if (RouteDistance(destination, new(-8741.680m, 1095.500m, 93.796m)) <= .5)
+            return new(-8739.601m, 1093.6m, 92.5461m);
+        if (RouteDistance(destination, new(-8931.233m, 605.8006m, 99.52338m)) <= .5)
+            return new(-8928m, 607.6m, 99.52264m);
+        if (RouteDistance(destination, new(-8935.272m, 613.1346m, 99.52325m)) <= .5)
+            return new(-8932m, 615.2m, 99.52264m);
+        if (RouteDistance(destination, new(-8939.276m, 620.5379m, 99.52312m)) <= .5)
+            return new(-8936m, 622.4m, 99.52264m);
+        return null;
+    }
+
+    private CoordinateRoute? StormwindShopThreshold(CollisionWalkGrid grid, RoutePosition start,
+        HuntRoutePoint destination, double reach, HuntMonsterObstacles? obstacles, CancellationToken token,
+        Func<HuntRoutePoint, bool>? acceptLanding)
+    {
+        // The shop threshold spans one missing grid column. Check the actual floor and
+        // headroom before joining the two independent walks, in either direction.
+        HuntRoutePoint outside = new(-8796m, 760m, 96.95844m);
+        HuntRoutePoint inside = new(-8796m, 760.8m, 96.28781m);
+        if (destination is { X: > -8400 and < -8380, Y: > 680 and < 700 })
+        {
+            outside = new(-8402.8m, 682.4m, 95.28661m);
+            inside = new(-8402.4m, 682.8m, 95.961624m);
+        }
+        else if (destination is { X: > -9100 and < -9030, Y: > 820 and < 860 })
+        {
+            outside = new(-9024.525m, 836.8986m, 105.6183m);
+            inside = new(-9025.726m, 838.4985m, 107.0678m);
+        }
+        else if (Math.Min(RouteDistance(start.Point, inside), RouteDistance(destination, inside)) > 15) return null;
+        if (!grid.Covers(outside) || !grid.Covers(inside)) return null;
+        var geometry = new WowMapGeometry(GetArchive(token), start.MapId);
+        var x = (float)outside.X;
+        var y = (float)outside.Y;
+        var probe = new RadarSurfaceProbe(geometry.Read(x - 5, y - 5, x + 5, y + 5, token));
+        if (!probe.Check(new(outside, inside), checkSideSupport: true, allowDoorThreshold: true)) return null;
+        if (RouteDistance(start.Point, inside) < 15 && RouteDistance(start.Point, inside) < RouteDistance(destination, inside))
+            (inside, outside) = (outside, inside);
+        var approach = grid.Search(start, outside, .35, obstacles, token);
+        if (approach is null || grid.Trace(approach.Waypoints[^1], outside) is null) return null;
+        var exit = grid.Search(start with { Point = inside }, destination, Math.Max(.5, reach), obstacles,
+            token, acceptLanding: acceptLanding);
+        if (exit is null) return null;
+        var approachEnd = approach.Waypoints[^1];
+        IReadOnlyList<HuntRoutePoint> entry = approachEnd == outside ? approach.Waypoints : [.. approach.Waypoints, outside];
+        return new(start.MapId, start.Point, [.. entry, inside, .. exit.Waypoints],
+            approach.Length + RouteDistance(approachEnd, outside) + RouteDistance(outside, inside) + exit.Length, true)
+        {
+            DetailedGround = true, ProjectedGoal = exit.ProjectedGoal, StartCorrection = approach.StartCorrection,
+            PreciseCorners = [.. approach.PreciseCorners, outside, inside], DoorExits = [entry.Count]
+        };
     }
 
     private CoordinateRoute? TryPlanRoute(RoutePosition start, HuntRoutePoint destination, CancellationToken token, double goalReach,

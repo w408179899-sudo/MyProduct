@@ -249,6 +249,57 @@ internal static class StormwindTravelTests
             ("offGround", new(-8833.517m, 483.4529m, 109.6122m), new(-8850, 577, 94), RouteArrival.Coordinate(false))
         ];
         var failures = 0;
+        var platform = new RoutePosition(0, new(-8842.239m, 493.8703m, 109.6093m), DateTimeOffset.UnixEpoch);
+        var radarAuction = new HuntRoutePoint(-8824.280m, 665.711m, 97.467m);
+        var descent = nav.PlanArrival(platform, radarAuction, RouteArrival.Auctioneer, default);
+        if (descent is null || !descent.Waypoints.Any(p => RouteArrival.Ground(3).Contains(p, mailbox)) ||
+            !RouteArrival.Auctioneer.Contains(descent.Waypoints[^1], radarAuction))
+            throw new InvalidOperationException("Stormwind auction approach must connect through the mailbox.");
+        var shop = new HuntRoutePoint(-8802.570m, 767.463m, 96.421m);
+        var hall = platform with { Point = new(-8821.484m, 666.8452m, 95.4257m) };
+        foreach (var (npc, arrival) in new (HuntRoutePoint, RouteArrival)[]
+        {
+            (new(-8821.530m, 659.886m, 97.465m), RouteArrival.Auctioneer),
+            (new(-8931.230m, 605.801m, 99.606m), RouteArrival.Ground(4)),
+            (new(-8935.270m, 613.135m, 99.606m), RouteArrival.Ground(4)),
+            (new(-8939.280m, 620.538m, 99.606m), RouteArrival.Ground(4))
+        })
+        {
+            var walk = nav.PlanArrival(hall, npc, arrival, default);
+            if (walk is not { Waypoints.Count: > 0 } || !arrival.Contains(walk.Waypoints[^1], npc) ||
+                PathRecordingBuffer.Distance(walk.Waypoints[^1], npc) + (double)walk.FinalReach > arrival.Radius + .00001)
+                throw new InvalidOperationException($"Unreachable Stormwind counter {npc}.");
+        }
+        var counter = new HuntRoutePoint(-8796.79m, 706.0299m, 102.2846m);
+        foreach (var (from, to) in new[] { (counter, shop), (shop, counter) })
+        {
+            var walk = nav.PlanArrival(platform with { Point = from }, to, RouteArrival.Ground(4), default);
+            if (walk is null || !RouteArrival.Ground(4).Contains(walk.Waypoints[^1], to))
+                throw new InvalidOperationException("Unreachable Stormwind shop threshold.");
+        }
+        var park = platform with { Point = new(-8727.997m, 1102.026m, 92.52041m) };
+        var druid = new HuntRoutePoint(-8741.680m, 1095.500m, 93.796m);
+        var parkWalk = nav.PlanArrival(park, druid, RouteArrival.Ground(4), default);
+        if (parkWalk is not { Waypoints.Count: > 0 } || !RouteArrival.Ground(4).Contains(parkWalk.Waypoints[^1], druid))
+            throw new InvalidOperationException("Unreachable Stormwind park trainer.");
+        var blocked = platform with { Point = new(-8409.561m, 680.488m, 95.28509m) };
+        var smith = new HuntRoutePoint(-8419.300m, 646.603m, 97.532m);
+        var detour = nav.PlanArrival(blocked, smith, RouteArrival.Ground(4), default);
+        if (detour is not { Waypoints.Count: > 0 } || !nav.AllowsFixedRoute(detour) ||
+            !RouteArrival.Ground(4).Contains(detour.Waypoints[^1], smith))
+            throw new InvalidOperationException("Unreachable Stormwind smith after obstacle detour.");
+        var tower = platform with { Point = new(-9009.449m, 877.6143m, 29.6207m) };
+        foreach (var trainer in new HuntRoutePoint[]
+        {
+            new(-9006.110m, 885.375m, 29.704m), new(-9012.530m, 867.142m, 29.704m),
+            new(-8989.700m, 861.881m, 29.704m), new(-8991.900m, 847.484m, 29.704m)
+        })
+        {
+            var walk = nav.PlanArrival(tower, trainer, RouteArrival.Ground(4), default);
+            if (walk is null || !RouteArrival.Ground(4).Contains(walk.Waypoints[^1], trainer))
+                throw new InvalidOperationException($"Unreachable trainer in Stormwind tower {trainer}.");
+            tower = tower with { Point = walk.Waypoints[^1] };
+        }
         // Service coordinates identify the ends of a leg. The next walk starts where the previous
         // one landed, since a counter or raised platform may separate the NPC from the player.
         (string Name, HuntRoutePoint Point, RouteArrival Arrival)[] stops =

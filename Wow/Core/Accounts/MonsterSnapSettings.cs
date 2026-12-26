@@ -2,6 +2,9 @@ namespace Wow.Core.Accounts;
 
 internal sealed record MonsterSnapSettings
 {
+    public bool Melee { get; init; }
+    // Keep the saved ranged preferences when switching combat types.
+    internal MonsterSnapSettings ForCombat => Melee ? this with { UseLeftClick = false, Hybrid = false } : this;
     public bool UseLeftClick { get; init; }
     public bool Hybrid { get; init; }
     public int MousePercent { get; init; } = 65;

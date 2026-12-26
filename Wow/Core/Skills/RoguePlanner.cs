@@ -32,6 +32,7 @@ internal readonly record struct RogueDecision(uint SpellId, RogueAction Action, 
     string? Preference = null);
 internal sealed record RogueAdvice(SkillGameSession Session, Guid Target, RogueState State, uint SpellId)
 {
+    internal bool UtilityTrial { get; init; }
     internal bool Sequence { get; init; }
     internal bool GapThrow { get; init; }
     internal uint Tick { get; init; }
@@ -77,6 +78,15 @@ internal static class RoguePlanner
         CombatPreferences style = default)
     {
         var original = ChooseConfigured(frame, priority, rules, style);
+        if (style.Advice is { UtilityTrial: true } trial)
+        {
+            if (trial.Session != frame.Session || trial.Target != frame.Target || trial.State != frame.Rogue ||
+                trial.Tick == 0 || unchecked(frame.GameTick - trial.Tick) > 500 ||
+                original.Action != RogueAction.Build || !style.Enabled ||
+                !priority.Any(skill => skill.SpellId == trial.SpellId && CanTrial(frame, skill, rules, style)))
+                return original;
+            return new(trial.SpellId, RogueAction.Unknown, "Unknown", "", "utility_trial");
+        }
         if (style.Advice is { Sequence: true } sequence)
         {
             // Failed sequence advice must not be interpreted as the older two-point predictor.
@@ -93,6 +103,18 @@ internal static class RoguePlanner
             original.SpellId != builder || advice.SpellId != finisher) return original;
         return new(advice.SpellId, RogueAction.Finish, "Finish", "", "learned_finish");
     }
+
+    internal static bool CanTrial(SkillCombatFrame frame, ConfiguredSkill skill, RogueSettings rules, CombatPreferences style) =>
+        rules.Enabled && Identify(skill) == RogueAction.Unknown && style.SpentUtility?.Contains(skill.SpellId) != true &&
+        frame.GameTick != 0 && frame.CanFight && frame.Target != Guid.Empty && !frame.GlobalCooldown &&
+        frame.PlayerLife is not (HuntLife.Dead or HuntLife.Ghost) &&
+        frame.PlayerHealth is { Maximum: > 0 } hp && hp.Current <= hp.Maximum && !hp.Below(75) &&
+        frame.Rogue is { Points: 0, Health: > 0 } state && state.Health <= state.MaximumHealth &&
+        state.Health > state.MaximumHealth / 2 && state.Energy >= rules.BuilderCost &&
+        frame.TargetDistance is >= 0 and <= MeleeStart.Reach &&
+        frame.RangedStatus(skill.SpellId) is { TargetedRange: true, BlockingCooldown: null } &&
+        !frame.Cooldowns.IsDefault && !frame.Cooldowns.Any(c => c.Blocks(frame.GameTick, skill.SpellId, 0)) &&
+        Available(frame, skill, rules);
 
     private static bool MatchesSequence(SkillCombatFrame frame, RogueAdvice proposal) =>
         frame.Session == proposal.Session && frame.Target == proposal.Target &&
@@ -205,8 +227,8 @@ internal static class RoguePlanner
         builder = finisher = 0;
         if (!rules.Enabled || rules.DamagePerPoint <= 0 || rules.BuilderCost != 45 || rules.FinisherCost != 35 ||
             frame.BlockedByClaim || frame.Target == Guid.Empty ||
-            frame.Rogue is not { Points: 2 or 3, Health: > 0 and <= 48, MaximumHealth: >= 200 and < 400, Energy: >= 45 } state ||
-            state.Points >= rules.FinishAt || state.Health > state.MaximumHealth / 5 ||
+            frame.Rogue is not { } state || !RogueLearningModel.InWindow(state.Health, state.MaximumHealth, state.Points, state.Energy) ||
+            state.Points >= rules.FinishAt ||
             state.Health <= (long)rules.DamagePerPoint * state.Points) return false;
 
         // Keep the configured finisher-before-builder order, ignoring only inactive utilities.
@@ -219,7 +241,7 @@ internal static class RoguePlanner
                 if (finisher == 0) return false;
                 builder = skill.SpellId;
             }
-            else if (Available(frame, skill, rules)) return false;
+            else if (role != RogueAction.Attack && Available(frame, skill, rules)) return false;
         }
         return builder != 0 && finisher != builder && Ready(finisher) && Ready(builder);
 
@@ -302,6 +324,10 @@ internal static class RoguePlanner
             {
                 _ when style.SpentUtility?.Contains(skill.SpellId) == true => "already_attempted",
                 _ when execute && action is not (RogueAction.Finish or RogueAction.Shank) => "reserve_execute",
+                RogueAction.Unknown when frame.RangedStatus(skill.SpellId) is not { Reason: SkillReadiness.Ready }
+                    => frame.RangedStatus(skill.SpellId)?.Reason.ToString() ?? "readiness_missing",
+                RogueAction.Unknown when frame.RangedStatus(skill.SpellId) is { TargetedRange: false }
+                    => "target_range_unverified",
                 _ when !Situation(frame, skill.SpellId, action, state, rules) => "situation",
                 RogueAction.Attack => null,
                 RogueAction.Slice or RogueAction.Finish when state.Points == 0 => "no_points",

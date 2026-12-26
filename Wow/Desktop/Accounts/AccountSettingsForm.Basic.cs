@@ -36,6 +36,7 @@ internal sealed partial class AccountSettingsForm
     private readonly CheckBox _loot = Check(UiText.Get("拾取物品"), "enableLoot");
     private readonly RadioButton _holdRight = new() { Name = "holdRightAlways", Text = UiText.Get("始终按住"), AutoSize = true };
     private readonly RadioButton _holdRightMoving = new() { Name = "holdRightMoving", Text = UiText.Get("仅移动或转向时按住"), AutoSize = true };
+    private readonly RadioButton _holdMiddle = new() { Name = "holdMiddle", Text = UiText.Get("按住中键前进"), AutoSize = true };
     private readonly RadioButton _holdRightCombat = new() { Name = "holdRightCombat", Text = UiText.Get("战斗时按需按住"), AutoSize = true };
     private readonly CheckBox _autoEquip = Check(UiText.Get("自动穿装（猎人）"), "autoEquipEnabled");
     private readonly NumericUpDown _autoEquipLevel = Number("autoEquipLevelLimit", 1, AutoEquipSettings.MaximumLevelLimit);
@@ -143,15 +144,16 @@ internal sealed partial class AccountSettingsForm
             if (slider == _attackBuffer) _attackDistance.ValueChanged += (_, _) => RefreshValue();
             return Row(Caption(title), slider, value);
         }
-        var rightButtonRow = Row(Caption(UiText.Get("鼠标右键")), _holdRight, _holdRightMoving, _holdRightCombat);
+        var rightButtonRow = Row(Caption(UiText.Get("移动按键")), _holdRight, _holdRightMoving, _holdRightCombat, _holdMiddle);
         var combat = SectionWithHelp("战斗行为", "huntCombatHelp",
             [
-                "精准移动按原路线逐点转向。流畅移动在空旷处尽量按住 W 转弯，窄路、门口和终点仍按原精度通过或停下。",
-                "战斗朝向容差设为 5° 时，朝向误差不超过 5° 就停止修正。吸附角度设为 15° 时，远处追怪可提前按 W，近处已在射程内则只转向。",
-                "直线追怪时，转向误差进入吸附角度就按 W，边走边修正。设为 0° 时按原精度起步。",
+                "精准移动按原路线逐点转向。流畅移动在空旷处尽量边走边转，窄路、门口和终点仍按原精度通过或停下。",
+                "战斗朝向容差设为 5° 时，朝向误差不超过 5° 就停止修正。吸附角度设为 15° 时，远处追怪可提前起步，近处已在射程内则只转向。",
+                "直线追怪时，转向误差进入吸附角度就起步，边走边修正。设为 0° 时按原精度起步。",
                 "攻击距离 30 码、缓冲 5 码时，首次到 30 码就尝试发技能，原目标退到 35 码仍可续打。超过 35 码需重新接近到 30 码。技能本身的射程仍然有效。",
                 "主动怪是靠近后可能先打你的怪。自由打怪时，勾选优先攻击，同一优先级里会先考虑它们。",
                 "卡怪排除时长填 30 秒，卡住的怪被跳过后，要等 30 秒才会再考虑它。",
+                "前三项使用右键和 W。选择中键后，按住中键前进，移动鼠标转向，松开即停。原地转向仍用右键。请先在游戏内绑定中键。",
                 "选择战斗时按需按住后，平时保持右键，人物进战后只在移动或转向时按住。站着连续放技能时鼠标可自由使用。",
                 "原地打怪时，找不到怪可以回原点。也可以设置打完后离原点太远就往回走。",
                 "打怪半径只限制主动攻击，受到攻击时仍会自卫。"
@@ -164,6 +166,7 @@ internal sealed partial class AccountSettingsForm
             ChaseRow(_attackDistance, en ? "Attack distance" : "攻击距离", en ? " yd" : " 码"),
             ChaseRow(_attackBuffer, en ? "Attack buffer" : "攻击缓冲", en ? " yd" : " 码"));
         rightButtonRow.WrapContents = true;
+        _holdMiddle.CheckedChanged += (_, _) => MarkDirty();
         _holdRight.CheckedChanged += (_, _) => MarkDirty();
         _holdRightCombat.CheckedChanged += (_, _) => MarkDirty();
         _combatReturn.CheckedChanged += (_, _) => _returnDistance.Enabled = _combatReturn.Checked;
@@ -255,7 +258,8 @@ internal sealed partial class AccountSettingsForm
         ApplyMonsterSnap(settings.MonsterSnap ?? new());
         _holdRight.Checked = settings.KeepRightMouseDown && !settings.ReleaseRightInCombat;
         _holdRightCombat.Checked = settings.KeepRightMouseDown && settings.ReleaseRightInCombat;
-        _holdRightMoving.Checked = !settings.KeepRightMouseDown;
+        _holdRightMoving.Checked = !settings.KeepRightMouseDown && !settings.UseMiddleMouse;
+        _holdMiddle.Checked = settings.UseMiddleMouse;
         _autoEquip.Checked = settings.AutoEquip.Enabled;
         _autoEquipLevel.Value = settings.AutoEquip.LevelLimit;
         _nearLogout.Checked = settings.LogoutNearPlayers;
@@ -302,6 +306,7 @@ internal sealed partial class AccountSettingsForm
         TargetAcquireDistance = _lockDistance.Value,
         EnableLoot = _loot.Checked,
         MonsterSnap = ReadMonsterSnap(),
+        UseMiddleMouse = _holdMiddle.Checked,
         KeepRightMouseDown = _holdRight.Checked || _holdRightCombat.Checked,
         ReleaseRightInCombat = _holdRightCombat.Checked,
         AutoEquip = new() { Enabled = _autoEquip.Checked, LevelLimit = (int)_autoEquipLevel.Value },

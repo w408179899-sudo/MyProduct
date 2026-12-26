@@ -10,6 +10,7 @@ internal sealed class CameraFeedbackTimeoutException() : TimeoutException("æ²¡æœ
 
 internal sealed class RouteCameraInputState
 {
+    internal bool UseMiddleMouse { get; init; }
     internal bool KeepRightDown { get; set; }
     internal bool RightDown { get; set; }
     internal int TurnsWithoutChange { get; set; }
@@ -107,7 +108,7 @@ internal sealed partial class RouteFollower
             await DelayMs(_drag.SettleMs, token).ConfigureAwait(false);
             pose = await ReadTurnPoseAsync(map, token).ConfigureAwait(false);
             var before = AngleErrors(pose, target, routeMovement);
-            if (WithinTurnTolerance(before, yawTolerance, combatYawTolerance.HasValue))
+            if (WithinTurnTolerance(before, yawTolerance, routeMovement || combatYawTolerance.HasValue))
             {
                 aligned = true;
                 break;
@@ -150,7 +151,7 @@ internal sealed partial class RouteFollower
 
             changed = true;
             pose = observed;
-            if (WithinTurnTolerance(after, yawTolerance, combatYawTolerance.HasValue))
+            if (WithinTurnTolerance(after, yawTolerance, routeMovement || combatYawTolerance.HasValue))
             {
                 aligned = true;
                 break;

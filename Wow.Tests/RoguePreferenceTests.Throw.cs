@@ -205,6 +205,68 @@ internal static partial class RoguePreferenceTests
         await ThrowGapAsync(settings, ready with { Rogue = ready.Rogue! with { Health = 152, Points = 0 }, TargetDistance = 2 });
     }
 
+    private static async Task UtilityTrialAsync()
+    {
+        const uint id = 1259812;
+        var skill = new ConfiguredSkill(id, "unknown");
+        var plan = Plan with { Priority = [Finish, Build, skill], Discovered = new HashSet<uint> { id } };
+        var sample = Sample(0, 71, 90);
+        var frame = sample with
+        {
+            Rogue = sample.Rogue! with { MaximumHealth = 71, TargetCast = 0 },
+            Keys = sample.Keys.Add(id,"D7"), TargetDistance = 2, PlayerHealth = new(99,100),
+            RangedReadiness = sample.RangedReadiness.Add(id,new(SkillReadiness.Ready,2) { TargetedRange=true })
+        };
+        bool Compare(long hp) => RoguePlanner.CanCompare(frame with
+            { Rogue = frame.Rogue! with { Health = hp, Points = 2 } }, Plan.Priority, Plan.Rogue);
+        Check(Compare(23) && !Compare(24) && !Compare(12), "relative window preserves lethal finisher");
+        var world = new HuntWorld(frame.Session, new(frame.Session.Map,new(0,0,0),DateTimeOffset.UtcNow),
+            HuntLife.Alive,new(frame.Target,71,true,false,new(2,0,0)),null,4) { PlayerHealth=frame.PlayerHealth };
+        var monster = new NearbyMonster(frame.Target,123,"test",Level:4);
+        var sink = new Battles();
+        var session = new CombatLearningSession(4,sink,NoOpAppLogger.Instance,CombatLearningMode.Adaptive,
+            new BattleTime(),owner:frame.Session);
+        session.Attach("test",0,new CombatProgress().Save(new CombatEvolution(1)),false);
+        session.Survey(world,[monster]);
+        session.Begin(world,monster,false);
+        var trial = session.Propose(frame,plan,Eager);
+        Check(trial.Advice is { UtilityTrial:true } &&
+            session.Propose(frame,plan with { SelectionMode=SkillSelectionMode.Manual },Eager).Advice == null &&
+            session.Propose(frame,plan with { Disabled=[skill] },Eager).Advice == null, "automatic utility only");
+        var lost = frame with { RangedReadiness=frame.RangedReadiness.SetItem(id,new(SkillReadiness.Ready,2)) };
+        foreach (var invalid in new[] { lost, frame with { PlayerHealth=new(50,100) },
+            frame with { GameTick=601 }, frame with { Target=Guid.NewGuid() },
+            frame with { RangedReadiness=frame.RangedReadiness.SetItem(id,new(SkillReadiness.Cooldown,2)) } })
+            Check(RoguePlanner.Choose(invalid,plan.Priority,plan.Rogue,trial).SpellId != id,"unsafe trial");
+        var success = new CombatLearningSession(4,new Battles(),NoOpAppLogger.Instance,CombatLearningMode.Adaptive,
+            new BattleTime(),owner:frame.Session);
+        success.Attach("test",0,new CombatProgress().Save(new CombatEvolution(1)),false);
+        success.Survey(world,[monster]);
+        success.Begin(world,monster,false);
+        success.CheckReceipt(frame,true);
+        success.RogueStep(frame,plan,Eager,RoguePlanner.Choose(frame,plan.Priority,plan.Rogue,trial),true);
+        Check(success.GuardUtility(frame,Eager).SpentUtility?.Contains(id)==true,"pending remains blocked");
+        success.Feedback(frame with { GameTick=200 },id,"confirmed");
+        Check(success.GuardUtility(frame,Eager).SpentUtility==null &&
+            success.Propose(frame,plan,Eager).Advice==null,"confirmed returns to normal priority without another trial");
+        var reader = new Reader(frame,plan);
+        var keys = new HuntTests.RecordingInput();
+        using var provider = new WowSkillSnapshotProvider(reader,NoOpAppLogger.Instance,keys);
+        var rotation = new SkillRotation(plan,new DmaHuntSession(provider,keys,keys),NoOpAppLogger.Instance,
+            huntOpening:true) { CombatStyle=Eager, Learning=session };
+        var published = await provider.ReadAsync(default);
+        reader.Frame = lost with { GameTick=101 };
+        await rotation.TickAsync(published,default);
+        Check(keys.Keys.Count==0,"trial lost targeting before dispatch");
+        reader.Frame = frame with { GameTick=102 };
+        await rotation.TickAsync(await provider.ReadAsync(default),default);
+        Check(keys.Keys.SequenceEqual(["D7"]),"trial can preempt a builder");
+        reader.Frame = frame with { GameTick=2000 };
+        await rotation.TickAsync(await provider.ReadAsync(default),default);
+        Check(session.GuardUtility(frame,Eager).SpentUtility?.Contains(id)==true &&
+            session.Propose(frame,plan,Eager).Advice==null,"no repeat after missing feedback");
+    }
+
     private static async Task ThrowGapAsync(AccountSkillSettings rules, SkillCombatFrame melee)
     {
         var sink = new Battles();

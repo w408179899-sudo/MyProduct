@@ -149,7 +149,11 @@ internal sealed partial class NavigationRadarForm : Form
         var tracking = watchPosition is not null || navigate is not null;
         _centerPlayer.Visible = _fitRoute.Visible = tracking;
         _undo.MinimumSize = new Size(54, _undo.MinimumSize.Height);
-        var actions = Row(_undo, _delete, _previewMode, _preview, _applyGoal, _save, _cancel, _live, _centerPlayer, _fitRoute, _avoidObstacles, _walk);
+        var actions = Row(_undo, _delete, _previewMode, _preview, _applyGoal, _save, _cancel, _live, _centerPlayer, _fitRoute, _avoidObstacles, _walk, _services);
+        _services.Items.Add("常用服务");
+        _services.SelectedIndex = 0;
+        _services.DropDown += (_, _) => LoadServices();
+        _services.SelectionChangeCommitted += async (_, _) => await WalkToServiceAsync();
         foreach (Control action in actions.Controls)
             action.Margin = new Padding(1, 3, 1, 3);
         root.Controls.Add(actions, 0, 1);
@@ -783,6 +787,7 @@ internal sealed partial class NavigationRadarForm : Form
         _undo.Enabled = ready && _history.Count > 0;
         _preview.Enabled = !_browsing && ready && _target.HasValue && ((RadarPreviewKind)_previewMode.SelectedIndex == RadarPreviewKind.HandDrawn || CanScan);
         UpdateWalkControl(ready && !_browsing);
+        _services.Enabled = ready && !_browsing && CanWalk && _position is not null && _canvas.Atlas is not null;
         _applyGoal.Enabled = !_browsing && ready && _target.HasValue;
         _save.Enabled = ready && HasChanges;
         if (_browsing || _readOnlyMap) _tools.Enabled = false;

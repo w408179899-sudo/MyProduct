@@ -11,7 +11,7 @@ internal sealed record MonsterAvoidanceSettings
     public decimal DangerRadius { get; init; } = 40;
     public int DangerLevelDifference { get; init; } = 3;
     public decimal FloorTolerance { get; init; } = 3;
-    public decimal GroupDistance { get; init; } = 30;
+    public decimal GroupDistance { get; init; } = 10;
     public decimal GroupHeightTolerance { get; init; } = 10;
     public decimal GroupRadius { get; init; } = 18;
     public decimal LowAggressorRadius { get; init; } = 20;

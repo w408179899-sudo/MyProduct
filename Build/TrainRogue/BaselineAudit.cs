@@ -19,12 +19,18 @@ internal sealed class BaselineAudit
     internal static object Coverage(RogueLearningModel model)
     {
         const int need=RogueLearningModel.MinimumArmSamples;
-        // All eligible maximum health values share the same key. Counts are independent of regression values.
-        var rows=(from points in new[]{2,3}
-                  from hp in new[]{1,25}
+        // Enumerate the model's capped health buckets that intersect the comparison window.
+        var rows=(from band in Enumerable.Range(0,6)
+                  let maximum=band==5 ? 10000000 : (band+1)*200-1
+                  from points in new[]{2,3}
+                  from index in Enumerable.Range(0,12)
+                  let hp=index<2 ? 1+24*index : 49+48*(index-2)
                   from energy in new[]{45,80}
-                  let p=model.Predict(new(hp,287,energy,points,1757,6760))
-                  select new {Points=points,MinHealth=hp,MaxHealth=hp+23,MinEnergy=energy,MaxEnergy=energy==45?79:200,
+                  where RogueLearningModel.InWindow(hp,maximum,points,energy)
+                  let p=model.Predict(new(hp,maximum,energy,points,1757,6760))
+                  select new {Points=points,MinMaximum=Math.Max(1,band*200),MaxMaximum=maximum,
+                      MinHealth=hp,MaxHealth=Math.Min(maximum/3,index==11 ? maximum : hp+(index<2?23:47)),
+                      MinEnergy=energy,MaxEnergy=energy==45?79:200,
                       p.BuildCount,p.FinishCount,BuildShortfall=Math.Max(0,need-p.BuildCount),
                       FinishShortfall=Math.Max(0,need-p.FinishCount)}).ToArray();
         return new {model.Samples,MinimumPerAction=need,SupportedGroups=rows.Count(r=>r.BuildShortfall+r.FinishShortfall==0),

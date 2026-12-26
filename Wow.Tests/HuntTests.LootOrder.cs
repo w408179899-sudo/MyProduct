@@ -90,6 +90,54 @@ internal static partial class HuntTests
         await VerifyNearestLootOrderAsync([first, second, nearest], [nearest, second, first]);
     }
 
+    internal static async Task LootAfterStaleAttackerAsync(bool secondAttacker)
+    {
+        var dead = FreeMonster("小型峭壁野猪", 15, 1.5m);
+        var next = FreeMonster("另一只野猪", 15, 2) with { Target = secondAttacker ? Scope.Player : Guid.Empty };
+        var game = FreeGame(dead);
+        var bot = FreeBot(game, new Clock(), new FakeHuntNavigation());
+        await bot.TickAsync(default);
+        ConfirmTarget(game, dead);
+        await bot.TickAsync(default);
+        game.World = game.World with { Target = game.World.Target with { Health = 0, Lootable = true } };
+        game.Corpses[dead.Id] = new(dead.Position!.Value, true, false);
+        game.Monsters = new(Scope, [dead with { Target = Scope.Player }, next]);
+        var inputs = game.Inputs.Count;
+        await bot.TickAsync(default);
+        if (secondAttacker)
+            Check(game.LootTargets.Count == 0 && game.FacedPoints.LastOrDefault() == next.Position, "只防御仍存活的攻击者");
+        else
+            Check(game.Inputs.Count == inputs && game.LootTargets.SequenceEqual([dead.Id]), "刚确认死亡的目标不能再触发防御选怪，应先拾取");
+    }
+
+    internal static async Task LootDistanceLimitAsync(decimal distance, bool leaveRange = false)
+    {
+        var unit = FreeMonster("折返拾取", 15, 2);
+        var game = FreeGame(unit);
+        var log = new InMemoryAppLogger();
+        var bot = new HuntController(Settings with { Mode = HuntMode.Free }, game, log, [], [], new Clock(), new FakeHuntNavigation());
+        await bot.TickAsync(default);
+        ConfirmTarget(game, unit);
+        await bot.TickAsync(default);
+        game.World = game.World with { Target = game.World.Target with { Health = 0, Lootable = true } };
+        game.Monsters = new(Scope, []);
+        game.Corpses[unit.Id] = new(new(distance, 0, 0), true, false);
+        if (leaveRange)
+            game.OnMove = () => game.World = game.World with { Position = Position(new(-1, 0, 0)) };
+        var moves = game.Moves.Count;
+        await bot.TickAsync(default);
+        if (leaveRange)
+            Check(game.Moves.Count == moves + 1 && game.World.Position.Point.X == -1 &&
+                log.Entries.Any(e => e.EventName == "hunt.loot.skipped" && e.Fields["reason"] is "too_far"),
+                "接近过程中超出 50 码应立即中止并放弃");
+        else if (distance <= 50)
+            Check(game.Moves.Count == moves + 1, "正好 50 码仍可接近");
+        else
+            Check(game.Moves.Count == moves && game.LootTargets.Count == 0 &&
+                log.Entries.Any(e => e.EventName == "hunt.loot.skipped" && e.Fields["reason"] is "too_far"),
+                "超过 50 码直接跳过，不移动、不交互");
+    }
+
     internal static async Task LootBlockedTwiceAsync(bool slow = false, bool stop = false, bool relocated = false)
     {
         var unit = FreeMonster("墙后", 15, 8);

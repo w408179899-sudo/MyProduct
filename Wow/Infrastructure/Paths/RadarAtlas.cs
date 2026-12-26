@@ -20,6 +20,34 @@ internal sealed record RadarMark(uint Entry, string Name, HuntRoutePoint Point, 
     int Value = 0, DateTimeOffset? Observed = null)
 {
     internal bool Place => Entry == 0;
+    private static readonly Lazy<Dictionary<uint, string>> TrainerTitles = new(() =>
+    {
+        using var reader = new StreamReader(typeof(RadarMark).Assembly.GetManifestResourceStream("RadarTrainers.tsv")!);
+        var titles = new Dictionary<uint, string>();
+        while (reader.ReadLine() is { } line)
+        {
+            var fields = line.Split('\t');
+            titles.Add(uint.Parse(fields[0]), fields[1]);
+        }
+        return titles;
+    });
+
+    internal IEnumerable<string> Services
+    {
+        get
+        {
+            if (Place) yield break;
+            if (Kind.HasFlag(RadarLayer.Auction)) yield return "拍卖";
+            if (Kind.HasFlag(RadarLayer.Flight)) yield return "飞行师";
+            if (Kind.HasFlag(RadarLayer.Bank)) yield return "仓库";
+            if (Kind.HasFlag(RadarLayer.Inn)) yield return "旅店";
+            if (Kind.HasFlag(RadarLayer.Repair)) yield return "修理";
+            if (Kind.HasFlag(RadarLayer.Vendor)) yield return "商人";
+            if (Kind.HasFlag(RadarLayer.Trainer))
+                yield return TrainerTitles.Value.GetValueOrDefault(Entry, "训练师");
+        }
+    }
+
     internal RouteArrival? ServiceArrival => Place ? null :
         Kind.HasFlag(RadarLayer.Auction) ? RouteArrival.Auctioneer :
         Kind.HasFlag(RadarLayer.Flight) ? RouteArrival.FlightMaster :

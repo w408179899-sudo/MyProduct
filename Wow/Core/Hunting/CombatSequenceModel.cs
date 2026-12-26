@@ -219,8 +219,8 @@ internal sealed class CombatSequenceModel
             builder is not (1752 or 1757) || finisher is not (2098 or 6760) || kit == "seed")
             return new(0,0,0,false);
         int builders=0, finishers=0, followups=0, adjacent=0;
-        bool low=stars==3 && builder==1757 && finisher==6760 && maxHealth is >=200 and <400 &&
-            health is >0 and <=48 && health<=maxHealth/5 && energy>=45;
+        bool low=stars==3 && builder==1757 && finisher==6760 && health>0 &&
+            health<=maxHealth/5 && energy>=45;
         foreach (var c in Cells)
         {
             if (!MatchesKit(c.Kit,kit) || c.Count <= c.TimingCount) continue;

@@ -80,7 +80,7 @@ internal static partial class Program
                 Find<TabControl>(dialog, "huntSettingsTabs").SelectedTab = Find<TabPage>(dialog, "monsterAvoidancePage");
                 var danger = Find<NumericUpDown>(dialog, "monsterDangerRadius");
                 var group = Find<NumericUpDown>(dialog, "monsterGroupDistance");
-                Require(danger.Visible && group.Visible && danger.Value == 40 && group.Value == 30);
+                Require(danger.Visible && group.Visible && danger.Value == 40 && group.Value == 10);
                 danger.Value = 31.5m;
                 group.Value = 22;
                 Find<TextBox>(dialog, "accountSchemeName").Text = "躲怪自定义";
@@ -183,7 +183,7 @@ internal static partial class Program
             old.Automation.CameraCalibration is { PrecisionTurning: true, YawPixelsPerDegree: 8 });
         var legacySnap = System.Text.Json.JsonSerializer.Deserialize<MonsterSnapSettings>(
             """{"Hybrid":true,"MousePercent":75,"Height":0.5,"TolerancePixels":12,"Corrections":0,"EdgePixels":1,"HorizontalFov":70,"MoveMs":24}""")!;
-        Require(legacySnap.Normalize() is { UseLeftClick: true, Hybrid: true, MousePercent: 75, Height: .5m,
+        Require(legacySnap.Normalize() is { Melee: false, UseLeftClick: true, Hybrid: true, MousePercent: 75, Height: .5m,
             TolerancePixels: 5, Corrections: 19, EdgePixels: 16, HorizontalFov: 0, MoveMs: 24 });
         Require((legacySnap with { TolerancePixels = 0 }).Normalize().TolerancePixels == 1 &&
             (legacySnap with { TolerancePixels = 99 }).Normalize().TolerancePixels == 20);
@@ -201,10 +201,19 @@ internal static partial class Program
             {
                 var combat = Find<RadioButton>(dialog, "holdRightCombat");
                 Require(combat.Checked == restore);
+                Require(Find<RadioButton>(dialog, "holdMiddle").Checked == !restore);
                 combat.PerformClick();
                 Require(!Find<RadioButton>(dialog, "holdRightAlways").Checked && !Find<RadioButton>(dialog, "holdRightMoving").Checked);
                 var mixed = Find<RadioButton>(dialog, "snapHybrid");
                 var slider = Find<TrackBar>(dialog, "snapMousePercent");
+                var melee = Find<RadioButton>(dialog, "snapMelee");
+                var ranged = Find<RadioButton>(dialog, "snapRanged");
+                Require(melee.Checked == restore && ranged.Checked != restore);
+                if (restore)
+                {
+                    Require(!mixed.Visible && !slider.Visible);
+                    ranged.PerformClick();
+                }
                 Require(mixed.Checked == restore && slider.Visible == restore && slider.Value == (restore ? 72 : 65));
                 mixed.PerformClick();
                 slider.Value = 72;
@@ -218,12 +227,14 @@ internal static partial class Program
                 tolerance.Value = 9;
                 Require(Find<Label>(dialog, "snapRatioLabel").Text.Contains("28%") && slider.Visible);
                 if (restore) { dialog.Close(); return; }
+                melee.PerformClick();
+                Require(!mixed.Visible && !slider.Visible && !attempts.Visible && !tolerance.Visible);
                 Find<TextBox>(dialog, "accountSchemeName").Text = "鼠标选项";
                 Find<Button>(dialog, "saveAccountSettings").PerformClick();
                 PumpUntil(() => form.HasSaved);
                 Require(accounts.Load().Single().Automation.ReleaseRightInCombat && schemes.Load().Single().Settings.ReleaseRightInCombat);
                 var snap = accounts.Load().Single().Automation.MonsterSnap;
-                Require(snap is { Hybrid: true, UseLeftClick: true, MousePercent: 72, Height: .75m, TolerancePixels: 9, MaxMoves: 8 } &&
+                Require(snap is { Melee: true, Hybrid: true, UseLeftClick: true, MousePercent: 72, Height: .75m, TolerancePixels: 9, MaxMoves: 8 } &&
                     schemes.Load().Single().Settings.MonsterSnap == snap);
             });
         }
@@ -256,12 +267,16 @@ internal static partial class Program
                 Require(hold.Visible && moving.Visible && hold.Checked == (segmented && !firstOpen) && moving.Checked == !segmented);
                 (segmented ? moving : hold).PerformClick();
                 Require(hold.Checked == !segmented && moving.Checked == segmented);
+                var middle = segmented && !firstOpen;
+                if (middle) Find<RadioButton>(dialog, "holdMiddle").PerformClick();
                 Find<TextBox>(dialog, "accountSchemeName").Text = "鼠标选项";
                 Find<Button>(dialog, "saveAccountSettings").PerformClick();
                 PumpUntil(() => form.HasSaved);
                 Require(accounts.Load().Single().Automation.SmartTargeting == segmented &&
                     schemes.Load().Single().Settings.SmartTargeting == segmented);
                 Require(schemes.Load().Single().Settings.KeepRightMouseDown == !segmented);
+                Require(accounts.Load().Single().Automation.UseMiddleMouse == middle &&
+                    schemes.Load().Single().Settings.UseMiddleMouse == middle);
                 Require(accounts.Load().Single().PointMouseMovement == Wow.Core.Input.PointMouseMovementMode.Natural &&
                     schemes.Load().Single().Settings.CameraCalibration.PrecisionTurning);
                 var snap = accounts.Load().Single().Automation.MonsterSnap;
@@ -532,6 +547,9 @@ internal static partial class Program
                     var hold = Find<RadioButton>(dialog, "holdRightAlways");
                     var moving = Find<RadioButton>(dialog, "holdRightMoving");
                     var combat = Find<RadioButton>(dialog, "holdRightCombat");
+                    var middle = Find<RadioButton>(dialog, "holdMiddle");
+                    Require(middle.Parent == combat.Parent && middle.Parent!.ClientRectangle.Contains(middle.Bounds) &&
+                        !middle.Bounds.IntersectsWith(combat.Bounds) && !middle.Checked);
                     Require(combat.Text == (language == UiText.English ? "Hold as needed in combat" : "战斗时按需按住") &&
                         combat.Parent == moving.Parent && combat.Parent!.ClientRectangle.Contains(combat.Bounds) &&
                         !combat.Bounds.IntersectsWith(moving.Bounds) && !combat.Bounds.IntersectsWith(hold.Bounds));

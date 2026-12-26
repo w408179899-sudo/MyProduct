@@ -251,6 +251,11 @@ internal static class RouteExecutionTests
         await ThrowsAsync<InvalidOperationException>(() => new RouteFollower(_ => Task.FromResult(Pose(Points[0], failed)), failed)
             .ExecuteAsync(Request(), CancellationToken.None));
         Check(!failed.Walking && !failed.Right && failed.Events.Contains("w-up"), "Release attempted input on missing ACK");
+
+        var middle = new SimulatedInput(90, 10) { RejectWalk = true };
+        await ThrowsAsync<InvalidOperationException>(() => new RouteFollower(_ => Task.FromResult(Pose(Points[0], middle)),
+            middle, cameraInput: new() { UseMiddleMouse = true }).ExecuteAsync(Request(), CancellationToken.None));
+        Check(middle.Events.SequenceEqual(["middle-down", "middle-up"]), "中键按下未确认也要松开");
     }
 
     public static async Task SliderAppliesAfterReplanningAsync()
@@ -367,6 +372,7 @@ internal static class RouteExecutionTests
 
     internal static async Task ChaseStartAngleAsync()
     {
+        foreach (var middle in new[] { false, true })
         foreach (var (angle, error) in new[] { (1, 1), (1, 10), (15, 4), (15, 15), (30, 25), (15, 20), (15, 120), (0, 10) })
         {
             var input = new SimulatedInput(90 - error, 10) { YawDegreesPerCount = 1 / 4.6 };
@@ -388,8 +394,12 @@ internal static class RouteExecutionTests
                 }
                 var arrived = alignedReads >= 3;
                 return Task.FromResult(Pose(arrived ? goal : start, input));
-            }, input, dragOptions: RouteDragOptions.ForCamera(new() { PrecisionTurning = true }));
+            }, input, dragOptions: RouteDragOptions.ForCamera(new() { PrecisionTurning = true }),
+                cameraInput: new() { UseMiddleMouse = middle });
             await follower.ExecuteAsync(request, stop.Token);
+            if (middle)
+                Check(input.Events.Contains("middle-down") && input.Events.Last() == "middle-up" &&
+                    !input.Events.Contains("w-down") && !input.Right, "中键行进转向后停步");
             Check(input.Starts == 1 && !input.Walking && input.Yaw == withinTolerance &&
                 Math.Abs(input.Yaw - 90) <= request.CombatYawTolerance &&
                 (error <= angle ? atStart == error : angle == 0 ? atStart <= .5 : atStart > .5 && atStart <= angle),
@@ -652,7 +662,7 @@ internal static class RouteExecutionTests
             RouteFollower.DragX(3, 2, true) == -20 && RouteFollower.DragY(-3, 2, true) == -20 &&
             RouteFollower.ShortestYaw(-180) == 180, "Roadhog's rounding, fixed minimum and signed angle boundaries");
 
-        var input = new SimulatedInput(90, 30);
+        var input = new SimulatedInput(110, 30);
         var sawPartialTurn = false;
         long? observedFullTurnAt = null;
         using var stop = new CancellationTokenSource(TimeSpan.FromSeconds(5));
@@ -680,14 +690,14 @@ internal static class RouteExecutionTests
         var turn = input.Moves.ToArray();
         Check(sawPartialTurn && stableBeforeWalking >= TimeSpan.FromMilliseconds(160) && turn.Length == 13,
             "A partial angle movement must settle before the next command or W-down");
-        Check(turn[0] == (1, -1) && turn.Skip(1).All(move => move.X == 0) &&
+        Check(turn[0] == (1, -1) && turn.Sum(move => move.X) == 220 &&
             turn.Select(move => move.Y).SequenceEqual(new[] { -1, -1, -1, -26, -26, -26, -26, -26, -26, -26, -25, -25, -25 }),
-            "Ordinary turns use configured counts and the one-count fallback, with no calibration drag");
+            "Ordinary turns use configured counts on both axes, with no calibration drag");
     }
 
     public static async Task RecoversUnchangedCameraAsync()
     {
-        var input = new SimulatedInput(90, 30) { CameraNeedsRecovery = true };
+        var input = new SimulatedInput(110, 30) { CameraNeedsRecovery = true };
         var clock = new FastClock();
         using var stop = new CancellationTokenSource(TimeSpan.FromSeconds(5));
         var follower = new RouteFollower(_ => Task.FromResult(Pose(input.Walking ? Points[1] : Points[0], input)),
@@ -818,6 +828,37 @@ internal static class RouteExecutionTests
         }
     }
 
+    public static async Task StartsBeforePitchCorrectionAsync()
+    {
+        var goal = new HuntRoutePoint(0, 40, 0);
+        foreach (var mode in new[] { "ordinary", "smooth", "pursuit", "chase" })
+        foreach (var drift in new[] { -24, 24 })
+        {
+            var input = new SimulatedInput(90, 10 + drift) { PitchDegreesPerCount = .5 };
+            var position = Points[0];
+            var route = new CoordinateRoute(1, position, [goal], 40)
+                { SmoothGround = mode == "smooth" ? SmoothExecutionTests.OpenFloor : null };
+            var request = route.ToWalkRequest() with
+            {
+                SmoothPursuit = mode == "pursuit",
+                ChaseStartAngle = mode == "chase" ? () => 10 : null
+            };
+            using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+            var follower = new RouteFollower(_ =>
+            {
+                if (input.Walking) position = position with { Y = Math.Min(position.Y + 1, goal.Y) };
+                return Task.FromResult(Pose(position, input));
+            }, input, dragOptions: new(PitchPixelsPerDegree: 2, UseWowCameraFeedback: true, PathPollMs: 1)
+                { PrecisionTurning = mode != "ordinary" });
+            await follower.ExecuteAsync(request, deadline.Token);
+            Check(input.Events.Take(2).SequenceEqual(["right-down", "w-down"]) &&
+                input.Events.Skip(2).SkipLast(2).All(action => action == "move") &&
+                input.Events.TakeLast(2).SequenceEqual(["w-up", "right-up"]) &&
+                input.Moves.Count > 0 && input.Moves.All(move => move.X == 0 && move.Y * drift < 0 && Math.Abs(move.Y) <= 3) &&
+                Math.Abs(input.Pitch - 10) <= 5, $"{mode} must start before correcting pitch {drift} and keep W held.");
+        }
+    }
+
     public static async Task RetriesStationaryTurnAfterMouseResetAsync(bool cancel)
     {
         var input = new SimulatedInput(0, 10) { CameraNeedsRecovery = true };
@@ -904,8 +945,16 @@ internal static class RouteExecutionTests
             var destination = new HuntRoutePoint(0, 5, height);
             var input = new SimulatedInput(90, startingPitch) { PitchDegreesPerCount = .116 };
             using var stop = new CancellationTokenSource(TimeSpan.FromSeconds(5));
-            var follower = new RouteFollower(_ => Task.FromResult(Pose(input.Walking ? destination : Points[0], input)),
-                input, dragOptions: options);
+            var position = Points[0];
+            var follower = new RouteFollower(_ =>
+            {
+                if (input.Walking)
+                {
+                    var y = position.Y + .03m;
+                    position = destination.Y - y <= .8m ? destination : new(0, y, height * y / destination.Y);
+                }
+                return Task.FromResult(Pose(position, input));
+            }, input, dragOptions: options with { PathPollMs = 1 });
             await follower.ExecuteAsync(Request() with
             {
                 Route = new() { MapId = 1, Points = [destination] }, ReachDistance = .8m, PreciseNavigation = true
@@ -1204,6 +1253,7 @@ internal static class RouteExecutionTests
         public List<string> Events { get; } = [];
         public List<(int X, int Y)> Moves { get; } = [];
         public bool Walking { get; private set; }
+        private bool _middle;
         public bool Right { get; private set; }
         public int Starts { get; private set; }
         public Action? OnWalk { get; init; }
@@ -1219,12 +1269,15 @@ internal static class RouteExecutionTests
         public void DriftPitch(double degrees) => Pitch += degrees;
 
         public Task<OperationResult> KeyDownAsync(string key, CancellationToken token)
+            => StartWalk("w-down");
+
+        private Task<OperationResult> StartWalk(string name)
         {
             Walking = true;
             Starts++;
             OnWalk?.Invoke();
             Walked?.Invoke();
-            Add("w-down");
+            Add(name);
             return Task.FromResult(RejectWalk ? OperationResult.Fail("No ACK") : OperationResult.Ok());
         }
 
@@ -1237,6 +1290,12 @@ internal static class RouteExecutionTests
 
         public Task<OperationResult> MouseDownAsync(InputMouseButton button, CancellationToken token)
         {
+            if (button == InputMouseButton.Middle)
+            {
+                Check(!Right, "前进前先松开原地转向的右键");
+                _middle = true;
+                return StartWalk("middle-down");
+            }
             Right = true;
             return Add("right-down");
         }
@@ -1244,6 +1303,11 @@ internal static class RouteExecutionTests
         public Task<OperationResult> MouseUpAsync(InputMouseButton button, CancellationToken token)
         {
             token.ThrowIfCancellationRequested();
+            if (button == InputMouseButton.Middle)
+            {
+                Walking = _middle = false;
+                return Add("middle-up");
+            }
             Right = false;
             return Add("right-up");
         }
@@ -1255,7 +1319,7 @@ internal static class RouteExecutionTests
                 CursorMoves.Add((x, y));
                 return Add("cursor-move");
             }
-            Check(Right, "Camera input requires the held right button");
+            Check(Right || _middle, "Camera input requires a held mouse button");
             Moves.Add((x, y));
             if (CameraNeedsRecovery && CursorMoves.Count == 0)
             {

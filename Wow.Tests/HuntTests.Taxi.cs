@@ -1079,8 +1079,14 @@ internal static partial class HuntTests
                     deferredGround: ground);
             }
             catch (OperationCanceledException) when (stop.IsCancellationRequested && taxi.Attempts == 2) { }
+            if (threshold > 2100)
+            {
+                Check(end == game.World && searches == 1 && transfers == 0 && taxi.Attempts == 0,
+                    "坐标导航在配置门槛内只查一次步行路线，不尝试购票。");
+                continue;
+            }
             Check(end is null && taxi.Attempts == 2 && searches == 0 && transfers == 0,
-                "站内直接购票，旧门槛和落地步行路线均不影响重试。");
+                "达到门槛时站内直接购票，重试不计算全程步行路线。");
         }
     }
 
@@ -1617,6 +1623,7 @@ internal static partial class HuntTests
         var taxi = new TaxiFake(game, available: false);
         var planner = new FakeHuntNavigation
         {
+            Taxis = shortTrip ? new NamedStations([origin with { ChineseName = "", EnglishName = "" }, target]) : null,
             Near = (from, to, _) => new(from.MapId, from.Point, [to], PathRecordingBuffer.Distance(from.Point, to))
         };
         var controller = new HuntController(Settings with { Mode = HuntMode.Free, FreeHunt = new() { Start = new(Scope.Map, end) } },
@@ -1630,7 +1637,8 @@ internal static partial class HuntTests
             return;
         }
         await TickUntilAsync(controller, clock, () => game.World.Position.Point == end);
-        Check(taxi.Attempts == 0 && game.Moves[^1].Route.Points[^1] == end, "短程直接步行。");
+        Check(planner.StartCalls == 1 && taxi.Attempts == 0 && game.Moves.Single().Route.Points[^1] == end,
+            "近站缺名时短程只规划一次，复用该路线直接步行。");
         game.World = game.World with { Position = Position(start) };
         await TickUntilAsync(controller, clock, () => game.World.Position.Point == end);
         Check(taxi.Attempts == 0, "进入挂机后的空闲回中心只走地面。");
@@ -1731,7 +1739,7 @@ internal static partial class HuntTests
         };
         var ground = new CoordinateRoute(start.MapId, start.Point, [end], 3000);
         var obstacles = HuntMonsterObstacles.Empty;
-        Check(Choose(3000)?.To == bluff, "跨站应忽略旧门槛。");
+        Check(Choose(10000) is null, "可步行时应使用配置的水平距离门槛。");
         Check(Choose(800) is { From.EntryId: 10378, To.EntryId: 2995 } && legs.Contains((start.Point, camp.Master)) &&
             !legs.Contains((bluff.Landing, end)), "飞行前只检查去起飞点的路径。");
         stairs = null;
@@ -1741,6 +1749,28 @@ internal static partial class HuntTests
 
         PointTaxiRoute? Choose(int threshold) => PointTaxiRoute.Choose(planner, start, end, RouteArrival.Ground(2.75),
             threshold, ground, obstacles, default, out _);
+    }
+
+    internal static void TaxiHorizontalThreshold()
+    {
+        var start = Position(new(-711.48m, -515.48m, 25.83471m));
+        var goal = new HuntRoutePoint(-649.7915m, -541.0112m, 29.57m);
+        var from = TaxiStation.Catalog.Single(s => s.EntryId == 10378) with
+            { Master = start.Point, ChineseName = "", EnglishName = "" };
+        var to = TaxiStation.Catalog.Single(s => s.EntryId == 2995);
+        var nav = new FakeHuntNavigation { Taxis = new NamedStations([from, to]) };
+        bool Walk(HuntRoutePoint end, bool reachable = true)
+        {
+            var plan = PointTaxiRoute.Choose(nav, start, end, RouteArrival.Ground(2), 800,
+                reachable ? new CoordinateRoute(start.MapId, start.Point, [end], 1500) : null,
+                HuntMonsterObstacles.Empty, default, out var reason, purpose: "free_start");
+            Check(plan?.To == to || reason == "within_threshold", "只允许短途步行或选中跨站航班。");
+            return plan is null;
+        }
+        Check(Walk(goal), "客户起点约67码，附近站点缺名也应先步行。");
+        Check(!Walk(goal, false), "短途无地面路线时允许乘机。");
+        Check(Walk(start.Point with { X = start.Point.X + 799.99m, Z = 900 }), "高度和绕路长度不影响水平距离。");
+        Check(!Walk(start.Point with { X = start.Point.X + 800 }), "恰好800码仍可乘机。");
     }
 
     internal static void TaxiCanReachDestinationWhenNoGroundRouteExists()

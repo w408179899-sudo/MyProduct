@@ -64,6 +64,8 @@
   </ItemGroup>
   <ItemGroup>
     <EmbeddedResource Include="Infrastructure/Paths/RadarAtlas.dat" LogicalName="RadarAtlas.dat" />
+    <EmbeddedResource Include="Infrastructure/Paths/RadarTrainers.tsv" LogicalName="RadarTrainers.tsv" />
+    <EmbeddedResource Include="Infrastructure/Paths/RadarMailboxes.tsv" LogicalName="RadarMailboxes.tsv" />
     <EmbeddedResource Include="Infrastructure/Paths/CampNpcs.json.gz" LogicalName="Wow.CampNpcs.json.gz" />
     <EmbeddedResource Include="$(ApplicationIcon)" LogicalName="Wow.Desktop.Shared.ApplicationIcon.ico" />
     <None Update="assets\**\*" CopyToPublishDirectory="PreserveNewest" />

@@ -68,7 +68,7 @@ internal static partial class HuntTests
             var second = GroupMonster("主动怪二", new(-73, -48, 3));
             var elite = EliteAt(new(-95, -82, 3));
             var avoidance = ReadAvoidance(Settings, """
-                {"dangerRadius":12,"groupRadius":12,"floorTolerance":5}
+                {"dangerRadius":12,"groupDistance":30,"groupRadius":12,"floorTolerance":5}
                 """).EffectiveMonsterAvoidance;
             var obstacles = HuntMonsterObstacles.From([first, second, elite], settings: avoidance);
             Check(obstacles.Circles.Count(circle => circle.IsDanger) == 1 &&

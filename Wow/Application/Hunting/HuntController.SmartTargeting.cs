@@ -16,11 +16,13 @@ internal sealed partial class HuntController
     private const double PreferenceMargin = RunYardsPerSecond * .2;
     private static readonly TimeSpan SmartReturnWindow = TimeSpan.FromSeconds(3);
     private (SkillGameSession Session, Guid From, Guid To, long Started)? _lastSmartChange;
-    private double SmartRange => (double)Math.Min(settings.TargetAcquireDistance, settings.AttackDistance);
+    private double SmartRange => _snap.Melee ? HunterCombatDistance.MeleeReach :
+        (double)Math.Min(settings.TargetAcquireDistance, settings.AttackDistance);
 
     private FreeCandidate? SmartShot(HuntWorld frame, NearbyMonster unit, HuntMonsterObstacles obstacles,
         MonsterView? view, CancellationToken token)
     {
+        if (_snap.Melee) return null;
         var point = unit.Position!.Value;
         if (PathRecordingBuffer.Distance(frame.Position.Point, point) > SmartRange || obstacles.Blocks(frame.Position.Point, point) ||
             !CanPlanShot(frame, view, point, token, out var mouse)) return null;

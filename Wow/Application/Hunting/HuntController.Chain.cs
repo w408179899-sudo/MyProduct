@@ -8,7 +8,7 @@ namespace Wow.Application.Hunting;
 internal sealed partial class HuntController
 {
     // A single optional throw. The normal engagement, opener, kill and loot owners stay on the original.
-    private bool CanChain => chainPull && CanWaitForPull && settings.MonsterSnap.UseLeftClick &&
+    private bool CanChain => chainPull && CanWaitForPull && _snap.UseLeftClick &&
         settings.Skills is { Enabled:true, OpeningEnabled:true, Opening:[{SpellId:2764}], Rogue.Enabled:true } &&
         !settings.HunterEnabled;
     private sealed record PendingChain(ChainSignal Signal,NearbyMonster Next,HuntMonsters Survey,long Started,

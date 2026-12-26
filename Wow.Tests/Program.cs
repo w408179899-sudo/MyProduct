@@ -50,6 +50,8 @@ internal static partial class Program
             HuntTests.ReplayElitePatrol(patrolDirectory);
             return 0;
         }
+        if (args is ["--verify-stormwind-services", var data, var source, .. var ids])
+            return CityServiceTests.Verify(data, source, ids);
         if (args is ["--verify-stormwind-travel", var stormwindDirectory])
             return StormwindTravelTests.Verify(stormwindDirectory);
         if (args is ["--verify-ironforge-roaming", var cityDirectory])
@@ -177,6 +179,7 @@ internal static partial class Program
             ("维修炉石 跨图待交易低等级和普通商人", () => HuntTests.RepairHearthstoneAsync().GetAwaiter().GetResult()),
             ("固定整备 奥格瑞玛挂机整备恢复", () => HuntTests.OrgrimmarRestartAsync().GetAwaiter().GetResult()),
             ("固定整备 奥格瑞玛站点、绕车、飞行和上塔", StormwindTravelTests.Orgrimmar),
+            ("暴风城法师塔 触发区和下层落点不能混用", CityServiceTests.TowerFloors),
             ("固定整备 暴风城四段路线衔接", StormwindTravelTests.FixedLegs),
             ("固定整备 暴风城往返航线", StormwindTravelTests.CityFlights),
             ("通用航线 铁炉堡普通拍卖往返和无槽位站名", HuntTests.AuctionFlightDirectory),
@@ -492,7 +495,8 @@ internal static partial class Program
             ("恢复续跑 落地超时后观察至实际落点", () => HuntTests.TaxiConfirmationRecoversAsync("late_landing").GetAwaiter().GetResult()),
             ("恢复续跑 葬影村长航线超过六分钟继续等落地", () => HuntTests.TaxiConfirmationRecoversAsync("long_route").GetAwaiter().GetResult()),
             ("恢复续跑 飞行结束只接受新鲜地面读数", () => HuntTests.TaxiConfirmationRecoversAsync("stale_ground").GetAwaiter().GetResult()),
-            ("整备飞行跨站忽略旧门槛和落地楼层", HuntTests.TaxiComparisonUsesGateAndBothWalkingLegs),
+            ("整备飞行水平距离门槛和落地楼层", HuntTests.TaxiComparisonUsesGateAndBothWalkingLegs),
+            ("整备飞行短途优先步行和800码边界", HuntTests.TaxiHorizontalThreshold),
             ("寻路回归 地面无法到达时飞行仍可接驳", HuntTests.TaxiCanReachDestinationWhenNoGroundRouteExists),
             ("整备飞行落地路线未知时直接购票", () => HuntTests.TaxiLogsUnreachableLandingLegAsync().GetAwaiter().GetResult()),
             ("整备飞行 奥格瑞玛拍卖必达 接近受阻与落地后重试", () => HuntTests.AuctionFlightRetriesAsync().GetAwaiter().GetResult()),
@@ -537,7 +541,7 @@ internal static partial class Program
             ("原地恢复宝宝血量按独立触发线及恢复线等待", () => HuntTests.CareRestWaitsForPetHealthAsync().GetAwaiter().GetResult()),
             ("原地恢复宝宝血量保护死亡缺宠和换宠", () => HuntTests.CareRestSkipsMissingDeadOrReplacedPetsAsync().GetAwaiter().GetResult()),
             ("原地恢复宝宝血量无需另配维护规则即可读取血量", () => HuntTests.CareRestReadsPetHealthWithoutActionRulesAsync().GetAwaiter().GetResult()),
-            ("维护兼容并忽略旧恢复按键", AccountConfigurationTests.CareRestKeyPersistence),
+            ("维护恢复按键兼容旧配置", AccountConfigurationTests.CareRestKeyPersistence),
             ("原地恢复宝宝血量阈值兼容旧配置并随方案保存", AccountConfigurationTests.CarePetRestThresholdPersistence),
             ("按键选择器的字母和数字按标准键盘排布", KeyboardPickerUsesStandardLayout),
             ("维护战斗中补宝宝，脱战后吃食品并确认恢复", () => HuntTests.CareFoodAndCombatSkillsUseTheRightPhaseAsync().GetAwaiter().GetResult()),
@@ -848,6 +852,7 @@ internal static partial class Program
             ("路径转向 Roadhog 精确 A* 起步与大角度停步逐步像素", () => RouteExecutionTests.MatchesRoadhogPreciseTurnAsync().GetAwaiter().GetResult()),
             ("路径转向 Roadhog 行走双轴微调与新回读逐步像素", () => RouteExecutionTests.MatchesRoadhogMovingStepsAsync().GetAwaiter().GetResult()),
             ("路径转向 行进中单独调整俯仰，到点才松开 W", () => RouteExecutionTests.AdjustsPitchWithoutReleasingForwardAsync().GetAwaiter().GetResult()),
+            ("路径转向 普通、平滑和追怪先按 W 再修正俯仰", () => RouteExecutionTests.StartsBeforePitchCorrectionAsync().GetAwaiter().GetResult()),
             ("路径转向 挂机转向结束或中断松开右键，已对准不按", () => HuntTests.ReleasesRightButtonAfterTurnsAsync().GetAwaiter().GetResult()),
             ("路径转向连续两次无响应后复位光标并重按右键", () => RouteExecutionTests.RecoversUnchangedCameraAsync().GetAwaiter().GetResult()),
             ("路径转向 奥格瑞玛拍卖必达 原地复位再转向", () => RouteExecutionTests.RetriesStationaryTurnAfterMouseResetAsync(false).GetAwaiter().GetResult()),
@@ -1154,6 +1159,7 @@ internal static partial class Program
             ("流畅寻路 找怪合并短拐点并校验落点", SmoothLocalApproachTests.Widen),
             ("流畅寻路 找怪合并保留保护与障碍", SmoothLocalApproachTests.Protected),
             ("流畅找怪 反馈失效危险换路和窄地保护", () => SmoothPursuitTurnTests.SafetyAsync().GetAwaiter().GetResult()),
+            ("流畅打怪 中键前进中进入战斗", () => HuntTests.LockedTargetCastsThroughMovementSessionAsync(false, true, true, middle: true).GetAwaiter().GetResult()),
             ("流畅打怪 追击中进战与发键顺序", () => HuntTests.LockedTargetCastsThroughMovementSessionAsync(true, true, true).GetAwaiter().GetResult()),
             ("流畅打怪 拾取地图绕行保留视线", () => HuntTests.LootRouteAroundObstruction(true)),
             ("流畅打怪 拾取直走受阻切换绕行与三米停步", () => HuntTests.FreeLootApproachesWithinThreeMetersAsync(true).GetAwaiter().GetResult()),
@@ -1166,6 +1172,11 @@ internal static partial class Program
             ("拾取剥皮三米边界发键前复核实际距离", () => HuntTests.LootInputChecksThreeDimensionalDistanceAsync().GetAwaiter().GetResult()),
             ("拾取 反击后重排未发键尸体", () => HuntTests.LootResumeDefenseAsync(false).GetAwaiter().GetResult()),
             ("拾取 反击后不重复发键", () => HuntTests.LootResumeDefenseAsync(true).GetAwaiter().GetResult()),
+            ("拾取 刚击杀的怪仍在攻击者列表时先捡尸", () => HuntTests.LootAfterStaleAttackerAsync(false).GetAwaiter().GetResult()),
+            ("拾取 刚击杀的怪与真正攻击者并存时先防御", () => HuntTests.LootAfterStaleAttackerAsync(true).GetAwaiter().GetResult()),
+            ("拾取 折返途中超出50码立即放弃", () => HuntTests.LootDistanceLimitAsync(50, leaveRange: true).GetAwaiter().GetResult()),
+            ("拾取 折返正好50码允许接近", () => HuntTests.LootDistanceLimitAsync(50).GetAwaiter().GetResult()),
+            ("拾取 折返超过50码直接跳过", () => HuntTests.LootDistanceLimitAsync(50.01m).GetAwaiter().GetResult()),
             ("拾取 单次规划限时", () => HuntTests.LootBlockedTwiceAsync(slow: true).GetAwaiter().GetResult()),
             ("拾取 主动取消穿透规划", () => HuntTests.LootBlockedTwiceAsync(stop: true).GetAwaiter().GetResult()),
             ("拾取 位置改变重新规划", () => HuntTests.LootBlockedTwiceAsync(relocated: true).GetAwaiter().GetResult()),
@@ -1233,7 +1244,7 @@ internal static partial class Program
             ("自由打怪低级主动怪 发选怪键前复核", () => HuntTests.FreeHuntRechecksLateLowAggressorAsync(false).GetAwaiter().GetResult()),
             ("自由打怪低级主动怪 确认锁定时复核", () => HuntTests.FreeHuntRechecksLateLowAggressorAsync(true).GetAwaiter().GetResult()),
             ("自由打怪低级主动怪 不可达时选安全备选", () => HuntTests.FreeHuntUsesSafeAlternativeWhenLowAggressorIsUnreachableAsync().GetAwaiter().GetResult()),
-            ("主动怪重叠 30 米严格边界", () => HuntTests.AggressiveGroupDistanceBoundaryAsync().GetAwaiter().GetResult()),
+            ("主动怪重叠 10 码严格边界", () => HuntTests.AggressiveGroupDistanceBoundaryAsync().GetAwaiter().GetResult()),
             ("精英避障 单只、分类、40 码边界及不同楼层", HuntTests.EliteObstacleBoundaries),
             ("精英避障 当前版本分类特征码、覆盖分支和未知值", HuntTests.EliteRankRequiresVerifiedInstructions),
             ("精英避障 四只重叠时 A* 逐段避开所有 40 码圈", HuntTests.EliteCampDetoursOnGroundMesh),
@@ -1322,6 +1333,8 @@ internal static partial class Program
             ("自由打怪路线排序 地面投影候选和等长处理", () => HuntTests.FreeHuntAllowsProjectedEndpointToWinAsync().GetAwaiter().GetResult()),
             ("自由打怪连续接近 横移时保持 W 更新瞄准点", () => HuntTests.FreeHuntUpdatesWalkAimWhileKeepingForwardAsync().GetAwaiter().GetResult()),
             ("自由打怪连续接近 边走边 Tab 到技能射程松 W", () => HuntTests.FreeHuntWalksThroughTabUntilSkillIsInRangeAsync().GetAwaiter().GetResult()),
+            ("近战选怪 持续接近与错误目标重试", () => HuntTests.MeleeTabApproachAsync().GetAwaiter().GetResult()),
+            ("近战选怪 正式移动入口只按 Tab 并持续按住 W", () => HuntTests.FreeHuntMovingTabUsesTheSameForwardPressAsync(true).GetAwaiter().GetResult()),
             ("自由打怪连续接近 正式移动入口用同一次 W 完成锁怪和接近", () => HuntTests.FreeHuntMovingTabUsesTheSameForwardPressAsync().GetAwaiter().GetResult()),
             ("自由打怪锁定前直走 坡地在三维锁距发 Tab", () => HuntTests.FreeHuntWalksDirectlyBeforeTabAsync().GetAwaiter().GetResult()),
             ("自由打怪锁定前直走 绕过障碍后切回直走", () => HuntTests.FreeHuntLeavesDetourWhenTargetBecomesDirectAsync().GetAwaiter().GetResult()),
@@ -1350,6 +1363,7 @@ internal static partial class Program
             ("锁怪追击 首次进入 30 码后转向按 35 码复核", () => HuntTests.LockedTargetRechecksDistanceAfterTurningAsync().GetAwaiter().GetResult()),
             ("锁怪追击 30 码起手，35 码续打，越界重新追击", () => HuntTests.LockedTargetStaysStoppedInsideFiringRangeAsync().GetAwaiter().GetResult()),
             ("锁怪追击 正式移动入口在松开 W 前发技能，停步松开右键", () => HuntTests.LockedTargetCastsThroughMovementSessionAsync(false).GetAwaiter().GetResult()),
+            ("锁怪追击 中键前进和停步", () => HuntTests.LockedTargetCastsThroughMovementSessionAsync(false, middle: true).GetAwaiter().GetResult()),
             ("锁怪追击 始终按住右键，切换角色释放", () => HuntTests.LockedTargetCastsThroughMovementSessionAsync(true).GetAwaiter().GetResult()),
             ("战斗右键 进出战斗、站桩和转向", () => HuntTests.CombatRightButtonAsync().GetAwaiter().GetResult()),
             ("战斗右键 追击中进战不打断移动", () => HuntTests.LockedTargetCastsThroughMovementSessionAsync(true, true).GetAwaiter().GetResult()),
@@ -4040,7 +4054,7 @@ internal static partial class Program
                 Find<TabControl>(dialog, "accountSettingsTabs").SelectedTab = page;
                 Require(Find<TabPage>(dialog, "maintenanceSettingsPage").Text == "整备");
                 Find<CheckBox>(dialog, "careRestEnabled").Checked = true;
-                Require(dialog.Controls.Find("careRestKey", true).Length == 0 && dialog.Controls.Find("careStandKey", true).Length == 0);
+                Require(dialog.Controls.Find("careRestKey", true).Length == 1 && dialog.Controls.Find("careStandKey", true).Length == 0);
                 Find<NumericUpDown>(dialog, "careLowHealth").Value = 55;
                 Find<NumericUpDown>(dialog, "careLowMana").Value = 35;
                 Find<NumericUpDown>(dialog, "careResumeHealth").Value = 92;
@@ -4086,7 +4100,7 @@ internal static partial class Program
         {
             Find<TabControl>(dialog, "accountSettingsTabs").SelectedTab = Find<TabPage>(dialog, "careSettingsPage");
             var grid = Find<DataGridView>(dialog, "careRules");
-            Require(dialog.Controls.Find("careRestKey", true).Length == 0 &&
+            Require(dialog.Controls.Find("careRestKey", true).Length == 1 &&
                 Find<NumericUpDown>(dialog, "careResumeMana").Value == 89 && grid.Rows.Count == 1 &&
                 Find<NumericUpDown>(dialog, "careLowPetHealth").Value == 50 &&
                 Find<NumericUpDown>(dialog, "careResumePetHealth").Value == 84 &&

@@ -55,6 +55,24 @@ internal sealed record CityRoute(string Key, HuntRoutePoint Flight, CleanupNpcBi
     {
         token.ThrowIfCancellationRequested();
         if (start.MapId != MapId) return null;
+        if (Key == "Stormwind" && destination == Auction.Position &&
+            PathRecordingBuffer.Distance(start.Point, Flight) <= 30 && Math.Abs(start.Point.Z - Flight.Z) <= 2)
+        {
+            var toMail = Plan(start, Mail, navigation, obstacles, token);
+            if (toMail is null) return null;
+            var toAuction = Plan(start with { Point = toMail.Waypoints[^1] }, destination, navigation, obstacles, token);
+            if (toAuction is null) return null;
+            var offset = toMail.Waypoints.Count;
+            var combined = toMail with
+            {
+                Waypoints = toMail.Waypoints.Concat(toAuction.Waypoints).ToArray(),
+                Length = toMail.Length + toAuction.Length,
+                ProjectedGoal = toAuction.ProjectedGoal,
+                PreciseCorners = toMail.PreciseCorners.Concat(toAuction.PreciseCorners).ToHashSet(),
+                PlannedLegs = toMail.PlannedIndices().Concat(toAuction.PlannedIndices().Select(i => i + offset)).ToHashSet()
+            };
+            return obstacles?.Blocks(combined) == true || !navigation.AllowsFixedRoute(combined) ? null : combined;
+        }
         if (Key == "Orgrimmar" && destination == Flight &&
             OrgrimmarInnRoute.TryCreate(start, destination) is { } ascent)
             return obstacles?.Blocks(ascent) == true || !navigation.AllowsFixedRoute(ascent) ? null : ascent;

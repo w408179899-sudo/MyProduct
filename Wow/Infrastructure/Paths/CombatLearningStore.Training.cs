@@ -154,7 +154,7 @@ internal sealed partial class CombatLearningStore
         "wait" or "sequence" or "closer" or "throw" or "chase" or "strike" or "brief_wait" or "trial" or "control" or
         "builder" or "finisher" or "swing" or "priority" or "defense_switch" or "elite" or "pet" or
         "retry_out_of_order" or "stale_feedback" or "missing_rogue_state" or "combination_throw" or "finishing_throw" or "equipment_changed" or "session_changed" or
-        "build" or "finish" or "near" or "far" or "Build" or "Finish" or "execute" or "learned_sequence" or
+        "build" or "finish" or "near" or "far" or "Build" or "Finish" or "execute" or "utility_trial" or "learned_sequence" or
         "sight_or_area" or "ready" or "excluded" or "not_configured" or "health_scale_changed" or
         "health_increase" or "step_limit" or "unsupported" or "missing_arm" or "outside_window" or
         "sparse" or "disagreement" or "uncertain" or "supported" or

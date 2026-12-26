@@ -15,7 +15,7 @@ internal static partial class HuntTests
 {
     internal static async Task AggressiveGroupDistanceBoundaryAsync()
     {
-        foreach (var (distance, grouped) in new[] { (29.99m, true), (30m, false), (30.01m, false), (35.99m, false) })
+        foreach (var (distance, grouped) in new[] { (9.99m, true), (10m, false), (10.01m, false), (35.99m, false) })
         {
             var first = GroupMonster("第一只", new(24, 0, 0));
             var second = GroupMonster("第二只", new(24 + distance, 0, 0));
@@ -35,7 +35,7 @@ internal static partial class HuntTests
                 game.Inputs.SequenceEqual([HuntInput.SelectEnemy]) &&
                 nav.LocalCalls.Single().Destinations.SequenceEqual([first.Position!.Value]) &&
                 game.FacedPoints.Single() == second.Position,
-                $"相距 {distance} 米时，只有严格小于 30 米才同时过滤两只主动怪。");
+                $"相距 {distance} 码时，只有严格小于 10 码才同时过滤两只主动怪。");
 
             var smart = FreeGame(first, second);
             var smartNav = new FakeHuntNavigation { Direct = nav.Direct, Local = nav.Local };
@@ -44,15 +44,15 @@ internal static partial class HuntTests
             Check(smart.Inputs.Count == 0 && (grouped
                     ? bot.State == HuntState.Explore && smartNav.DirectCalls.Count == 0
                     : bot.State != HuntState.Explore && smart.Moves.Count == 1 && smart.Moves[0].Route.Points[^1].X > 0),
-                $"智能选怪同样应过滤小于 30 米的怪群，未成群时先接近可达目标，间距 {distance}，状态 {bot.State}。");
+                $"智能选怪同样应过滤小于 10 码的怪群，未成群时先接近可达目标，间距 {distance}，状态 {bot.State}。");
         }
     }
 
     internal static async Task AggressiveGroupChainAsync()
     {
-        var left = GroupMonster("左", new(25, -27, 0));
+        var left = GroupMonster("左", new(25, -9, 0));
         var middle = GroupMonster("中", new(25, 0, 0));
-        var right = GroupMonster("右", new(25, 27, 0));
+        var right = GroupMonster("右", new(25, 9, 0));
         var safe = GroupMonster("圈外", new(-30, 0, 0));
         var game = FreeGame(left, middle, right, safe);
         var nav = new FakeHuntNavigation();
@@ -60,7 +60,7 @@ internal static partial class HuntTests
         await FreeBot(game, new Clock(), nav, Settings with { Mode = HuntMode.Free, TargetAcquireDistance = 100 }).TickAsync(default);
 
         Check(nav.DirectCalls.Single().Destinations.SequenceEqual([safe.Position!.Value]) &&
-            game.FacedPoints.SequenceEqual([safe.Position.Value]), "左中和中右各距 27 米，首尾相距 54 米时三只都参与。");
+            game.FacedPoints.SequenceEqual([safe.Position.Value]), "左中和中右各距 9 码，首尾相距 18 码时三只都参与。");
     }
 
     internal static async Task AggressiveGroupHeightBoundaryAsync()
@@ -91,7 +91,7 @@ internal static partial class HuntTests
             var monsters = centers.Select((point, index) => GroupMonster($"主动{index}", point)).ToArray();
             var game = GroupGame(origin, [goal, .. monsters]);
             using var navigation = GroupNavigation(directory, cache);
-            var settings = Settings with { Mode = HuntMode.Free, TargetAcquireDistance = 140 };
+            var settings = Settings with { MonsterAvoidance = new() { GroupDistance = 30 }, Mode = HuntMode.Free, TargetAcquireDistance = 140 };
             var excluded = monsters.Select(monster => monster.Name).ToArray();
 
             FreeBot(game, new Clock(), navigation, settings, excluded).TickAsync(default).GetAwaiter().GetResult();
@@ -134,7 +134,7 @@ internal static partial class HuntTests
             var group = new[] { GroupMonster("堵路一", new(-55, -48, 7)), GroupMonster("堵路二", new(-72, -48, 7)) };
             var game = GroupGame(origin, [blocked, safe, .. group]);
             using var navigation = GroupNavigation(directory, cache);
-            var settings = Settings with { Mode = HuntMode.Free, TargetAcquireDistance = 100, SmartTargeting = false };
+            var settings = Settings with { MonsterAvoidance = new() { GroupDistance = 30 }, Mode = HuntMode.Free, TargetAcquireDistance = 100, SmartTargeting = false };
 
             // Make the blocked target the first and only candidate for one tick.
             game.Monsters = new(game.World.Session, [blocked, .. group]);
@@ -154,7 +154,7 @@ internal static partial class HuntTests
         foreach (var afterInput in new[] { false, true })
         {
             var target = GroupMonster("原候选", new(25, 0, 0));
-            var neighbor = GroupMonster("后来靠近", new(39, 0, 0));
+            var neighbor = GroupMonster("后来靠近", new(33, 0, 0));
             var game = FreeGame(target);
             var bot = FreeBot(game, new Clock(), new FakeHuntNavigation());
             if (!afterInput) game.OnFace = () => game.Monsters = new(Scope, [target, neighbor]);
@@ -177,7 +177,7 @@ internal static partial class HuntTests
     {
         var target = GroupMonster("远处目标", new(95, 0, 0)) with { Aggressive = false };
         var first = GroupMonster("移动怪一", new(50, 0, 0));
-        var second = GroupMonster("移动怪二", new(65, 0, 0));
+        var second = GroupMonster("移动怪二", new(58, 0, 0));
         var group = new[] { first, second };
         var game = FreeGame(target);
         var clock = new Clock();
@@ -205,17 +205,17 @@ internal static partial class HuntTests
         CheckGroupRoute(new(10, 0, 0), game.Moves[^1].Route.Points, [first.Position!.Value, second.Position!.Value]);
 
         game.World = game.World with { Position = Position(new(10, 0, 0)) };
-        game.Monsters = new(Scope, [target, first, second with { Position = new(80, 0, 0) }]);
+        game.Monsters = new(Scope, [target, first, second with { Position = new(60, 0, 0) }]);
         nav.Local = (position, destination, _) => destination == target.Position ? GroundRoute(position, destination) : null;
         await bot.TickAsync(default);
         Check(bot.State == HuntState.Approach && game.Moves.Count == 3 && game.Moves[^1].Route.Points.Count == 1,
-            "怪分开到正好 30 米，恢复直线接近同一个目标。");
+            "怪分开到正好 10 码，恢复直线接近同一个目标。");
     }
 
     internal static async Task AggressiveGroupRetainsObstacleAcrossPartialReadAsync()
     {
         var first = GroupMonster("短读仍出现", new(45, 0, 0));
-        var second = GroupMonster("短读时缺失", new(70, 0, 0));
+        var second = GroupMonster("短读时缺失", new(53, 0, 0));
         var reader = new FakeReader { Monsters = new(new(Scope, [first, second]), true) };
         using var provider = new WowSkillSnapshotProvider(reader, NoOpAppLogger.Instance);
         await provider.ReadWorldAsync(default);
@@ -240,7 +240,7 @@ internal static partial class HuntTests
         var clock = new Clock();
         var destination = new HuntRoutePoint(120, 0, 0);
         var first = GroupMonster("身后主动一", new(30, 0, 0));
-        var second = GroupMonster("身后主动二", new(45, 0, 0));
+        var second = GroupMonster("身后主动二", new(38, 0, 0));
         var bot = FreeBot(game, clock, new FakeHuntNavigation(), Settings with
         {
             Mode = HuntMode.Free, FreeHunt = new() { Start = new(Scope.Map, destination) }
@@ -268,7 +268,7 @@ internal static partial class HuntTests
         {
             var origin = new HuntRoutePoint(-50, -50, 7);
             var destination = new HuntRoutePoint(-15, -50, 7);
-            HuntRoutePoint[] centers = [new(-50, -42, 7), new(-50, -58, 7)];
+            HuntRoutePoint[] centers = [new(-50, -46, 7), new(-50, -54, 7)];
             var units = centers.Select((center, index) => GroupMonster($"贴近的主动怪 {index}", center)).ToArray();
             var obstacles = HuntMonsterObstacles.From(units);
             var game = GroupGame(origin, units);
@@ -286,7 +286,7 @@ internal static partial class HuntTests
     internal static async Task AggressiveGroupExplorationDetoursAsync()
     {
         var first = GroupMonster("途中主动一", new(34, 0, 0));
-        var second = GroupMonster("途中主动二", new(50, 0, 0));
+        var second = GroupMonster("途中主动二", new(42, 0, 0));
         var game = FreeGame(first, second);
         var nav = new FakeHuntNavigation
         {
@@ -318,14 +318,15 @@ internal static partial class HuntTests
 
         game.World = game.World with
         {
-            Position = Position(Start), Target = game.World.Target with { Health = 0, Lootable = true }
+            Position = Position(new(40, 0, 0)), Target = game.World.Target with { Health = 0, Lootable = true }
         };
-        game.Monsters = new(Scope, [GroupMonster("途中主动一", new(34, 0, 0)), GroupMonster("途中主动二", new(50, 0, 0))]);
+        game.Monsters = new(Scope, [GroupMonster("途中主动一", new(63, 0, 0)), GroupMonster("途中主动二", new(67, 0, 0))]);
         nav.Near = (position, destination, _) =>
-            new(position.MapId, position.Point, [new(17, 26, 0), new(74, 26, 0), destination], 120);
+            new(position.MapId, position.Point, [new(48, 24, 0), new(82, 24, 0), destination], 85);
         await bot.TickAsync(default);
         Check(bot.State == HuntState.Loot && game.Moves.Count == 1 && nav.NearObstacles.Count == 1 &&
             game.Moves[0].Route.Points.Count == 3, "怪群挡住直线时绕开怪群接近尸体。");
+        CheckGroupRoute(new(40, 0, 0), game.Moves[0].Route.Points, [new(63, 0, 0), new(67, 0, 0)]);
 
         game.Monsters = new(Scope, []);
         clock.Advance(1000);
@@ -338,7 +339,7 @@ internal static partial class HuntTests
     internal static async Task AggressiveGroupMaintenanceDetoursRoundTripAsync()
     {
         var first = GroupMonster("去回程主动一", new(40, 0, 0));
-        var second = GroupMonster("去回程主动二", new(56, 0, 0));
+        var second = GroupMonster("去回程主动二", new(48, 0, 0));
         var game = FreeGame(first, second);
         var vendor = Merchant(3488, 100);
         var clock = new Clock();
@@ -385,7 +386,7 @@ internal static partial class HuntTests
             using var navigation = GroupNavigation(directory, cache);
             var bot = FreeBot(game, clock, navigation, Settings with
             {
-                Mode = HuntMode.Free, EnableLoot = false, FreeHunt = new() { Start = new(34, destination) }
+                MonsterAvoidance = new() { GroupDistance = 30 }, Mode = HuntMode.Free, EnableLoot = false, FreeHunt = new() { Start = new(34, destination) }
             });
             bool? continued = null;
             game.FollowMovement = async (_, keepMoving, token) =>
@@ -431,7 +432,7 @@ internal static partial class HuntTests
                 GroupMonster("下左", new(-52, -65, 7)), GroupMonster("下右", new(-73, -65, 7)) };
             var game = GroupGame(origin, [goal, .. group]);
             using var navigation = GroupNavigation(directory, cache);
-            var settings = Settings with { Mode = HuntMode.Free, TargetAcquireDistance = 120, SmartTargeting = false };
+            var settings = Settings with { MonsterAvoidance = new() { GroupDistance = 30 }, Mode = HuntMode.Free, TargetAcquireDistance = 120, SmartTargeting = false };
 
             FreeBot(game, new Clock(), navigation, settings, group.Select(monster => monster.Name).ToArray())
                 .TickAsync(default).GetAwaiter().GetResult();

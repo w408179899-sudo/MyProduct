@@ -88,6 +88,19 @@ internal sealed partial class CombatLearningSession
         Log("combat.learning.excluded", new() { ["gameTick"] = frame.GameTick, ["reason"] = "input_unacknowledged" });
     }
 
+    // A trial remains blocked until a newer, acknowledged result confirms it.
+    private readonly HashSet<(SkillGameSession Session, uint Spell)> _triedUtility = [];
+    private readonly HashSet<(SkillGameSession Session, uint Spell)> _unconfirmedUtility = [];
+
+    internal CombatPreferences GuardUtility(SkillCombatFrame frame, CombatPreferences style)
+    {
+        if (_unconfirmedUtility.Count == 0) return style;
+        var spent = style.SpentUtility?.ToHashSet() ?? [];
+        foreach (var (session, spell) in _unconfirmedUtility)
+            if (frame.Session == session) spent.Add(spell);
+        return style with { SpentUtility = spent };
+    }
+
     internal CombatPreferences Propose(SkillCombatFrame frame, AccountSkillSettings skills, CombatPreferences style)
     {
         if (!Matches(frame) || !ActiveModel || _model is null || _exclusion is not null ||
@@ -95,6 +108,17 @@ internal sealed partial class CombatLearningSession
             return style;
         try
         {
+            if (CanExplore && skills.Enabled && skills.SelectionMode != SkillSelectionMode.Manual &&
+                frame.Rogue is { Points: 0 } opening && SafeToExperiment(frame) &&
+                RoguePlanner.Choose(frame, skills.Priority, skills.Rogue, style).Action == RogueAction.Build)
+            {
+                foreach (var skill in skills.Priority)
+                    if (skills.Discovered.Contains(skill.SpellId) && !skills.IsDisabled(skill) &&
+                        !_triedUtility.Contains((frame.Session, skill.SpellId)) &&
+                        RoguePlanner.CanTrial(frame, skill, skills.Rogue, style))
+                        return style with { Advice = new(frame.Session, frame.Target, opening, skill.SpellId)
+                            { UtilityTrial = true, Tick = frame.GameTick } };
+            }
             if (TrySequence(frame,skills,style,out var learned)) return learned;
             if (!RoguePlanner.CanCompare(frame, skills.Priority, skills.Rogue, out var builder, out var finisher)) return style;
             var s = frame.Rogue!;
@@ -126,7 +150,16 @@ internal sealed partial class CombatLearningSession
                 .Select(x => x.SpellId).ToArray();
             var prediction = _model?.Predict(new(s.Health, s.MaximumHealth, s.Energy, s.Points, builder, finish));
             var suggestion = prediction?.SpellId ?? 0;
-            var changed = submitted && decision.Preference is "learned_finish" or "learned_sequence" &&
+            if (decision.Preference == "utility_trial")
+            {
+                suggestion = decision.SpellId;
+                if (submitted)
+                {
+                    _triedUtility.Add((frame.Session, suggestion));
+                    _unconfirmedUtility.Add((frame.Session, suggestion));
+                }
+            }
+            var changed = submitted && decision.Preference is "learned_finish" or "learned_sequence" or "utility_trial" &&
                 decision.SpellId != baseline.SpellId;
             if(_sequencePending is { } forecast) suggestion=forecast.Suggested;
             var step = new CombatStep(Offset, frame.GameTick, s.Health, s.MaximumHealth, s.Energy, s.Points,
@@ -210,6 +243,8 @@ internal sealed partial class CombatLearningSession
         }
         _steps[^1] = step with { Feedback = outcome, AfterHealth = frame.Rogue?.Health ?? frame.EnemyHealth?.Current,
             AfterPoints = frame.Rogue?.Points, AfterEnergy = frame.Rogue?.Energy, FeedbackMs = Offset - step.OffsetMs };
+        if (step.Reason == "utility_trial" && outcome == "confirmed" && step.Acknowledged == true)
+            _unconfirmedUtility.Remove((frame.Session, spell));
         ResolveSequence(_steps.Count-1,outcome);
         if (_classId != 4 && step.Suggested != 0 && _skillGroups.TryGetValue(spell,out var group))
             Outcome("closer",group,outcome);
