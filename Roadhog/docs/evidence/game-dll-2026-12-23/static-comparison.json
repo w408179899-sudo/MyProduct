@@ -1,0 +1,2237 @@
+{
+  "baseline": {
+    "input_sha256": "834300c2a85b6427de2d4a4be2931ff2ea59fd70f48f31754f5c2181753bd786",
+    "segment_start_rva": "0x1000",
+    "segment_end_rva": "0xe23000",
+    "total_database_functions": 25644,
+    "limitation": "Input hash identifies the original input; database patch history is unknown."
+  },
+  "updated": {
+    "sha256": "46b05d9da81e38860181f24734e7fee99b55bd407c2d32a5d5396a5197ee3814",
+    "imagebase": "0x180000000",
+    "machine": "0x8664",
+    "timestamp": "0x6b20e00b",
+    "size_of_image": "0x1431000"
+  },
+  "compared_functions": 17384,
+  "compared_function_range_bytes": 6917897,
+  "counts": {
+    "changed_functions": 3170,
+    "changed_external_call_operands": 8259,
+    "byte_identical_functions": 14214
+  },
+  "unexpected_changes": [],
+  "total_rip_references": 104855,
+  "source_address_count": 61,
+  "source_addresses": [
+    {
+      "rva": "0x1c6820",
+      "source_locations": [
+        {
+          "file": "Roadhog/Infrastructure/Vmm/AionVmmGameApi.cs",
+          "line": 207,
+          "source": "private const ulong DlgInventoryDialog27MethodRva = 0x1C6820;"
+        }
+      ],
+      "direct_rip_reference_count": 0,
+      "instruction_examples": [],
+      "old_new_16_bytes_equal": true,
+      "new_16_bytes": "b81b000000c3cccccccccccccccccccc"
+    },
+    {
+      "rva": "0x1cc0e0",
+      "source_locations": [
+        {
+          "file": "Roadhog/Infrastructure/Vmm/AionVmmGameApi.cs",
+          "line": 208,
+          "source": "private const ulong DlgInventoryDialog28MethodRva = 0x1CC0E0;"
+        }
+      ],
+      "direct_rip_reference_count": 0,
+      "instruction_examples": [],
+      "old_new_16_bytes_equal": true,
+      "new_16_bytes": "b81c000000c3cccccccccccccccccccc"
+    },
+    {
+      "rva": "0x6c1b80",
+      "source_locations": [
+        {
+          "file": "Roadhog/Infrastructure/Vmm/AionVmmGameApi.EquipmentUpgrade.cs",
+          "line": 65,
+          "source": "var count = BitConverter.ToInt32(Read(b + 0x6C1B80 + (ulong)(quality * 16 + subtype * 4), 4));"
+        }
+      ],
+      "direct_rip_reference_count": 3,
+      "instruction_examples": [
+        {
+          "function_rva": "0x1d73c0",
+          "instruction_rva": "0x1d7410",
+          "instruction": "lea rax, [rip + 0x4ea769]",
+          "bytes": "488d0569a74e00"
+        },
+        {
+          "function_rva": "0x397c30",
+          "instruction_rva": "0x397cbf",
+          "instruction": "lea rax, [rip + 0x329eba]",
+          "bytes": "488d05ba9e3200"
+        },
+        {
+          "function_rva": "0x3a1230",
+          "instruction_rva": "0x3a12d7",
+          "instruction": "lea rax, [rip + 0x3208a2]",
+          "bytes": "488d05a2083200"
+        }
+      ],
+      "old_new_16_bytes_equal": true,
+      "new_16_bytes": "00000000000000000000000000000000"
+    },
+    {
+      "rva": "0x6e2180",
+      "source_locations": [
+        {
+          "file": "Roadhog/Infrastructure/Vmm/QuickbarDecoder.cs",
+          "line": 32,
+          "source": "var dialogIds = Capture(module + 0x6E2180, rowCount * 4);"
+        },
+        {
+          "file": "Roadhog/Infrastructure/Vmm/SkillOpportunityDecoder.cs",
+          "line": 63,
+          "source": "var anchors = new List<(ulong Address, int Size)> { (actor + 0x2C, 4), (module + 0xD4AE0C, 4), (module + 0x6E2180, rowCount * 4) };"
+        },
+        {
+          "file": "Roadhog/Infrastructure/Vmm/SkillOpportunityDecoder.cs",
+          "line": 71,
+          "source": "var dialogIds = Guard(module + 0x6E2180, rowCount * 4, rowCount * 4);"
+        }
+      ],
+      "direct_rip_reference_count": 9,
+      "instruction_examples": [
+        {
+          "function_rva": "0x1e7ce0",
+          "instruction_rva": "0x1e7d94",
+          "instruction": "lea rdx, [rip + 0x4fa3e5]",
+          "bytes": "488d15e5a34f00"
+        },
+        {
+          "function_rva": "0x273760",
+          "instruction_rva": "0x273771",
+          "instruction": "lea rdi, [rip + 0x46ea08]",
+          "bytes": "488d3d08ea4600"
+        },
+        {
+          "function_rva": "0x2737f0",
+          "instruction_rva": "0x27380f",
+          "instruction": "lea r14, [rip + 0x46e96a]",
+          "bytes": "4c8d356ae94600"
+        }
+      ],
+      "old_new_16_bytes_equal": true,
+      "new_16_bytes": "10000000120000001300000016000000"
+    },
+    {
+      "rva": "0x7e9748",
+      "source_locations": [
+        {
+          "file": "Roadhog/Infrastructure/Vmm/InventoryInteractionDecoder.GameExit.cs",
+          "line": 38,
+          "source": "Require(GU(countdown) == gameBase + 0x7E9748, \"Unexpected exit countdown class.\");"
+        }
+      ],
+      "direct_rip_reference_count": 2,
+      "instruction_examples": [
+        {
+          "function_rva": "0x25a5c0",
+          "instruction_rva": "0x25a5d6",
+          "instruction": "lea rax, [rip + 0x58f16b]",
+          "bytes": "488d056bf15800"
+        },
+        {
+          "function_rva": "0x25a640",
+          "instruction_rva": "0x25a64a",
+          "instruction": "lea rax, [rip + 0x58f0f7]",
+          "bytes": "488d05f7f05800"
+        }
+      ],
+      "old_new_16_bytes_equal": true,
+      "new_16_bytes": "e0f563800100000040a6258001000000"
+    },
+    {
+      "rva": "0x7fce80",
+      "source_locations": [
+        {
+          "file": "Roadhog/Infrastructure/Vmm/InventoryInteractionDecoder.GameExit.cs",
+          "line": 28,
+          "source": "Require(GU(menu) == gameBase + 0x7FCE80, \"Unexpected system menu class.\");"
+        }
+      ],
+      "direct_rip_reference_count": 2,
+      "instruction_examples": [
+        {
+          "function_rva": "0x29f9c0",
+          "instruction_rva": "0x29f9ce",
+          "instruction": "lea rax, [rip + 0x55d4ab]",
+          "bytes": "488d05abd45500"
+        },
+        {
+          "function_rva": "0x29f9f0",
+          "instruction_rva": "0x29f9fa",
+          "instruction": "lea rax, [rip + 0x55d47f]",
+          "bytes": "488d057fd45500"
+        }
+      ],
+      "old_new_16_bytes_equal": true,
+      "new_16_bytes": "e0f5638001000000f0f9298001000000"
+    },
+    {
+      "rva": "0x94c7b0",
+      "source_locations": [
+        {
+          "file": "Roadhog/Infrastructure/Vmm/AionVmmGameApi.cs",
+          "line": 36,
+          "source": "private const ulong EntitySystemPointerRva = 0x94C7B0;"
+        }
+      ],
+      "direct_rip_reference_count": 701,
+      "instruction_examples": [
+        {
+          "function_rva": "0xbd60",
+          "instruction_rva": "0xc261",
+          "instruction": "mov rcx, qword ptr [rip + 0x940548]",
+          "bytes": "488b0d48059400"
+        },
+        {
+          "function_rva": "0x12f60",
+          "instruction_rva": "0x12fed",
+          "instruction": "mov rcx, qword ptr [rip + 0x9397bc]",
+          "bytes": "488b0dbc979300"
+        },
+        {
+          "function_rva": "0x13980",
+          "instruction_rva": "0x13a17",
+          "instruction": "mov rcx, qword ptr [rip + 0x938d92]",
+          "bytes": "488b0d928d9300"
+        }
+      ],
+      "old_new_16_bytes_equal": true,
+      "new_16_bytes": "00000000000000000000000000000000"
+    },
+    {
+      "rva": "0x9519e4",
+      "source_locations": [
+        {
+          "file": "Roadhog/Infrastructure/Login/Native/GameLoginProbe.cs",
+          "line": 102,
+          "source": "return new{CapturedUtc=DateTimeOffset.UtcNow,Pid=process.PID,Eprocess=Hex(info.vaEPROCESS),GameBase=Hex(b),module.cbImageSize,Viewport=new[]{width,height},Windows=windows,Servers=servers,SelectedServerIndex=selectedServer,PreviousServerId=I(b+0x9519e4),Characters=chars,SelectedIndex=selected,GameState=gameState,MapId=map,LocalEntityId=local,CriticalFieldsRevalidated=true};"
+        }
+      ],
+      "direct_rip_reference_count": 3,
+      "instruction_examples": [
+        {
+          "function_rva": "0x26cbe0",
+          "instruction_rva": "0x26da3c",
+          "instruction": "cmp dword ptr [rip + 0x6e3fa1], -1",
+          "bytes": "833da13f6e00ff"
+        },
+        {
+          "function_rva": "0x26dab0",
+          "instruction_rva": "0x26dc21",
+          "instruction": "mov eax, dword ptr [rip + 0x6e3dbd]",
+          "bytes": "8b05bd3d6e00"
+        },
+        {
+          "function_rva": "0x426f70",
+          "instruction_rva": "0x427345",
+          "instruction": "mov dword ptr [rip + 0x52a699], eax",
+          "bytes": "890599a65200"
+        }
+      ],
+      "old_new_16_bytes_equal": true,
+      "new_16_bytes": "00000000000000000000000000000000"
+    },
+    {
+      "rva": "0x951a28",
+      "source_locations": [
+        {
+          "file": "Roadhog/Infrastructure/Login/Native/GameLoginProbe.cs",
+          "line": 83,
+          "source": "var servers=new List<object>();ulong sb=U(b+0x951a28),se=U(b+0x951a30);"
+        }
+      ],
+      "direct_rip_reference_count": 45,
+      "instruction_examples": [
+        {
+          "function_rva": "0xcbb0",
+          "instruction_rva": "0xd44e",
+          "instruction": "lea rcx, [rip + 0x9445d3]",
+          "bytes": "488d0dd3459400"
+        },
+        {
+          "function_rva": "0x1ed20",
+          "instruction_rva": "0x1ed8c",
+          "instruction": "lea rcx, [rip + 0x932c95]",
+          "bytes": "488d0d952c9300"
+        },
+        {
+          "function_rva": "0x1ed20",
+          "instruction_rva": "0x1ede0",
+          "instruction": "lea rcx, [rip + 0x932c41]",
+          "bytes": "488d0d412c9300"
+        }
+      ],
+      "old_new_16_bytes_equal": true,
+      "new_16_bytes": "00000000000000000000000000000000"
+    },
+    {
+      "rva": "0x951a30",
+      "source_locations": [
+        {
+          "file": "Roadhog/Infrastructure/Login/Native/GameLoginProbe.cs",
+          "line": 83,
+          "source": "var servers=new List<object>();ulong sb=U(b+0x951a28),se=U(b+0x951a30);"
+        }
+      ],
+      "direct_rip_reference_count": 26,
+      "instruction_examples": [
+        {
+          "function_rva": "0x1ef30",
+          "instruction_rva": "0x1f026",
+          "instruction": "mov rcx, qword ptr [rip + 0x932a03]",
+          "bytes": "488b0d032a9300"
+        },
+        {
+          "function_rva": "0x33db0",
+          "instruction_rva": "0x34023",
+          "instruction": "mov rcx, qword ptr [rip + 0x91da06]",
+          "bytes": "488b0d06da9100"
+        },
+        {
+          "function_rva": "0x4b8b0",
+          "instruction_rva": "0x4c2f1",
+          "instruction": "mov rcx, qword ptr [rip + 0x905738]",
+          "bytes": "488b0d38579000"
+        }
+      ],
+      "old_new_16_bytes_equal": true,
+      "new_16_bytes": "00000000000000000000000000000000"
+    },
+    {
+      "rva": "0xd4ae0c",
+      "source_locations": [
+        {
+          "file": "Roadhog/Infrastructure/Vmm/QuickbarDecoder.cs",
+          "line": 29,
+          "source": "var page = BitConverter.ToInt32(Capture(module + 0xD4AE0C, 4));"
+        },
+        {
+          "file": "Roadhog/Infrastructure/Vmm/SkillOpportunityDecoder.cs",
+          "line": 63,
+          "source": "var anchors = new List<(ulong Address, int Size)> { (actor + 0x2C, 4), (module + 0xD4AE0C, 4), (module + 0x6E2180, rowCount * 4) };"
+        },
+        {
+          "file": "Roadhog/Infrastructure/Vmm/SkillOpportunityDecoder.cs",
+          "line": 69,
+          "source": "var page = BitConverter.ToInt32(Guard(module + 0xD4AE0C, 4, 4));"
+        }
+      ],
+      "direct_rip_reference_count": 10,
+      "instruction_examples": [
+        {
+          "function_rva": "0x1e7ce0",
+          "instruction_rva": "0x1e7dee",
+          "instruction": "mov ecx, dword ptr [rip + 0xb63018]",
+          "bytes": "8b0d1830b600"
+        },
+        {
+          "function_rva": "0x2741b0",
+          "instruction_rva": "0x274240",
+          "instruction": "mov ecx, dword ptr [rip + 0xad6bc6]",
+          "bytes": "8b0dc66bad00"
+        },
+        {
+          "function_rva": "0x274520",
+          "instruction_rva": "0x274530",
+          "instruction": "mov r11d, dword ptr [rip + 0xad68d5]",
+          "bytes": "448b1dd568ad00"
+        }
+      ],
+      "old_new_16_bytes_equal": true,
+      "new_16_bytes": "00000000000000000000000000000000"
+    },
+    {
+      "rva": "0xd4b010",
+      "source_locations": [
+        {
+          "file": "Roadhog/Infrastructure/Vmm/AionVmmGameApi.cs",
+          "line": 63,
+          "source": "private const ulong SkillManagerGlobalRva = 0xD4B010;"
+        },
+        {
+          "file": "Roadhog/Infrastructure/Vmm/InventoryInteractionDecoder.EquipmentUpgrade.cs",
+          "line": 13,
+          "source": "var manager = GU(gameBase + 0xD4B010);"
+        },
+        {
+          "file": "Roadhog/Infrastructure/Vmm/InventoryInteractionDecoder.NpcPurchase.cs",
+          "line": 13,
+          "source": "var head = GU(GU(gameBase + 0xD4B010) + 2368);"
+        },
+        {
+          "file": "Roadhog/Infrastructure/Vmm/InventoryInteractionDecoder.Trading.cs",
+          "line": 19,
+          "source": "var head = GU(GU(gameBase + 0xD4B010) + 2368);"
+        }
+      ],
+      "direct_rip_reference_count": 685,
+      "instruction_examples": [
+        {
+          "function_rva": "0x11e40",
+          "instruction_rva": "0x11e55",
+          "instruction": "mov r14, qword ptr [rip + 0xd391b4]",
+          "bytes": "4c8b35b491d300"
+        },
+        {
+          "function_rva": "0x1b670",
+          "instruction_rva": "0x1b67a",
+          "instruction": "mov rcx, qword ptr [rip + 0xd2f98f]",
+          "bytes": "488b0d8ff9d200"
+        },
+        {
+          "function_rva": "0x1fa00",
+          "instruction_rva": "0x1fa0a",
+          "instruction": "mov rax, qword ptr [rip + 0xd2b5ff]",
+          "bytes": "488b05ffb5d200"
+        }
+      ],
+      "old_new_16_bytes_equal": true,
+      "new_16_bytes": "00000000000000000000000000000000"
+    },
+    {
+      "rva": "0xd4e4f0",
+      "source_locations": [
+        {
+          "file": "Roadhog/Infrastructure/Vmm/AionVmmGameApi.cs",
+          "line": 196,
+          "source": "private const ulong StaticResolverChunkListRva = 0xD4E4F0;"
+        }
+      ],
+      "direct_rip_reference_count": 5,
+      "instruction_examples": [
+        {
+          "function_rva": "0x1fd0",
+          "instruction_rva": "0x203b",
+          "instruction": "lea rcx, [rip + 0xd4c4ae]",
+          "bytes": "488d0daec4d400"
+        },
+        {
+          "function_rva": "0xe7d90",
+          "instruction_rva": "0xe7e3d",
+          "instruction": "lea rax, [rip + 0xc666ac]",
+          "bytes": "488d05ac66c600"
+        },
+        {
+          "function_rva": "0xe7ec0",
+          "instruction_rva": "0xe7ee9",
+          "instruction": "lea r9, [rip + 0xc66600]",
+          "bytes": "4c8d0d0066c600"
+        }
+      ],
+      "old_new_16_bytes_equal": true,
+      "new_16_bytes": "00000000000000000000000000000000"
+    },
+    {
+      "rva": "0xd61260",
+      "source_locations": [
+        {
+          "file": "Roadhog/Infrastructure/Vmm/QuickbarDecoder.cs",
+          "line": 31,
+          "source": "var table = Capture(module + 0xD61260 + (ulong)page * 768, rowCount * 192);"
+        },
+        {
+          "file": "Roadhog/Infrastructure/Vmm/SkillOpportunityDecoder.cs",
+          "line": 72,
+          "source": "var layoutRequests = new List<(ulong Address, int Size)> { (module + 0xD61260 + (ulong)page * 768, rowCount * 192) };"
+        },
+        {
+          "file": "Roadhog/Infrastructure/Vmm/SkillOpportunityDecoder.cs",
+          "line": 80,
+          "source": "var table = Guard(module + 0xD61260 + (ulong)page * 768, rowCount * 192);"
+        }
+      ],
+      "direct_rip_reference_count": 15,
+      "instruction_examples": [
+        {
+          "function_rva": "0x2741b0",
+          "instruction_rva": "0x274210",
+          "instruction": "lea rdx, [rip + 0xaed049]",
+          "bytes": "488d1549d0ae00"
+        },
+        {
+          "function_rva": "0x2741b0",
+          "instruction_rva": "0x274468",
+          "instruction": "lea rdx, [rip + 0xaecdf1]",
+          "bytes": "488d15f1cdae00"
+        },
+        {
+          "function_rva": "0x274e20",
+          "instruction_rva": "0x274e2e",
+          "instruction": "lea rcx, [rip + 0xaec42b]",
+          "bytes": "488d0d2bc4ae00"
+        }
+      ],
+      "old_new_16_bytes_equal": true,
+      "new_16_bytes": "00000000000000000000000000000000"
+    },
+    {
+      "rva": "0xd63990",
+      "source_locations": [
+        {
+          "file": "Roadhog/Infrastructure/Vmm/AionVmmGameApi.cs",
+          "line": 209,
+          "source": "private const ulong DlgInventoryDialogTableRva = 0xD63990;"
+        },
+        {
+          "file": "Roadhog/Infrastructure/Vmm/ChannelSwitchUiDecoder.cs",
+          "line": 23,
+          "source": "ulong Slot(int id) => GuardU(gameBase + 0xD63990 + (ulong)id * 8);"
+        },
+        {
+          "file": "Roadhog/Infrastructure/Vmm/InventoryInteractionDecoder.AuctionHouse.cs",
+          "line": 14,
+          "source": "ulong Root(int id) => GU(gameBase + 0xD63990 + (ulong)id * 8);"
+        },
+        {
+          "file": "Roadhog/Infrastructure/Vmm/InventoryInteractionDecoder.cs",
+          "line": 28,
+          "source": "var bag = GU(gameBase + 0xD63990 + 27 * 8);"
+        },
+        {
+          "file": "Roadhog/Infrastructure/Vmm/InventoryInteractionDecoder.cs",
+          "line": 110,
+          "source": "var modal = GU(gameBase + 0xD63990 + (ulong)id * 8);"
+        },
+        {
+          "file": "Roadhog/Infrastructure/Vmm/InventoryInteractionDecoder.Discard.cs",
+          "line": 14,
+          "source": "var table = Guard(gameBase + 0xD63990 + first * 8, (last - first + 1) * 8);"
+        },
+        {
+          "file": "Roadhog/Infrastructure/Vmm/InventoryInteractionDecoder.EquipmentUpgrade.cs",
+          "line": 93,
+          "source": "ulong Root(int id) => GU(gameBase + 0xD63990 + (ulong)id * 8);"
+        },
+        {
+          "file": "Roadhog/Infrastructure/Vmm/InventoryInteractionDecoder.GameExit.cs",
+          "line": 13,
+          "source": "ulong Root(int slot) => GU(gameBase + 0xD63990 + (ulong)slot * 8);"
+        },
+        {
+          "file": "Roadhog/Infrastructure/Vmm/InventoryInteractionDecoder.ManastoneExchange.cs",
+          "line": 27,
+          "source": "ulong Root(int id) => GU(gameBase + 0xD63990 + (ulong)id * 8);"
+        },
+        {
+          "file": "Roadhog/Infrastructure/Vmm/InventoryInteractionDecoder.NpcTrade.cs",
+          "line": 13,
+          "source": "ulong Root(int id) => GU(gameBase + 0xD63990 + (ulong)id * 8);"
+        },
+        {
+          "file": "Roadhog/Infrastructure/Vmm/InventoryInteractionDecoder.Revive.cs",
+          "line": 12,
+          "source": "ulong Root(int id) => GU(gameBase + 0xD63990 + (ulong)id * 8);"
+        },
+        {
+          "file": "Roadhog/Infrastructure/Vmm/InventoryInteractionDecoder.Trading.cs",
+          "line": 11,
+          "source": "var window = GU(gameBase + 0xD63990 + 134 * 8);"
+        },
+        {
+          "file": "Roadhog/Infrastructure/Vmm/QuickbarDecoder.cs",
+          "line": 38,
+          "source": "var panel = Pointer(module + 0xD63990 + dialogId * 8);"
+        },
+        {
+          "file": "Roadhog/Infrastructure/Vmm/SkillOpportunityDecoder.cs",
+          "line": 77,
+          "source": "layoutRequests.Add((module + 0xD63990 + dialogId * 8, 8));"
+        },
+        {
+          "file": "Roadhog/Infrastructure/Vmm/SkillOpportunityDecoder.cs",
+          "line": 154,
+          "source": "var panel = Pointer(module + 0xD63990 + dialogId * 8);"
+        },
+        {
+          "file": "Roadhog/Infrastructure/Login/Native/GameLoginProbe.cs",
+          "line": 73,
+          "source": "ulong ptr=U(b+0xd63990+(ulong)slot*8);if(ptr==0)continue;"
+        },
+        {
+          "file": "Roadhog/Infrastructure/Login/Native/GameLoginProbe.cs",
+          "line": 91,
+          "source": "ulong sw=U(b+0xd63990+3*8),sl=sw==0?0:U(sw+0x4d8);int selectedServer=sl==0?-1:I(sl+0x2ec);"
+        },
+        {
+          "file": "Roadhog/Infrastructure/Login/Native/LoginNativeReader.cs",
+          "line": 202,
+          "source": "var slots = read(gameBase + 0xd63990 + 336 * 8, 35 * 8);"
+        }
+      ],
+      "direct_rip_reference_count": 435,
+      "instruction_examples": [
+        {
+          "function_rva": "0x5650",
+          "instruction_rva": "0x5690",
+          "instruction": "lea rcx, [rip + 0xd5e2f9]",
+          "bytes": "488d0df9e2d500"
+        },
+        {
+          "function_rva": "0xcbb0",
+          "instruction_rva": "0xcf30",
+          "instruction": "lea r14, [rip + 0xd56a59]",
+          "bytes": "4c8d35596ad500"
+        },
+        {
+          "function_rva": "0xcbb0",
+          "instruction_rva": "0xd817",
+          "instruction": "lea r14, [rip + 0xd56172]",
+          "bytes": "4c8d357261d500"
+        }
+      ],
+      "old_new_16_bytes_equal": true,
+      "new_16_bytes": "00000000000000000000000000000000"
+    },
+    {
+      "rva": "0xd63e28",
+      "source_locations": [
+        {
+          "file": "Roadhog/Infrastructure/Vmm/AionVmmGameApi.cs",
+          "line": 118,
+          "source": "private const ulong DlgGatheringPointerRva = 0xD63E28;"
+        }
+      ],
+      "direct_rip_reference_count": 5,
+      "instruction_examples": [
+        {
+          "function_rva": "0x3cc60",
+          "instruction_rva": "0x3ccaa",
+          "instruction": "mov rbx, qword ptr [rip + 0xd27177]",
+          "bytes": "488b1d7771d200"
+        },
+        {
+          "function_rva": "0x3cc60",
+          "instruction_rva": "0x3ccce",
+          "instruction": "cmp qword ptr [rip + 0xd27152], 0",
+          "bytes": "48833d5271d20000"
+        },
+        {
+          "function_rva": "0x430a0",
+          "instruction_rva": "0x43247",
+          "instruction": "mov rcx, qword ptr [rip + 0xd20bda]",
+          "bytes": "488b0dda0bd200"
+        }
+      ],
+      "old_new_16_bytes_equal": true,
+      "new_16_bytes": "00000000000000000000000000000000"
+    },
+    {
+      "rva": "0xd63ed0",
+      "source_locations": [
+        {
+          "file": "Roadhog/Infrastructure/Vmm/InventoryInteractionDecoder.cs",
+          "line": 27,
+          "source": "var shop = GU(gameBase + 0xD63ED0);"
+        }
+      ],
+      "direct_rip_reference_count": 14,
+      "instruction_examples": [
+        {
+          "function_rva": "0x19c00",
+          "instruction_rva": "0x19c4d",
+          "instruction": "mov rcx, qword ptr [rip + 0xd4a27c]",
+          "bytes": "488b0d7ca2d400"
+        },
+        {
+          "function_rva": "0x1b670",
+          "instruction_rva": "0x1b83a",
+          "instruction": "mov rcx, qword ptr [rip + 0xd4868f]",
+          "bytes": "488b0d8f86d400"
+        },
+        {
+          "function_rva": "0x1b670",
+          "instruction_rva": "0x1b8a8",
+          "instruction": "mov rcx, qword ptr [rip + 0xd48621]",
+          "bytes": "488b0d2186d400"
+        }
+      ],
+      "old_new_16_bytes_equal": true,
+      "new_16_bytes": "00000000000000000000000000000000"
+    },
+    {
+      "rva": "0xd64068",
+      "source_locations": [
+        {
+          "file": "Roadhog/Infrastructure/Vmm/LootInteractionDecoder.cs",
+          "line": 9,
+          "source": "internal const ulong WindowRva = 0xD64068;"
+        }
+      ],
+      "direct_rip_reference_count": 17,
+      "instruction_examples": [
+        {
+          "function_rva": "0x12950",
+          "instruction_rva": "0x12a84",
+          "instruction": "mov rcx, qword ptr [rip + 0xd515dd]",
+          "bytes": "488b0ddd15d500"
+        },
+        {
+          "function_rva": "0x1b2a0",
+          "instruction_rva": "0x1b3f5",
+          "instruction": "mov rcx, qword ptr [rip + 0xd48c6c]",
+          "bytes": "488b0d6c8cd400"
+        },
+        {
+          "function_rva": "0x3af40",
+          "instruction_rva": "0x3b4fb",
+          "instruction": "mov rcx, qword ptr [rip + 0xd28b66]",
+          "bytes": "488b0d668bd200"
+        }
+      ],
+      "old_new_16_bytes_equal": true,
+      "new_16_bytes": "00000000000000000000000000000000"
+    },
+    {
+      "rva": "0xd647c0",
+      "source_locations": [
+        {
+          "file": "Roadhog/Infrastructure/Vmm/AionVmmGameApi.cs",
+          "line": 46,
+          "source": "private const ulong CurrentMapContextRva = 0xD647C0;"
+        },
+        {
+          "file": "Roadhog/Infrastructure/Login/Native/GameLoginProbe.cs",
+          "line": 99,
+          "source": "int selected=I(b+0xd66888),gameState=I(b+0xd6ca90);uint map=BitConverter.ToUInt32(Guard(b+0xd647c0+0x20dc,4));ushort local=BitConverter.ToUInt16(Guard(b+0xd6cb08,2));"
+        },
+        {
+          "file": "Roadhog/Infrastructure/Login/Native/LoginNativeReader.cs",
+          "line": 176,
+          "source": "uint mapId = BitConverter.ToUInt32(Field(gameBase + 0xd647c0 + 0x20dc, 4));"
+        }
+      ],
+      "direct_rip_reference_count": 2349,
+      "instruction_examples": [
+        {
+          "function_rva": "0xbd60",
+          "instruction_rva": "0xc1e0",
+          "instruction": "mov rax, qword ptr [rip + 0xd585d9]",
+          "bytes": "488b05d985d500"
+        },
+        {
+          "function_rva": "0xbd60",
+          "instruction_rva": "0xc1e7",
+          "instruction": "lea rcx, [rip + 0xd585d2]",
+          "bytes": "488d0dd285d500"
+        },
+        {
+          "function_rva": "0xbd60",
+          "instruction_rva": "0xc784",
+          "instruction": "lea rcx, [rip + 0xd58035]",
+          "bytes": "488d0d3580d500"
+        }
+      ],
+      "old_new_16_bytes_equal": true,
+      "new_16_bytes": "00000000000000000000000000000000"
+    },
+    {
+      "rva": "0xd65b10",
+      "source_locations": [
+        {
+          "file": "Roadhog/Infrastructure/Vmm/ChannelTransitionDecoder.cs",
+          "line": 8,
+          "source": "internal const ulong StateRva = 0xD6CA90, PhaseRva = 0xD65B10, LocalIdRva = 0xD6CB08;"
+        }
+      ],
+      "direct_rip_reference_count": 2,
+      "instruction_examples": [
+        {
+          "function_rva": "0x489e0",
+          "instruction_rva": "0x48d44",
+          "instruction": "mov dword ptr [rip + 0xd1cdc5], r14d",
+          "bytes": "448935c5cdd100"
+        },
+        {
+          "function_rva": "0x33aaf0",
+          "instruction_rva": "0x33b4d4",
+          "instruction": "mov qword ptr [rip + 0xa2a631], 2",
+          "bytes": "48c70531a6a20002000000"
+        }
+      ],
+      "old_new_16_bytes_equal": true,
+      "new_16_bytes": "00000000000000000000000000000000"
+    },
+    {
+      "rva": "0xd65b74",
+      "source_locations": [
+        {
+          "file": "Roadhog/Infrastructure/Vmm/AionVmmGameApi.cs",
+          "line": 56,
+          "source": "private const ulong CameraPitchRva = 0xD65B74;"
+        }
+      ],
+      "direct_rip_reference_count": 13,
+      "instruction_examples": [
+        {
+          "function_rva": "0x1c600",
+          "instruction_rva": "0x1c6c3",
+          "instruction": "movss xmm1, dword ptr [rip + 0xd494a9]",
+          "bytes": "f30f100da994d400"
+        },
+        {
+          "function_rva": "0x24c70",
+          "instruction_rva": "0x24c89",
+          "instruction": "movss xmm0, dword ptr [rip + 0xd40ee3]",
+          "bytes": "f30f1005e30ed400"
+        },
+        {
+          "function_rva": "0x30fd0",
+          "instruction_rva": "0x31b97",
+          "instruction": "movss dword ptr [rip + 0xd33fd5], xmm0",
+          "bytes": "f30f1105d53fd300"
+        }
+      ],
+      "old_new_16_bytes_equal": true,
+      "new_16_bytes": "00000000000000000000000000000000"
+    },
+    {
+      "rva": "0xd65b78",
+      "source_locations": [
+        {
+          "file": "Roadhog/Infrastructure/Vmm/AionVmmGameApi.cs",
+          "line": 57,
+          "source": "private const ulong CameraRollRva = 0xD65B78;"
+        }
+      ],
+      "direct_rip_reference_count": 10,
+      "instruction_examples": [
+        {
+          "function_rva": "0x1c600",
+          "instruction_rva": "0x1c6b3",
+          "instruction": "movss xmm2, dword ptr [rip + 0xd494bd]",
+          "bytes": "f30f1015bd94d400"
+        },
+        {
+          "function_rva": "0x24c70",
+          "instruction_rva": "0x24c91",
+          "instruction": "movss xmm1, dword ptr [rip + 0xd40edf]",
+          "bytes": "f30f100ddf0ed400"
+        },
+        {
+          "function_rva": "0x30fd0",
+          "instruction_rva": "0x31bac",
+          "instruction": "movss dword ptr [rip + 0xd33fc4], xmm1",
+          "bytes": "f30f110dc43fd300"
+        }
+      ],
+      "old_new_16_bytes_equal": true,
+      "new_16_bytes": "00000000000000000000000000000000"
+    },
+    {
+      "rva": "0xd65b7c",
+      "source_locations": [
+        {
+          "file": "Roadhog/Infrastructure/Vmm/AionVmmGameApi.cs",
+          "line": 58,
+          "source": "private const ulong CameraYawRva = 0xD65B7C;"
+        }
+      ],
+      "direct_rip_reference_count": 13,
+      "instruction_examples": [
+        {
+          "function_rva": "0x1c600",
+          "instruction_rva": "0x1c6bb",
+          "instruction": "movss xmm0, dword ptr [rip + 0xd494b9]",
+          "bytes": "f30f1005b994d400"
+        },
+        {
+          "function_rva": "0x24c70",
+          "instruction_rva": "0x24cb2",
+          "instruction": "movss xmm7, dword ptr [rip + 0xd40ec2]",
+          "bytes": "f30f103dc20ed400"
+        },
+        {
+          "function_rva": "0x30fd0",
+          "instruction_rva": "0x31ba4",
+          "instruction": "movss dword ptr [rip + 0xd33fd0], xmm0",
+          "bytes": "f30f1105d03fd300"
+        }
+      ],
+      "old_new_16_bytes_equal": true,
+      "new_16_bytes": "00000000000000000000000000000000"
+    },
+    {
+      "rva": "0xd65ce4",
+      "source_locations": [
+        {
+          "file": "Roadhog/Infrastructure/Vmm/LootInteractionDecoder.cs",
+          "line": 8,
+          "source": "internal const ulong CorpseIdRva = 0xD65CE4;"
+        }
+      ],
+      "direct_rip_reference_count": 3,
+      "instruction_examples": [
+        {
+          "function_rva": "0x1b2a0",
+          "instruction_rva": "0x1b3dd",
+          "instruction": "cmp dword ptr [rip + 0xd4a901], esi",
+          "bytes": "393501a9d400"
+        },
+        {
+          "function_rva": "0x36cc00",
+          "instruction_rva": "0x36cc16",
+          "instruction": "mov r8d, dword ptr [rip + 0x9f90c7]",
+          "bytes": "448b05c7909f00"
+        },
+        {
+          "function_rva": "0x43d130",
+          "instruction_rva": "0x43d1c0",
+          "instruction": "mov dword ptr [rip + 0x928b1e], edx",
+          "bytes": "89151e8b9200"
+        }
+      ],
+      "old_new_16_bytes_equal": true,
+      "new_16_bytes": "00000000000000000000000000000000"
+    },
+    {
+      "rva": "0xd66408",
+      "source_locations": [
+        {
+          "file": "Roadhog/Infrastructure/Login/Native/GameLoginProbe.cs",
+          "line": 92,
+          "source": "var chars=new List<object>();ulong begin=U(b+0xd66408),end=U(b+0xd66410);"
+        }
+      ],
+      "direct_rip_reference_count": 251,
+      "instruction_examples": [
+        {
+          "function_rva": "0xcbb0",
+          "instruction_rva": "0xd6d6",
+          "instruction": "lea rcx, [rip + 0xd58d2b]",
+          "bytes": "488d0d2b8dd500"
+        },
+        {
+          "function_rva": "0xcbb0",
+          "instruction_rva": "0xd72b",
+          "instruction": "lea rcx, [rip + 0xd58cd6]",
+          "bytes": "488d0dd68cd500"
+        },
+        {
+          "function_rva": "0xcbb0",
+          "instruction_rva": "0xd766",
+          "instruction": "lea rcx, [rip + 0xd58c9b]",
+          "bytes": "488d0d9b8cd500"
+        }
+      ],
+      "old_new_16_bytes_equal": true,
+      "new_16_bytes": "00000000000000000000000000000000"
+    },
+    {
+      "rva": "0xd66410",
+      "source_locations": [
+        {
+          "file": "Roadhog/Infrastructure/Login/Native/GameLoginProbe.cs",
+          "line": 92,
+          "source": "var chars=new List<object>();ulong begin=U(b+0xd66408),end=U(b+0xd66410);"
+        }
+      ],
+      "direct_rip_reference_count": 230,
+      "instruction_examples": [
+        {
+          "function_rva": "0xcbb0",
+          "instruction_rva": "0xd77e",
+          "instruction": "mov rcx, qword ptr [rip + 0xd58c8b]",
+          "bytes": "488b0d8b8cd500"
+        },
+        {
+          "function_rva": "0xcbb0",
+          "instruction_rva": "0xd7c3",
+          "instruction": "mov rax, qword ptr [rip + 0xd58c46]",
+          "bytes": "488b05468cd500"
+        },
+        {
+          "function_rva": "0x19a20",
+          "instruction_rva": "0x19a81",
+          "instruction": "mov rax, qword ptr [rip + 0xd4c988]",
+          "bytes": "488b0588c9d400"
+        }
+      ],
+      "old_new_16_bytes_equal": true,
+      "new_16_bytes": "00000000000000000000000000000000"
+    },
+    {
+      "rva": "0xd66888",
+      "source_locations": [
+        {
+          "file": "Roadhog/Infrastructure/Login/Native/GameLoginProbe.cs",
+          "line": 99,
+          "source": "int selected=I(b+0xd66888),gameState=I(b+0xd6ca90);uint map=BitConverter.ToUInt32(Guard(b+0xd647c0+0x20dc,4));ushort local=BitConverter.ToUInt16(Guard(b+0xd6cb08,2));"
+        }
+      ],
+      "direct_rip_reference_count": 211,
+      "instruction_examples": [
+        {
+          "function_rva": "0xcbb0",
+          "instruction_rva": "0xd6d0",
+          "instruction": "mov edx, dword ptr [rip + 0xd591b2]",
+          "bytes": "8b15b291d500"
+        },
+        {
+          "function_rva": "0xcbb0",
+          "instruction_rva": "0xd760",
+          "instruction": "mov edx, dword ptr [rip + 0xd59122]",
+          "bytes": "8b152291d500"
+        },
+        {
+          "function_rva": "0x19a20",
+          "instruction_rva": "0x19a6f",
+          "instruction": "movsxd rcx, dword ptr [rip + 0xd4ce12]",
+          "bytes": "48630d12ced400"
+        }
+      ],
+      "old_new_16_bytes_equal": true,
+      "new_16_bytes": "00000000000000000000000000000000"
+    },
+    {
+      "rva": "0xd6689c",
+      "source_locations": [
+        {
+          "file": "Roadhog/Infrastructure/Vmm/ChannelTransitionDecoder.cs",
+          "line": 47,
+          "source": "U32(gameBase + 0xD6689C), DateTimeOffset.UtcNow);"
+        }
+      ],
+      "direct_rip_reference_count": 127,
+      "instruction_examples": [
+        {
+          "function_rva": "0x2d670",
+          "instruction_rva": "0x2d6c1",
+          "instruction": "mov edx, dword ptr [rip + 0xd391d5]",
+          "bytes": "8b15d591d300"
+        },
+        {
+          "function_rva": "0x34520",
+          "instruction_rva": "0x34530",
+          "instruction": "mov r9d, dword ptr [rip + 0xd32365]",
+          "bytes": "448b0d6523d300"
+        },
+        {
+          "function_rva": "0x34520",
+          "instruction_rva": "0x346ba",
+          "instruction": "cmp dword ptr [rip + 0xd321d8], 0x13ab8d90",
+          "bytes": "813dd821d300908dab13"
+        }
+      ],
+      "old_new_16_bytes_equal": true,
+      "new_16_bytes": "00000000000000000000000000000000"
+    },
+    {
+      "rva": "0xd668d0",
+      "source_locations": [
+        {
+          "file": "Roadhog/Infrastructure/Vmm/AionVmmGameApi.cs",
+          "line": 44,
+          "source": "private const ulong TacticsSignTableRva = 0xD668D0;"
+        }
+      ],
+      "direct_rip_reference_count": 13,
+      "instruction_examples": [
+        {
+          "function_rva": "0x686b0",
+          "instruction_rva": "0x686f1",
+          "instruction": "lea r13, [rip + 0xcfe1d8]",
+          "bytes": "4c8d2dd8e1cf00"
+        },
+        {
+          "function_rva": "0x240b20",
+          "instruction_rva": "0x24292a",
+          "instruction": "lea rax, [rip + 0xb23f9f]",
+          "bytes": "488d059f3fb200"
+        },
+        {
+          "function_rva": "0x2a18a0",
+          "instruction_rva": "0x2a1ce1",
+          "instruction": "lea rdx, [rip + 0xac4be8]",
+          "bytes": "488d15e84bac00"
+        }
+      ],
+      "old_new_16_bytes_equal": true,
+      "new_16_bytes": "00000000000000000000000000000000"
+    },
+    {
+      "rva": "0xd66920",
+      "source_locations": [
+        {
+          "file": "Roadhog/Infrastructure/Vmm/AionVmmGameApi.cs",
+          "line": 38,
+          "source": "private const ulong PartyIdRva = 0xD66920;"
+        }
+      ],
+      "direct_rip_reference_count": 120,
+      "instruction_examples": [
+        {
+          "function_rva": "0x12530",
+          "instruction_rva": "0x12541",
+          "instruction": "cmp dword ptr [rip + 0xd543d8], 0",
+          "bytes": "833dd843d50000"
+        },
+        {
+          "function_rva": "0x1f490",
+          "instruction_rva": "0x1f5fb",
+          "instruction": "cmp dword ptr [rip + 0xd4731e], r12d",
+          "bytes": "4439251e73d400"
+        },
+        {
+          "function_rva": "0x23dc0",
+          "instruction_rva": "0x23dc9",
+          "instruction": "cmp dword ptr [rip + 0xd42b50], 0",
+          "bytes": "833d502bd40000"
+        }
+      ],
+      "old_new_16_bytes_equal": true,
+      "new_16_bytes": "00000000000000000000000000000000"
+    },
+    {
+      "rva": "0xd66924",
+      "source_locations": [
+        {
+          "file": "Roadhog/Infrastructure/Vmm/AionVmmGameApi.cs",
+          "line": 39,
+          "source": "private const ulong PartyFlagsRva = 0xD66924;"
+        }
+      ],
+      "direct_rip_reference_count": 31,
+      "instruction_examples": [
+        {
+          "function_rva": "0x23dc0",
+          "instruction_rva": "0x23dd9",
+          "instruction": "test byte ptr [rip + 0xd42b44], 4",
+          "bytes": "f605442bd40004"
+        },
+        {
+          "function_rva": "0x247a0",
+          "instruction_rva": "0x24909",
+          "instruction": "test byte ptr [rip + 0xd42014], 1",
+          "bytes": "f6051420d40001"
+        },
+        {
+          "function_rva": "0x2a520",
+          "instruction_rva": "0x2a5a6",
+          "instruction": "test byte ptr [rip + 0xd3c377], 0x10",
+          "bytes": "f60577c3d30010"
+        }
+      ],
+      "old_new_16_bytes_equal": true,
+      "new_16_bytes": "00000000000000000000000000000000"
+    },
+    {
+      "rva": "0xd66928",
+      "source_locations": [
+        {
+          "file": "Roadhog/Infrastructure/Vmm/AionVmmGameApi.cs",
+          "line": 40,
+          "source": "private const ulong PartyLeaderServerObjectIdRva = 0xD66928;"
+        }
+      ],
+      "direct_rip_reference_count": 37,
+      "instruction_examples": [
+        {
+          "function_rva": "0x247a0",
+          "instruction_rva": "0x24901",
+          "instruction": "cmp dword ptr [rip + 0xd42021], eax",
+          "bytes": "39052120d400"
+        },
+        {
+          "function_rva": "0x2a520",
+          "instruction_rva": "0x2a59e",
+          "instruction": "cmp dword ptr [rip + 0xd3c384], eax",
+          "bytes": "390584c3d300"
+        },
+        {
+          "function_rva": "0x34850",
+          "instruction_rva": "0x348e9",
+          "instruction": "cmp dword ptr [rip + 0xd32039], eax",
+          "bytes": "39053920d300"
+        }
+      ],
+      "old_new_16_bytes_equal": true,
+      "new_16_bytes": "00000000000000000000000000000000"
+    },
+    {
+      "rva": "0xd66950",
+      "source_locations": [
+        {
+          "file": "Roadhog/Infrastructure/Vmm/AionVmmGameApi.cs",
+          "line": 41,
+          "source": "private const ulong PrimaryPartyListRva = 0xD66950;"
+        }
+      ],
+      "direct_rip_reference_count": 47,
+      "instruction_examples": [
+        {
+          "function_rva": "0x1d2d0",
+          "instruction_rva": "0x1d34f",
+          "instruction": "mov rax, qword ptr [rip + 0xd495fa]",
+          "bytes": "488b05fa95d400"
+        },
+        {
+          "function_rva": "0x1d2d0",
+          "instruction_rva": "0x1d37a",
+          "instruction": "mov rax, qword ptr [rip + 0xd495cf]",
+          "bytes": "488b05cf95d400"
+        },
+        {
+          "function_rva": "0x1f490",
+          "instruction_rva": "0x1f698",
+          "instruction": "mov rax, qword ptr [rip + 0xd472b1]",
+          "bytes": "488b05b172d400"
+        }
+      ],
+      "old_new_16_bytes_equal": true,
+      "new_16_bytes": "00000000000000000000000000000000"
+    },
+    {
+      "rva": "0xd66958",
+      "source_locations": [
+        {
+          "file": "Roadhog/Infrastructure/Vmm/AionVmmGameApi.cs",
+          "line": 42,
+          "source": "private const ulong PrimaryPartyCountRva = 0xD66958;"
+        }
+      ],
+      "direct_rip_reference_count": 10,
+      "instruction_examples": [
+        {
+          "function_rva": "0x25ce0",
+          "instruction_rva": "0x2607b",
+          "instruction": "mov rdx, qword ptr [rip + 0xd408d6]",
+          "bytes": "488b15d608d400"
+        },
+        {
+          "function_rva": "0x25ce0",
+          "instruction_rva": "0x26099",
+          "instruction": "mov qword ptr [rip + 0xd408b8], rcx",
+          "bytes": "48890db808d400"
+        },
+        {
+          "function_rva": "0x25ce0",
+          "instruction_rva": "0x260cc",
+          "instruction": "mov rax, qword ptr [rip + 0xd40885]",
+          "bytes": "488b058508d400"
+        }
+      ],
+      "old_new_16_bytes_equal": true,
+      "new_16_bytes": "00000000000000000000000000000000"
+    },
+    {
+      "rva": "0xd669b8",
+      "source_locations": [
+        {
+          "file": "Roadhog/Infrastructure/Vmm/AionVmmGameApi.cs",
+          "line": 43,
+          "source": "private const ulong SecondaryPartyListRva = 0xD669B8;"
+        }
+      ],
+      "direct_rip_reference_count": 45,
+      "instruction_examples": [
+        {
+          "function_rva": "0x2a350",
+          "instruction_rva": "0x2a3c9",
+          "instruction": "mov rcx, qword ptr [rip + 0xd3c5e8]",
+          "bytes": "488b0de8c5d300"
+        },
+        {
+          "function_rva": "0x3dcb0",
+          "instruction_rva": "0x3dd39",
+          "instruction": "mov rcx, qword ptr [rip + 0xd28c78]",
+          "bytes": "488b0d788cd200"
+        },
+        {
+          "function_rva": "0x52ba0",
+          "instruction_rva": "0x52e90",
+          "instruction": "mov rcx, qword ptr [rip + 0xd13b21]",
+          "bytes": "488b0d213bd100"
+        }
+      ],
+      "old_new_16_bytes_equal": true,
+      "new_16_bytes": "00000000000000000000000000000000"
+    },
+    {
+      "rva": "0xd68cd8",
+      "source_locations": [
+        {
+          "file": "Roadhog/Infrastructure/Vmm/AionVmmGameApi.cs",
+          "line": 115,
+          "source": "private const ulong CurrentGatherSourceIdRva = 0xD68CD8;"
+        }
+      ],
+      "direct_rip_reference_count": 21,
+      "instruction_examples": [
+        {
+          "function_rva": "0x20500",
+          "instruction_rva": "0x2051a",
+          "instruction": "movups xmm2, xmmword ptr [rip + 0xd487b7]",
+          "bytes": "0f1015b787d400"
+        },
+        {
+          "function_rva": "0x20500",
+          "instruction_rva": "0x20650",
+          "instruction": "mov dword ptr [rip + 0xd48682], edx",
+          "bytes": "89158286d400"
+        },
+        {
+          "function_rva": "0x54260",
+          "instruction_rva": "0x543ea",
+          "instruction": "mov dword ptr [rip + 0xd148e8], eax",
+          "bytes": "8905e848d100"
+        }
+      ],
+      "old_new_16_bytes_equal": true,
+      "new_16_bytes": "00000000000000000000000000000000"
+    },
+    {
+      "rva": "0xd68ce0",
+      "source_locations": [
+        {
+          "file": "Roadhog/Infrastructure/Vmm/AionVmmGameApi.cs",
+          "line": 116,
+          "source": "private const ulong CurrentGatherTargetEntityRva = 0xD68CE0;"
+        }
+      ],
+      "direct_rip_reference_count": 13,
+      "instruction_examples": [
+        {
+          "function_rva": "0x20500",
+          "instruction_rva": "0x206b9",
+          "instruction": "mov qword ptr [rip + 0xd48620], rdi",
+          "bytes": "48893d2086d400"
+        },
+        {
+          "function_rva": "0x3cc60",
+          "instruction_rva": "0x3cddd",
+          "instruction": "mov rcx, qword ptr [rip + 0xd2befc]",
+          "bytes": "488b0dfcbed200"
+        },
+        {
+          "function_rva": "0x54260",
+          "instruction_rva": "0x54475",
+          "instruction": "mov qword ptr [rip + 0xd14864], rdi",
+          "bytes": "48893d6448d100"
+        }
+      ],
+      "old_new_16_bytes_equal": true,
+      "new_16_bytes": "00000000000000000000000000000000"
+    },
+    {
+      "rva": "0xd68ce8",
+      "source_locations": [
+        {
+          "file": "Roadhog/Infrastructure/Vmm/AionVmmGameApi.cs",
+          "line": 117,
+          "source": "private const ulong CurrentGatherSkillIdRva = 0xD68CE8;"
+        }
+      ],
+      "direct_rip_reference_count": 22,
+      "instruction_examples": [
+        {
+          "function_rva": "0x20500",
+          "instruction_rva": "0x20524",
+          "instruction": "movups xmm0, xmmword ptr [rip + 0xd487bd]",
+          "bytes": "0f1005bd87d400"
+        },
+        {
+          "function_rva": "0x20500",
+          "instruction_rva": "0x2062d",
+          "instruction": "mov dword ptr [rip + 0xd486b5], eax",
+          "bytes": "8905b586d400"
+        },
+        {
+          "function_rva": "0x54260",
+          "instruction_rva": "0x543dc",
+          "instruction": "movups xmm1, xmmword ptr [rip + 0xd14905]",
+          "bytes": "0f100d0549d100"
+        }
+      ],
+      "old_new_16_bytes_equal": true,
+      "new_16_bytes": "00000000000000000000000000000000"
+    },
+    {
+      "rva": "0xd6ca90",
+      "source_locations": [
+        {
+          "file": "Roadhog/Infrastructure/Vmm/ChannelTransitionDecoder.cs",
+          "line": 8,
+          "source": "internal const ulong StateRva = 0xD6CA90, PhaseRva = 0xD65B10, LocalIdRva = 0xD6CB08;"
+        },
+        {
+          "file": "Roadhog/Infrastructure/Login/Native/GameLoginProbe.cs",
+          "line": 99,
+          "source": "int selected=I(b+0xd66888),gameState=I(b+0xd6ca90);uint map=BitConverter.ToUInt32(Guard(b+0xd647c0+0x20dc,4));ushort local=BitConverter.ToUInt16(Guard(b+0xd6cb08,2));"
+        },
+        {
+          "file": "Roadhog/Infrastructure/Login/Native/LoginNativeReader.cs",
+          "line": 174,
+          "source": "int gameState = BitConverter.ToInt32(Field(gameBase + 0xd6ca90, 4));"
+        }
+      ],
+      "direct_rip_reference_count": 228,
+      "instruction_examples": [
+        {
+          "function_rva": "0x5930",
+          "instruction_rva": "0x5a20",
+          "instruction": "mov dword ptr [rip + 0xd6706a], ebx",
+          "bytes": "891d6a70d600"
+        },
+        {
+          "function_rva": "0xcbb0",
+          "instruction_rva": "0xdaca",
+          "instruction": "mov edx, dword ptr [rip + 0xd5efc0]",
+          "bytes": "8b15c0efd500"
+        },
+        {
+          "function_rva": "0xcbb0",
+          "instruction_rva": "0xdad4",
+          "instruction": "lea rcx, [rip + 0xd5efb5]",
+          "bytes": "488d0db5efd500"
+        }
+      ],
+      "old_new_16_bytes_equal": true,
+      "new_16_bytes": "00000000000000000000000000000000"
+    },
+    {
+      "rva": "0xd6cab0",
+      "source_locations": [
+        {
+          "file": "Roadhog/Infrastructure/Vmm/AionVmmGameApi.cs",
+          "line": 37,
+          "source": "private const ulong ServerObjectTreeRva = 0xD6CAB0;"
+        }
+      ],
+      "direct_rip_reference_count": 376,
+      "instruction_examples": [
+        {
+          "function_rva": "0x5930",
+          "instruction_rva": "0x593e",
+          "instruction": "mov qword ptr [rip + 0xd6716b], rax",
+          "bytes": "4889056b71d600"
+        },
+        {
+          "function_rva": "0x1b8d0",
+          "instruction_rva": "0x1b944",
+          "instruction": "mov r8, qword ptr [rip + 0xd51165]",
+          "bytes": "4c8b056511d500"
+        },
+        {
+          "function_rva": "0x1eac0",
+          "instruction_rva": "0x1eb15",
+          "instruction": "mov rdx, qword ptr [rip + 0xd4df94]",
+          "bytes": "488b1594dfd400"
+        }
+      ],
+      "old_new_16_bytes_equal": true,
+      "new_16_bytes": "00000000000000000000000000000000"
+    },
+    {
+      "rva": "0xd6cb08",
+      "source_locations": [
+        {
+          "file": "Roadhog/Infrastructure/Vmm/AionVmmGameApi.cs",
+          "line": 50,
+          "source": "private const ulong LocalEntityIdRva = 0xD6CB08;"
+        },
+        {
+          "file": "Roadhog/Infrastructure/Vmm/ChannelTransitionDecoder.cs",
+          "line": 8,
+          "source": "internal const ulong StateRva = 0xD6CA90, PhaseRva = 0xD65B10, LocalIdRva = 0xD6CB08;"
+        },
+        {
+          "file": "Roadhog/Infrastructure/Vmm/SkillOpportunityDecoder.cs",
+          "line": 65,
+          "source": "{ (module + 0xD6CB08, 4), (module + 0xD71BB4, 20), (actor + 0x358, 4) });"
+        },
+        {
+          "file": "Roadhog/Infrastructure/Vmm/SkillOpportunityDecoder.cs",
+          "line": 120,
+          "source": "var entities = Guard(module + 0xD6CB08, 4, 4);"
+        },
+        {
+          "file": "Roadhog/Infrastructure/Login/Native/GameLoginProbe.cs",
+          "line": 99,
+          "source": "int selected=I(b+0xd66888),gameState=I(b+0xd6ca90);uint map=BitConverter.ToUInt32(Guard(b+0xd647c0+0x20dc,4));ushort local=BitConverter.ToUInt16(Guard(b+0xd6cb08,2));"
+        },
+        {
+          "file": "Roadhog/Infrastructure/Login/Native/LoginNativeReader.cs",
+          "line": 177,
+          "source": "if (mapId is 0 or uint.MaxValue || BitConverter.ToUInt16(Field(gameBase + 0xd6cb08, 2)) == 0"
+        }
+      ],
+      "direct_rip_reference_count": 300,
+      "instruction_examples": [
+        {
+          "function_rva": "0x5930",
+          "instruction_rva": "0x5a26",
+          "instruction": "mov dword ptr [rip + 0xd670dc], ebx",
+          "bytes": "891ddc70d600"
+        },
+        {
+          "function_rva": "0x120a0",
+          "instruction_rva": "0x12172",
+          "instruction": "cmp word ptr [rip + 0xd5a98f], di",
+          "bytes": "66393d8fa9d500"
+        },
+        {
+          "function_rva": "0x121e0",
+          "instruction_rva": "0x1220f",
+          "instruction": "movzx ebx, word ptr [rip + 0xd5a8f2]",
+          "bytes": "0fb71df2a8d500"
+        }
+      ],
+      "old_new_16_bytes_equal": true,
+      "new_16_bytes": "00000000000000000000000000000000"
+    },
+    {
+      "rva": "0xd6cc38",
+      "source_locations": [
+        {
+          "file": "Roadhog/Infrastructure/Vmm/AionVmmGameApi.cs",
+          "line": 59,
+          "source": "private const ulong SpecialCameraModeRva = 0xD6CC38;"
+        }
+      ],
+      "direct_rip_reference_count": 14,
+      "instruction_examples": [
+        {
+          "function_rva": "0x5930",
+          "instruction_rva": "0x59f0",
+          "instruction": "mov word ptr [rip + 0xd67241], bx",
+          "bytes": "66891d4172d600"
+        },
+        {
+          "function_rva": "0x1ccb0",
+          "instruction_rva": "0x1cda6",
+          "instruction": "cmp word ptr [rip + 0xd4fe8a], 0",
+          "bytes": "66833d8afed40000"
+        },
+        {
+          "function_rva": "0x37c70",
+          "instruction_rva": "0x37d1b",
+          "instruction": "cmp word ptr [rip + 0xd34f15], 0",
+          "bytes": "66833d154fd30000"
+        }
+      ],
+      "old_new_16_bytes_equal": true,
+      "new_16_bytes": "00000000000000000000000000000000"
+    },
+    {
+      "rva": "0xd6cc48",
+      "source_locations": [
+        {
+          "file": "Roadhog/Infrastructure/Vmm/AionVmmGameApi.cs",
+          "line": 60,
+          "source": "private const ulong SpecialCameraPitchRva = 0xD6CC48;"
+        }
+      ],
+      "direct_rip_reference_count": 8,
+      "instruction_examples": [
+        {
+          "function_rva": "0x37c70",
+          "instruction_rva": "0x37d67",
+          "instruction": "movss xmm6, dword ptr [rip + 0xd34ed9]",
+          "bytes": "f30f1035d94ed300"
+        },
+        {
+          "function_rva": "0x37c70",
+          "instruction_rva": "0x37eae",
+          "instruction": "movss dword ptr [rip + 0xd34d92], xmm7",
+          "bytes": "f30f113d924dd300"
+        },
+        {
+          "function_rva": "0xe9a90",
+          "instruction_rva": "0xe9add",
+          "instruction": "movsd qword ptr [rip + 0xc83163], xmm0",
+          "bytes": "f20f11056331c800"
+        }
+      ],
+      "old_new_16_bytes_equal": true,
+      "new_16_bytes": "00000000000000000000000000000000"
+    },
+    {
+      "rva": "0xd6cc4c",
+      "source_locations": [
+        {
+          "file": "Roadhog/Infrastructure/Vmm/AionVmmGameApi.cs",
+          "line": 61,
+          "source": "private const ulong SpecialCameraRollRva = 0xD6CC4C;"
+        }
+      ],
+      "direct_rip_reference_count": 5,
+      "instruction_examples": [
+        {
+          "function_rva": "0x5930",
+          "instruction_rva": "0x5a48",
+          "instruction": "mov qword ptr [rip + 0xd671fd], rbx",
+          "bytes": "48891dfd71d600"
+        },
+        {
+          "function_rva": "0x37c70",
+          "instruction_rva": "0x37d81",
+          "instruction": "movss xmm14, dword ptr [rip + 0xd34ec2]",
+          "bytes": "f3440f1035c24ed300"
+        },
+        {
+          "function_rva": "0x37c70",
+          "instruction_rva": "0x37e9f",
+          "instruction": "movss dword ptr [rip + 0xd34da4], xmm14",
+          "bytes": "f3440f1135a44dd300"
+        }
+      ],
+      "old_new_16_bytes_equal": true,
+      "new_16_bytes": "00000000000000000000000000000000"
+    },
+    {
+      "rva": "0xd6cc50",
+      "source_locations": [
+        {
+          "file": "Roadhog/Infrastructure/Vmm/AionVmmGameApi.cs",
+          "line": 62,
+          "source": "private const ulong SpecialCameraYawRva = 0xD6CC50;"
+        }
+      ],
+      "direct_rip_reference_count": 8,
+      "instruction_examples": [
+        {
+          "function_rva": "0x1ccb0",
+          "instruction_rva": "0x1ce65",
+          "instruction": "movss xmm7, dword ptr [rip + 0xd4fde3]",
+          "bytes": "f30f103de3fdd400"
+        },
+        {
+          "function_rva": "0x37c70",
+          "instruction_rva": "0x37d6f",
+          "instruction": "movss xmm8, dword ptr [rip + 0xd34ed8]",
+          "bytes": "f3440f1005d84ed300"
+        },
+        {
+          "function_rva": "0x37c70",
+          "instruction_rva": "0x37eb6",
+          "instruction": "movss dword ptr [rip + 0xd34d91], xmm8",
+          "bytes": "f3440f1105914dd300"
+        }
+      ],
+      "old_new_16_bytes_equal": true,
+      "new_16_bytes": "00000000000000000000000000000000"
+    },
+    {
+      "rva": "0xd6f238",
+      "source_locations": [
+        {
+          "file": "Roadhog/Infrastructure/Vmm/InventoryInteractionDecoder.NpcPurchase.cs",
+          "line": 69,
+          "source": "var initialRate = D(0xD6F238);"
+        }
+      ],
+      "direct_rip_reference_count": 6,
+      "instruction_examples": [
+        {
+          "function_rva": "0x5d380",
+          "instruction_rva": "0x5d398",
+          "instruction": "mov ecx, dword ptr [rip + 0xd11e9a]",
+          "bytes": "8b0d9a1ed100"
+        },
+        {
+          "function_rva": "0x5d380",
+          "instruction_rva": "0x5d3c5",
+          "instruction": "mov ecx, dword ptr [rip + 0xd11e6d]",
+          "bytes": "8b0d6d1ed100"
+        },
+        {
+          "function_rva": "0x1f09f0",
+          "instruction_rva": "0x1f0b3c",
+          "instruction": "mov r8d, dword ptr [rip + 0xb7e6f5]",
+          "bytes": "448b05f5e6b700"
+        }
+      ],
+      "old_new_16_bytes_equal": true,
+      "new_16_bytes": "00000000000000000000000000000000"
+    },
+    {
+      "rva": "0xd6f23c",
+      "source_locations": [
+        {
+          "file": "Roadhog/Infrastructure/Vmm/InventoryInteractionDecoder.NpcPurchase.cs",
+          "line": 73,
+          "source": "var influenceRate = D(0xD6F23C); var taxRate = D(0xD6F240);"
+        }
+      ],
+      "direct_rip_reference_count": 4,
+      "instruction_examples": [
+        {
+          "function_rva": "0x5d380",
+          "instruction_rva": "0x5d3f1",
+          "instruction": "mov eax, dword ptr [rip + 0xd11e45]",
+          "bytes": "8b05451ed100"
+        },
+        {
+          "function_rva": "0x1f09f0",
+          "instruction_rva": "0x1f0c17",
+          "instruction": "mov ecx, dword ptr [rip + 0xb7e61f]",
+          "bytes": "8b0d1fe6b700"
+        },
+        {
+          "function_rva": "0x34d850",
+          "instruction_rva": "0x34de4e",
+          "instruction": "mov dword ptr [rip + 0xa213e4], 0x64",
+          "bytes": "c705e413a20064000000"
+        }
+      ],
+      "old_new_16_bytes_equal": true,
+      "new_16_bytes": "00000000000000000000000000000000"
+    },
+    {
+      "rva": "0xd6f240",
+      "source_locations": [
+        {
+          "file": "Roadhog/Infrastructure/Vmm/InventoryInteractionDecoder.NpcPurchase.cs",
+          "line": 73,
+          "source": "var influenceRate = D(0xD6F23C); var taxRate = D(0xD6F240);"
+        }
+      ],
+      "direct_rip_reference_count": 5,
+      "instruction_examples": [
+        {
+          "function_rva": "0x5d380",
+          "instruction_rva": "0x5d413",
+          "instruction": "mov eax, dword ptr [rip + 0xd11e27]",
+          "bytes": "8b05271ed100"
+        },
+        {
+          "function_rva": "0x1f09f0",
+          "instruction_rva": "0x1f0c3c",
+          "instruction": "mov ecx, dword ptr [rip + 0xb7e5fe]",
+          "bytes": "8b0dfee5b700"
+        },
+        {
+          "function_rva": "0x308a40",
+          "instruction_rva": "0x308cc5",
+          "instruction": "mov r9d, dword ptr [rip + 0xa66574]",
+          "bytes": "448b0d7465a600"
+        }
+      ],
+      "old_new_16_bytes_equal": true,
+      "new_16_bytes": "00000000000000000000000000000000"
+    },
+    {
+      "rva": "0xd71bb4",
+      "source_locations": [
+        {
+          "file": "Roadhog/Infrastructure/Vmm/AionVmmGameApi.cs",
+          "line": 51,
+          "source": "private const ulong LocalMaxHpRva = 0xD71BB4;"
+        },
+        {
+          "file": "Roadhog/Infrastructure/Vmm/SkillOpportunityDecoder.cs",
+          "line": 65,
+          "source": "{ (module + 0xD6CB08, 4), (module + 0xD71BB4, 20), (actor + 0x358, 4) });"
+        },
+        {
+          "file": "Roadhog/Infrastructure/Vmm/SkillOpportunityDecoder.cs",
+          "line": 123,
+          "source": "var resources = prefetched[(module + 0xD71BB4, 20)];"
+        }
+      ],
+      "direct_rip_reference_count": 4,
+      "instruction_examples": [
+        {
+          "function_rva": "0x368c50",
+          "instruction_rva": "0x368c97",
+          "instruction": "mov ecx, dword ptr [rip + 0xa08f17]",
+          "bytes": "8b0d178fa000"
+        },
+        {
+          "function_rva": "0x426f70",
+          "instruction_rva": "0x427e66",
+          "instruction": "mov dword ptr [rip + 0x949d48], ebx",
+          "bytes": "891d489d9400"
+        },
+        {
+          "function_rva": "0x58f640",
+          "instruction_rva": "0x58f815",
+          "instruction": "cmp ecx, dword ptr [rip + 0x7e2399]",
+          "bytes": "3b0d99237e00"
+        }
+      ],
+      "old_new_16_bytes_equal": true,
+      "new_16_bytes": "00000000000000000000000000000000"
+    },
+    {
+      "rva": "0xd71bb8",
+      "source_locations": [
+        {
+          "file": "Roadhog/Infrastructure/Vmm/AionVmmGameApi.cs",
+          "line": 52,
+          "source": "private const ulong LocalCurrentHpRva = 0xD71BB8;"
+        }
+      ],
+      "direct_rip_reference_count": 7,
+      "instruction_examples": [
+        {
+          "function_rva": "0x29fa80",
+          "instruction_rva": "0x29fbbe",
+          "instruction": "cmp dword ptr [rip + 0xad1ff3], 0",
+          "bytes": "833df31fad0000"
+        },
+        {
+          "function_rva": "0x3093d0",
+          "instruction_rva": "0x3093ff",
+          "instruction": "cmp dword ptr [rip + 0xa687b2], 0",
+          "bytes": "833db287a60000"
+        },
+        {
+          "function_rva": "0x368c50",
+          "instruction_rva": "0x368ca0",
+          "instruction": "mov ecx, dword ptr [rip + 0xa08f12]",
+          "bytes": "8b0d128fa000"
+        }
+      ],
+      "old_new_16_bytes_equal": true,
+      "new_16_bytes": "00000000000000000000000000000000"
+    },
+    {
+      "rva": "0xd71bbc",
+      "source_locations": [
+        {
+          "file": "Roadhog/Infrastructure/Vmm/AionVmmGameApi.cs",
+          "line": 53,
+          "source": "private const ulong LocalMaxMpRva = 0xD71BBC;"
+        }
+      ],
+      "direct_rip_reference_count": 4,
+      "instruction_examples": [
+        {
+          "function_rva": "0x368c50",
+          "instruction_rva": "0x368ca9",
+          "instruction": "mov ecx, dword ptr [rip + 0xa08f0d]",
+          "bytes": "8b0d0d8fa000"
+        },
+        {
+          "function_rva": "0x426f70",
+          "instruction_rva": "0x427fe5",
+          "instruction": "mov dword ptr [rip + 0x949bd1], ecx",
+          "bytes": "890dd19b9400"
+        },
+        {
+          "function_rva": "0x58e220",
+          "instruction_rva": "0x58e446",
+          "instruction": "mov eax, dword ptr [rip + 0x7e3770]",
+          "bytes": "8b0570377e00"
+        }
+      ],
+      "old_new_16_bytes_equal": true,
+      "new_16_bytes": "00000000000000000000000000000000"
+    },
+    {
+      "rva": "0xd71bc0",
+      "source_locations": [
+        {
+          "file": "Roadhog/Infrastructure/Vmm/AionVmmGameApi.cs",
+          "line": 54,
+          "source": "private const ulong LocalCurrentMpRva = 0xD71BC0;"
+        }
+      ],
+      "direct_rip_reference_count": 6,
+      "instruction_examples": [
+        {
+          "function_rva": "0x1e120",
+          "instruction_rva": "0x1e154",
+          "instruction": "mov dword ptr [rip + 0xd53a66], ebx",
+          "bytes": "891d663ad500"
+        },
+        {
+          "function_rva": "0x368c50",
+          "instruction_rva": "0x368cb2",
+          "instruction": "mov ecx, dword ptr [rip + 0xa08f08]",
+          "bytes": "8b0d088fa000"
+        },
+        {
+          "function_rva": "0x426f70",
+          "instruction_rva": "0x427fdc",
+          "instruction": "mov dword ptr [rip + 0x949bde], eax",
+          "bytes": "8905de9b9400"
+        }
+      ],
+      "old_new_16_bytes_equal": true,
+      "new_16_bytes": "00000000000000000000000000000000"
+    },
+    {
+      "rva": "0xd71bc6",
+      "source_locations": [
+        {
+          "file": "Roadhog/Infrastructure/Vmm/AionVmmGameApi.cs",
+          "line": 55,
+          "source": "private const ulong LocalCurrentDpRva = 0xD71BC6;"
+        }
+      ],
+      "direct_rip_reference_count": 3,
+      "instruction_examples": [
+        {
+          "function_rva": "0x1e120",
+          "instruction_rva": "0x1e15a",
+          "instruction": "mov word ptr [rip + 0xd53a65], bx",
+          "bytes": "66891d653ad500"
+        },
+        {
+          "function_rva": "0x426f70",
+          "instruction_rva": "0x42808f",
+          "instruction": "mov word ptr [rip + 0x949b30], bx",
+          "bytes": "66891d309b9400"
+        },
+        {
+          "function_rva": "0x61f860",
+          "instruction_rva": "0x61fb8d",
+          "instruction": "movzx ecx, word ptr [rip + 0x752032]",
+          "bytes": "0fb70d32207500"
+        }
+      ],
+      "old_new_16_bytes_equal": true,
+      "new_16_bytes": "00000000000000000000000000000000"
+    },
+    {
+      "rva": "0xd71c1c",
+      "source_locations": [
+        {
+          "file": "Roadhog/Infrastructure/Vmm/InventoryInteractionDecoder.NpcPurchase.cs",
+          "line": 68,
+          "source": "var region = D(0xD71C1C);"
+        }
+      ],
+      "direct_rip_reference_count": 6,
+      "instruction_examples": [
+        {
+          "function_rva": "0x5d380",
+          "instruction_rva": "0x5d380",
+          "instruction": "mov eax, dword ptr [rip + 0xd14896]",
+          "bytes": "8b059648d100"
+        },
+        {
+          "function_rva": "0x13bee0",
+          "instruction_rva": "0x13c7eb",
+          "instruction": "mov r9d, dword ptr [rip + 0xc3542a]",
+          "bytes": "448b0d2a54c300"
+        },
+        {
+          "function_rva": "0x1f09f0",
+          "instruction_rva": "0x1f0bfd",
+          "instruction": "mov eax, dword ptr [rip + 0xb81019]",
+          "bytes": "8b051910b800"
+        }
+      ],
+      "old_new_16_bytes_equal": true,
+      "new_16_bytes": "00000000000000000000000000000000"
+    },
+    {
+      "rva": "0xd71cb0",
+      "source_locations": [
+        {
+          "file": "Roadhog/Infrastructure/Vmm/AionVmmGameApi.cs",
+          "line": 48,
+          "source": "private const ulong CurrentChannelIndexRva = 0xD71CB0;"
+        },
+        {
+          "file": "Roadhog/Infrastructure/Vmm/ChannelTransitionDecoder.cs",
+          "line": 45,
+          "source": "var pair = Bytes(gameBase + 0xD71CB0, 8);"
+        }
+      ],
+      "direct_rip_reference_count": 4,
+      "instruction_examples": [
+        {
+          "function_rva": "0x12b030",
+          "instruction_rva": "0x12b054",
+          "instruction": "mov edx, dword ptr [rip + 0xc46c56]",
+          "bytes": "8b15566cc400"
+        },
+        {
+          "function_rva": "0x12b070",
+          "instruction_rva": "0x12b0d2",
+          "instruction": "cmp dword ptr [rip + 0xc46bd8], edx",
+          "bytes": "3915d86bc400"
+        },
+        {
+          "function_rva": "0x21c1f0",
+          "instruction_rva": "0x21c77c",
+          "instruction": "cmp dword ptr [rip + 0xb5552e], eax",
+          "bytes": "39052e55b500"
+        }
+      ],
+      "old_new_16_bytes_equal": true,
+      "new_16_bytes": "00000000000000000000000000000000"
+    },
+    {
+      "rva": "0xd71cb4",
+      "source_locations": [
+        {
+          "file": "Roadhog/Infrastructure/Vmm/AionVmmGameApi.cs",
+          "line": 49,
+          "source": "private const ulong CurrentChannelCountRva = 0xD71CB4;"
+        }
+      ],
+      "direct_rip_reference_count": 3,
+      "instruction_examples": [
+        {
+          "function_rva": "0x29dd50",
+          "instruction_rva": "0x29f20e",
+          "instruction": "cmp dword ptr [rip + 0xad2a9f], 1",
+          "bytes": "833d9f2aad0001"
+        },
+        {
+          "function_rva": "0x34d850",
+          "instruction_rva": "0x34ddb4",
+          "instruction": "mov dword ptr [rip + 0xa23ef6], 1",
+          "bytes": "c705f63ea20001000000"
+        },
+        {
+          "function_rva": "0x43ece0",
+          "instruction_rva": "0x43ecfb",
+          "instruction": "mov dword ptr [rip + 0x932fb2], r8d",
+          "bytes": "448905b22f9300"
+        }
+      ],
+      "old_new_16_bytes_equal": true,
+      "new_16_bytes": "00000000000000000000000000000000"
+    },
+    {
+      "rva": "0xd75418",
+      "source_locations": [
+        {
+          "file": "Roadhog/Infrastructure/Vmm/AionVmmGameApi.cs",
+          "line": 195,
+          "source": "private const ulong ItemStaticIndexRva = 0xD75418;"
+        }
+      ],
+      "direct_rip_reference_count": 209,
+      "instruction_examples": [
+        {
+          "function_rva": "0x1fa00",
+          "instruction_rva": "0x1fef3",
+          "instruction": "lea rcx, [rip + 0xd5551e]",
+          "bytes": "488d0d1e55d500"
+        },
+        {
+          "function_rva": "0xfb3a0",
+          "instruction_rva": "0xfbaea",
+          "instruction": "mov ecx, dword ptr [rip + 0xc79928]",
+          "bytes": "8b0d2899c700"
+        },
+        {
+          "function_rva": "0x1287e0",
+          "instruction_rva": "0x128b90",
+          "instruction": "lea rcx, [rip + 0xc4c881]",
+          "bytes": "488d0d81c8c400"
+        }
+      ],
+      "old_new_16_bytes_equal": true,
+      "new_16_bytes": "00000000000000000000000000000000"
+    },
+    {
+      "rva": "0xdacf00",
+      "source_locations": [
+        {
+          "file": "Roadhog/Infrastructure/Vmm/ChannelSwitchUiDecoder.cs",
+          "line": 18,
+          "source": "_width = checked((int)D(gameBase + 0xDACF00));"
+        },
+        {
+          "file": "Roadhog/Infrastructure/Vmm/InventoryInteractionDecoder.cs",
+          "line": 231,
+          "source": "var data = Bytes(b + 0xDACF00, 16);"
+        },
+        {
+          "file": "Roadhog/Infrastructure/Vmm/InventoryInteractionDecoder.ManastoneExchange.cs",
+          "line": 23,
+          "source": "var viewport = Guard(gameBase + 0xDACF00, 16);"
+        },
+        {
+          "file": "Roadhog/Infrastructure/Login/Native/GameLoginProbe.cs",
+          "line": 68,
+          "source": "var viewport=Guard(b+0xdacf00,16);double width=BitConverter.ToDouble(viewport),height=BitConverter.ToDouble(viewport,8);"
+        }
+      ],
+      "direct_rip_reference_count": 26,
+      "instruction_examples": [
+        {
+          "function_rva": "0x145100",
+          "instruction_rva": "0x1459c9",
+          "instruction": "movsd xmm1, qword ptr [rip + 0xc6752f]",
+          "bytes": "f20f100d2f75c600"
+        },
+        {
+          "function_rva": "0x227a60",
+          "instruction_rva": "0x227a88",
+          "instruction": "cvttsd2si ebx, qword ptr [rip + 0xb85470]",
+          "bytes": "f20f2c1d7054b800"
+        },
+        {
+          "function_rva": "0x254460",
+          "instruction_rva": "0x254700",
+          "instruction": "movsd xmm7, qword ptr [rip + 0xb587f8]",
+          "bytes": "f20f103df887b500"
+        }
+      ],
+      "old_new_16_bytes_equal": true,
+      "new_16_bytes": "00000000000000000000000000000000"
+    },
+    {
+      "rva": "0xdacf08",
+      "source_locations": [
+        {
+          "file": "Roadhog/Infrastructure/Vmm/ChannelSwitchUiDecoder.cs",
+          "line": 19,
+          "source": "_height = checked((int)D(gameBase + 0xDACF08));"
+        }
+      ],
+      "direct_rip_reference_count": 14,
+      "instruction_examples": [
+        {
+          "function_rva": "0x145100",
+          "instruction_rva": "0x1459df",
+          "instruction": "movsd xmm0, qword ptr [rip + 0xc67521]",
+          "bytes": "f20f10052175c600"
+        },
+        {
+          "function_rva": "0x30dd70",
+          "instruction_rva": "0x30ddb6",
+          "instruction": "movsd xmm8, qword ptr [rip + 0xa9f149]",
+          "bytes": "f2440f100549f1a900"
+        },
+        {
+          "function_rva": "0x5a7220",
+          "instruction_rva": "0x5a723c",
+          "instruction": "movsd xmm6, qword ptr [rip + 0x805cc4]",
+          "bytes": "f20f1035c45c8000"
+        }
+      ],
+      "old_new_16_bytes_equal": true,
+      "new_16_bytes": "00000000000000000000000000000000"
+    },
+    {
+      "rva": "0xdad020",
+      "source_locations": [
+        {
+          "file": "Roadhog/Infrastructure/Vmm/ChannelSwitchUiDecoder.cs",
+          "line": 21,
+          "source": "var cursor = new ChannelUiPoint(I(gameBase + 0xDAD020), I(gameBase + 0xDAD024));"
+        },
+        {
+          "file": "Roadhog/Infrastructure/Vmm/InventoryInteractionDecoder.cs",
+          "line": 16,
+          "source": "var cursor = Bytes(gameBase + 0xDAD020, 8);"
+        }
+      ],
+      "direct_rip_reference_count": 70,
+      "instruction_examples": [
+        {
+          "function_rva": "0x1c600",
+          "instruction_rva": "0x1c650",
+          "instruction": "movd xmm0, dword ptr [rip + 0xd909c8]",
+          "bytes": "660f6e05c809d900"
+        },
+        {
+          "function_rva": "0x63330",
+          "instruction_rva": "0x633f1",
+          "instruction": "mov dword ptr [rip + 0xd49c29], ebx",
+          "bytes": "891d299cd400"
+        },
+        {
+          "function_rva": "0x11b840",
+          "instruction_rva": "0x11b897",
+          "instruction": "movd xmm7, dword ptr [rip + 0xc91781]",
+          "bytes": "660f6e3d8117c900"
+        }
+      ],
+      "old_new_16_bytes_equal": true,
+      "new_16_bytes": "00000000000000000000000000000000"
+    },
+    {
+      "rva": "0xdad024",
+      "source_locations": [
+        {
+          "file": "Roadhog/Infrastructure/Vmm/ChannelSwitchUiDecoder.cs",
+          "line": 21,
+          "source": "var cursor = new ChannelUiPoint(I(gameBase + 0xDAD020), I(gameBase + 0xDAD024));"
+        }
+      ],
+      "direct_rip_reference_count": 71,
+      "instruction_examples": [
+        {
+          "function_rva": "0x1c600",
+          "instruction_rva": "0x1c658",
+          "instruction": "movd xmm1, dword ptr [rip + 0xd909c4]",
+          "bytes": "660f6e0dc409d900"
+        },
+        {
+          "function_rva": "0x63330",
+          "instruction_rva": "0x633f7",
+          "instruction": "mov dword ptr [rip + 0xd49c27], esi",
+          "bytes": "8935279cd400"
+        },
+        {
+          "function_rva": "0x11b840",
+          "instruction_rva": "0x11b88a",
+          "instruction": "movd xmm6, dword ptr [rip + 0xc91792]",
+          "bytes": "660f6e359217c900"
+        }
+      ],
+      "old_new_16_bytes_equal": true,
+      "new_16_bytes": "00000000000000000000000000000000"
+    }
+  ],
+  "changed_call_examples": [
+    {
+      "instruction_rva": "0x1055",
+      "before": "0x1812324f0",
+      "after": "0x18123f2f3",
+      "old_bytes": "e896142301",
+      "new_bytes": "e899e22301"
+    },
+    {
+      "instruction_rva": "0x115b",
+      "before": "0x181233c2b",
+      "after": "0x18124aa1e",
+      "old_bytes": "e8cb2a2301",
+      "new_bytes": "e8be982401"
+    },
+    {
+      "instruction_rva": "0x1f21",
+      "before": "0x181239f14",
+      "after": "0x181241b2a",
+      "old_bytes": "e8ee7f2301",
+      "new_bytes": "e804fc2301"
+    },
+    {
+      "instruction_rva": "0x1f2e",
+      "before": "0x18123986b",
+      "after": "0x181247a20",
+      "old_bytes": "e838792301",
+      "new_bytes": "e8ed5a2401"
+    },
+    {
+      "instruction_rva": "0x1f3b",
+      "before": "0x18123d37a",
+      "after": "0x1812409a2",
+      "old_bytes": "e83ab42301",
+      "new_bytes": "e862ea2301"
+    }
+  ],
+  "limitations": [
+    "Static address/layout evidence only; no live gameplay or desktop deployment.",
+    "Functions outside the original first segment and changed call targets are not compared.",
+    "Source inventory covers literal module addresses in the named production adapter folders; derived addresses share their base."
+  ]
+}
