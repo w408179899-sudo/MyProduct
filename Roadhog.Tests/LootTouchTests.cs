@@ -133,12 +133,12 @@ internal static partial class LootTouchTests
             f.Input.AfterPress = key =>
             {
                 if (key == "NumPadDecimal") f.Accept(window: true, confirmation);
-                if (key == "Escape") Volatile.Write(ref f.Reply, LootInteractionSnapshot.Closed);
+                if (key == "W") Volatile.Write(ref f.Reply, LootInteractionSnapshot.Closed);
             };
             await f.Tick(); await f.Finish();
             Check(f.Remembered && f.Presses == 1 && f.Api.TargetLootableRaw == 1,
                 "limited or confirmation items do not force repeat looting");
-            Check(f.Input.Keys.Count(key => key == "Escape") == 1, "dismiss only the observed loot UI");
+            Check(f.Input.Keys.Count(key => key == "W") == 1 && !f.Input.Keys.Contains("Escape"), "use W to dismiss only the observed loot UI");
             f.Start(); await f.Finish(); Check(f.Presses == 1, "residual items must remain ignored");
         }
     }
@@ -148,11 +148,11 @@ internal static partial class LootTouchTests
         using var f = new Fixture();
         f.Input.AfterPress = key => { if (key == "NumPadDecimal") f.Accept(window: true); };
         await f.Tick();
-        Check(f.Remembered && !f.Input.Keys.Contains("Escape"), "transient auto-loot UI must not immediately receive Escape");
+        Check(f.Remembered && !f.Input.Keys.Contains("W"), "transient auto-loot UI must not immediately receive W");
         await Task.Delay(50);
         Volatile.Write(ref f.Reply, LootInteractionSnapshot.Closed);
         await f.Finish();
-        Check(f.Presses == 1 && !f.Input.Keys.Contains("Escape"), "automatically closed UI must not open the game menu");
+        Check(f.Presses == 1 && !f.Input.Keys.Contains("W") && !f.Input.Keys.Contains("Escape"), "automatically closed UI needs no cleanup key");
     }
 
     public static async Task TimeoutAndChangedTargetAsync()
@@ -200,7 +200,7 @@ internal static partial class LootTouchTests
         using var stuck = new Fixture();
         stuck.Input.AfterPress = key => { if (key == "NumPadDecimal") stuck.Accept(true, true); };
         await stuck.Tick(); await stuck.Finish();
-        Check(stuck.Remembered && stuck.Presses == 1 && stuck.Input.Keys.Count(key => key == "Escape") <= 5,
+        Check(stuck.Remembered && stuck.Presses == 1 && stuck.Input.Keys.Count(key => key == "W") is >= 1 and <= 5 && !stuck.Input.Keys.Contains("Escape"),
             "stuck popup cleanup is bounded without losing the confirmed touch or replaying pickup");
     }
 

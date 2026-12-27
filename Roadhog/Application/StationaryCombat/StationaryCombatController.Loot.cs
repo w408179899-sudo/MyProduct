@@ -126,15 +126,15 @@ public sealed partial class StationaryCombatController
             {
                 var now = DateTimeOffset.Now;
                 // Ordinary auto-loot can close within one frame. Give only an
-                // actually open UI a short settle window so Escape does not
-                // arrive after that closure and open the game menu instead.
+                // actually open UI a short settle window so W does not
+                // move the character after the window closes on its own.
                 if (now - loot.StepStartedAt < TimeSpan.FromMilliseconds(150))
                     return StationaryCombatBehaviorStatus.Running;
                 if (now - loot.StepStartedAt < TimeSpan.FromMilliseconds(1500))
                 {
                     if (now - loot.LastCloseAt >= TimeSpan.FromMilliseconds(300))
                     {
-                        try { await _input.PressKeyAsync("Escape", TimeSpan.FromMilliseconds(ReadLootKeyHoldMs()), context.StopToken).ConfigureAwait(false); }
+                        try { await _input.PressKeyAsync("W", TimeSpan.FromMilliseconds(ReadLootKeyHoldMs()), context.StopToken).ConfigureAwait(false); }
                         catch (OperationCanceledException) when (context.StopToken.IsCancellationRequested) { throw; }
                         catch (Exception) when (!context.StopToken.IsCancellationRequested)
                         {
