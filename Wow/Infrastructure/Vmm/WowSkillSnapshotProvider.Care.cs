@@ -2,6 +2,7 @@ using System.Collections.Immutable;
 using System.Drawing;
 using Wow.Core.Accounts;
 using Wow.Core.Hunting;
+using Wow.Core.Input;
 using Wow.Core.Inventory;
 using Wow.Core.Skills;
 using Wow.Infrastructure.Input;
@@ -203,7 +204,7 @@ internal sealed partial class WowSkillSnapshotProvider
                 return false;
             }
             token.ThrowIfCancellationRequested();
-            var result = await keyboard.PressKeyAsync(key, TimeSpan.FromMilliseconds(45), token).ConfigureAwait(false);
+            var result = await keyboard.PressKeyAsync(key, InputTiming.Care(), token).ConfigureAwait(false);
             if (!result.Success) logger.Warn("hunt.care.input_unacknowledged", new Dictionary<string, object?>
                 { ["actionId"] = subject.CareAction?.ActionId, ["petId"] = observed.Pet?.Id, ["key"] = key });
             return true;

@@ -702,6 +702,8 @@ internal sealed partial class WowSkillSnapshotProvider(IWowSkillObservationSourc
             Is(RangedWeapon) || Is(CarriedArrows) || Is(Character) || Is(CleanupNpc) || Is(SpiritHealer);
     }
 
+    public TimeSpan LastCastInputDuration { get; private set; }
+
     public Task<SkillCombatFrame?> TryCastAsync(SkillCombatFrame expected, uint spellId, CancellationToken token,
         bool opening = false, bool melee = false, CombatPreferences style = default,
         Func<SkillCombatFrame, bool>? confirmCast = null) =>
@@ -796,7 +798,9 @@ internal sealed partial class WowSkillSnapshotProvider(IWowSkillObservationSourc
                 return null;
             }
             token.ThrowIfCancellationRequested();
-            var input = await keyboard.PressKeyAsync(key, TimeSpan.FromMilliseconds(45), token).ConfigureAwait(false);
+            var startedInput = Stopwatch.GetTimestamp();
+            var input = await keyboard.PressKeyAsync(key, InputTiming.Combat(), token).ConfigureAwait(false);
+            LastCastInputDuration = Stopwatch.GetElapsedTime(startedInput);
             if (input.Success) onAcknowledged?.Invoke(publication!);
             else
                 logger.Warn("skill.input.unacknowledged", new Dictionary<string, object?>

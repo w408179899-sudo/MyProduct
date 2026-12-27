@@ -159,11 +159,12 @@ internal sealed partial class DmaHuntSession
                 : next.Candidates;
         }
 
-        Task<bool> Toggle(bool character, bool open, string key, CancellationToken cancellation) =>
-            snapshots.TryToggleEquipmentWindowAsync(world.Session, settings, character, open, key, async (command, current) =>
-            {
-                await input.PressKeyAsync(command, Tap, current).ConfigureAwait(false);
-            }, cancellation);
+        async Task<bool> Toggle(bool character, bool open, string key, CancellationToken cancellation)
+        {
+            await _panels.WaitAsync(cancellation).ConfigureAwait(false);
+            return await snapshots.TryToggleEquipmentWindowAsync(world.Session, settings, character, open, key,
+                PressPanelAsync, cancellation).ConfigureAwait(false);
+        }
     }
 
     private async Task<GearStats?> ReadGearAsync(SkillGameSession session, Rectangle bounds, string name,
@@ -266,7 +267,7 @@ internal sealed partial class DmaHuntSession
         try
         {
             await input.MouseDownAsync(button, token).ConfigureAwait(false);
-            await Task.Delay(Tap, token).ConfigureAwait(false);
+            await Task.Delay(MouseHold, token).ConfigureAwait(false);
         }
         finally
         {

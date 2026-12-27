@@ -20,6 +20,11 @@ public sealed class KmBoxOptions
 
     public int TypeKeyDelayMs { get; set; } = 40;
 
+    public Func<int, int>? TypeKeyDelaySelector { get; set; }
+
+    // Target start-to-start time. A null selector keeps the device's original hold-only behavior.
+    public Func<int, int>? TypeKeyIntervalSelector { get; set; }
+
     public KmBoxOptions CloneAndValidate()
     {
         var clone = new KmBoxOptions
@@ -31,7 +36,9 @@ public sealed class KmBoxOptions
             SendTimeoutMs = SendTimeoutMs,
             ReceiveTimeoutMs = ReceiveTimeoutMs,
             DefaultClickHoldMs = DefaultClickHoldMs,
-            TypeKeyDelayMs = TypeKeyDelayMs
+            TypeKeyDelayMs = TypeKeyDelayMs,
+            TypeKeyDelaySelector = TypeKeyDelaySelector,
+            TypeKeyIntervalSelector = TypeKeyIntervalSelector
         };
 
         if (!IPAddress.TryParse(clone.IpAddress, out var address) ||

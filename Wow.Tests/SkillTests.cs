@@ -623,14 +623,14 @@ internal static class SkillTests
     internal static async Task RangedPriorityRetriesUntilConfirmationAsync()
     {
         var clock = new TestClock();
-        var state = new FakeSession(Frame(100));
+        var state = new FakeSession(Frame(100)) { LastCastInputDuration = TimeSpan.FromMilliseconds(95) };
         var log = new InMemoryAppLogger();
         var sink=new RetryTrainingSink();
         var learning=new CombatLearningSession(3,sink,log,CombatLearningMode.Collect,clock);
         learning.Begin(new(Game,new(0,new(1,2,3),DateTimeOffset.UtcNow),HuntLife.Alive,
             new(Monster,100,true,false),null,14),null,false);
         var rotation = new SkillRotation(new() { Enabled = true, Priority = [ArcaneShot, Sting] }, state, log, clock)
-            { Learning=learning };
+            { Learning = learning, RetryInterval = () => TimeSpan.FromMilliseconds(175) };
         await rotation.TickAsync(default);
         clock.Advance(79);
         await rotation.TickAsync(default);
@@ -670,7 +670,7 @@ internal static class SkillTests
             var clock = new TestClock();
             var state = new FakeSession(Frame(100));
             var rotation = new SkillRotation(new() { Enabled = true, Priority = [ArcaneShot, Sting] }, state,
-                NoOpAppLogger.Instance, clock);
+                NoOpAppLogger.Instance, clock) { RetryInterval = () => TimeSpan.FromMilliseconds(80) };
             await rotation.TickAsync(default);
             for (var i = 1; i < presses; i++)
             {
@@ -904,7 +904,7 @@ internal static class SkillTests
             await rotation.TickAsync(state.Frame, default, melee);
             for (var i = 0; i < 4; i++)
             {
-                clock.Advance(80);
+                clock.Advance(235);
                 await rotation.TickAsync(state.Frame, default, melee);
             }
             Check(state.Sent.SequenceEqual([3044u, 3044u, 3044u]) && rotation.HasPendingAction);
@@ -1491,6 +1491,7 @@ internal static class SkillTests
     private sealed class FakeSession(SkillCombatFrame frame) : ISkillCombatSession
     {
         public SkillCombatFrame Frame = frame;
+        public TimeSpan LastCastInputDuration { get; init; }
         public List<uint> Sent { get; } = [];
         public Task<SkillCombatFrame> ReadAsync(CancellationToken token) => Task.FromResult(Frame);
         public Task<SkillCombatFrame?> TryCastAsync(SkillCombatFrame expected, uint spellId, CancellationToken token,

@@ -51,12 +51,18 @@ public sealed class KmBoxNetKeyboardInput : IKeyboardInput, ITimedMouseCurveInpu
                 try
                 {
                     await device.KeyDownAsync(modifier, cancellationToken).ConfigureAwait(false);
+                    await Task.Delay(InputTiming.ModifierLead(), cancellationToken).ConfigureAwait(false);
                     await device.KeyDownAsync(primary, cancellationToken).ConfigureAwait(false);
-                    await Task.Delay(10, cancellationToken).ConfigureAwait(false);
+                    await Task.Delay(InputTiming.Chord(), cancellationToken).ConfigureAwait(false);
                 }
                 finally
                 {
-                    try { await device.KeyUpAsync(primary, CancellationToken.None).ConfigureAwait(false); }
+                    try
+                    {
+                        await device.KeyUpAsync(primary, CancellationToken.None).ConfigureAwait(false);
+                        if (!cancellationToken.IsCancellationRequested)
+                            await Task.Delay(InputTiming.ModifierTail(), cancellationToken).ConfigureAwait(false);
+                    }
                     finally { await device.KeyUpAsync(modifier, CancellationToken.None).ConfigureAwait(false); }
                 }
             }, "KMBox Net chord failed.", cancellationToken).ConfigureAwait(false);

@@ -1,13 +1,124 @@
 using System.Buffers.Binary;
 using System.Collections.Concurrent;
-using System.Net;
 using System.Net.Sockets;
+using System.Net;
+using Wow.Core.Input;
 using Wow.Infrastructure.Input;
 
 namespace Wow.Tests;
 
 internal static class KmBoxColdResetTests
 {
+    public static Task BoundedNormalTimingAsync()
+    {
+        Verify(InputTiming.MouseHold, 45, 5);
+        Verify(InputTiming.Combat, 85, 20);
+        Verify(InputTiming.Care, 105, 25);
+        Verify(InputTiming.Tab, 90, 20);
+        Verify(InputTiming.Interaction, 100, 25);
+        Verify(InputTiming.Step, 65, 15);
+        Verify(InputTiming.Jump, 110, 25);
+        Verify(InputTiming.Chord, 80, 15);
+        Verify(InputTiming.ModifierLead, 55, 12.5);
+        Verify(InputTiming.ModifierTail, 42.5, 11.25);
+        Verify(InputTiming.TabInterval, 280, 60);
+        Verify(InputTiming.PanelInterval, 320, 70);
+        Verify(InputTiming.Poll, 80, 5);
+        Verify(InputTiming.Retry, 175, 30);
+        var options = new KmBoxNetKeyboardInputOptions
+            { IpAddress = "127.0.0.1", Port = 1234, Mac = "12345678", TypeKeyDelayMs = 95 };
+        var copy = options.ToKmBoxOptions().CloneAndValidate();
+        var text = copy.TypeKeyDelaySelector!;
+        Verify(() => TimeSpan.FromMilliseconds(text(copy.TypeKeyDelayMs)), 95, 20);
+        Verify(() => TimeSpan.FromMilliseconds(copy.TypeKeyIntervalSelector!(95)), 190, 45);
+        Require(text(0) == 0 && text(1) == 1 && text(int.MaxValue) > 0, "text delay limits");
+        return Task.CompletedTask;
+
+        static void Verify(Func<TimeSpan> draw, double center, double sigma)
+        {
+            var samples = Enumerable.Range(0, 20000).Select(_ => draw().TotalMilliseconds).ToArray();
+            Require(samples.All(x => Math.Abs(x - center) <= 2 * sigma), $"bounds at {center}");
+            Require(Math.Abs(samples.Average() - center) < 0.05 * sigma, $"mean at {center}");
+            var variance = samples.Average(x => Math.Pow((x - center) / sigma, 2));
+            Require(variance is > 0.70 and < 0.95, $"truncated normal spread at {center}");
+        }
+    }
+
+    public static async Task TextSamplesEveryCharacterAsync()
+    {
+        await using var peer = new LoopbackPeer();
+        var options = new KmBoxNetKeyboardInputOptions
+            { IpAddress = "127.0.0.1", Port = peer.Port, Mac = "12345678", TypeKeyDelayMs = 95 }.ToKmBoxOptions();
+        var sample = options.TypeKeyDelaySelector!;
+        var holds = new List<int>();
+        var intervals = 0;
+        options.TypeKeyIntervalSelector = center => { intervals++; return InputTiming.TextInterval(center); };
+        options.TypeKeyDelaySelector = center =>
+        {
+            var hold = sample(center);
+            holds.Add(hold);
+            return hold;
+        };
+        using var device = new Hardware.KmBox.KmBoxNetDevice(options);
+        Require(await device.ConnectAsync(), "loopback text connection");
+        await device.TypeTextAsync("abc");
+        Require(intervals == 2 && holds.Count == 3 && holds.All(ms => ms is >= 55 and <= 135) && !peer.KeyboardHeld,
+            "one bounded hold per character, followed by release");
+    }
+
+    private sealed class CadenceClock : TimeProvider
+    {
+        public long Now;
+        public override long TimestampFrequency => 1000;
+        public override long GetTimestamp() => Now;
+    }
+
+    public static async Task CadenceCountsHoldAndRecheckAsync()
+    {
+        var clock = new CadenceClock();
+        var samples = 0;
+        var tabs = new InputCadence(() => { samples++; return TimeSpan.FromMilliseconds(280); }, clock);
+        var panels = new InputCadence(InputTiming.PanelInterval, clock);
+        Require(tabs.Remaining == TimeSpan.Zero, "first selection is immediate");
+        tabs.MarkPress();
+        clock.Now = 90;
+        Require(tabs.Remaining.TotalMilliseconds == 190 && panels.Remaining == TimeSpan.Zero,
+            "hold counts toward the gap and does not block other actions");
+        clock.Now = 230;
+        Require(tabs.Remaining.TotalMilliseconds == 50 && samples == 1, "do not redraw on a recheck");
+        using var stop = new CancellationTokenSource();
+        stop.Cancel();
+        try { await tabs.WaitAsync(stop.Token); throw new InvalidOperationException("wait did not cancel"); }
+        catch (OperationCanceledException) when (stop.IsCancellationRequested) { }
+        clock.Now = 300;
+        Require(tabs.Remaining == TimeSpan.Zero, "no extra delay after a slow snapshot");
+    }
+
+    public static async Task ChordReleaseAndCancellationAsync()
+    {
+        await using var peer = new LoopbackPeer();
+        using var input = CreateInput(peer);
+        Require((await input.PressKeyAsync("Ctrl+D1", TimeSpan.Zero)).Success, "chord acknowledged");
+        var reports = peer.Packets.Where(p => Command(p) == KeyboardAll).TakeLast(4).ToArray();
+        Require(reports.Length == 4 && !IsNeutral(reports[0]) && !IsNeutral(reports[1]) &&
+            reports[0].AsSpan(16).SequenceEqual(reports[2].AsSpan(16)) &&
+            !reports[0].AsSpan(16).SequenceEqual(reports[1].AsSpan(16)) && IsNeutral(reports[3]),
+            "modifier, chord, modifier, neutral");
+        using var stop = new CancellationTokenSource();
+        peer.ShouldReply = command =>
+        {
+            if (command == KeyboardAll && peer.KeyboardHeld) stop.Cancel();
+            return true;
+        };
+        try
+        {
+            await input.PressKeyAsync("Shift+B", TimeSpan.Zero, stop.Token);
+            throw new InvalidOperationException("chord did not cancel");
+        }
+        catch (OperationCanceledException) when (stop.IsCancellationRequested) { }
+        Require(!peer.KeyboardHeld, "cancelling before the primary press releases modifiers");
+    }
+
     private const uint Connect = 0xaf3c2828;
     private const uint MouseButton = 0x9823ae8d;
     private const uint KeyboardAll = 0x123c2c2f;

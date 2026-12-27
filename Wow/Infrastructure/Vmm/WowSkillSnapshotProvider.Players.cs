@@ -102,8 +102,7 @@ internal sealed partial class WowSkillSnapshotProvider
             if (!players.Distances.Any(pair => pair.Key != actor.Player && pair.Value <= radius &&
                 (fields.Complete || fields.PlayerIds?.Contains(pair.Key) == true))) return false;
 
-            var tap = TimeSpan.FromMilliseconds(60);
-            if (!(await keyboard.PressKeyAsync("Enter", tap, token).ConfigureAwait(false)).Success) return false;
+            if (!(await keyboard.PressKeyAsync("Enter", InputTiming.Interaction(), token).ConfigureAwait(false)).Success) return false;
             GameUiReloadState? chat = null;
             for (var i = 0; i < 20 && Allowed(); i++)
             {
@@ -116,11 +115,11 @@ internal sealed partial class WowSkillSnapshotProvider
             if (Capture(UiReload, token, requireComplete: true) != chat || !Allowed()) return false;
             if (!typed.Success || Capture(ReloadSafety, token, requireComplete: true) is not { Safe: true })
             {
-                if (Allowed()) await keyboard.PressKeyAsync("Escape", tap, token).ConfigureAwait(false);
+                if (Allowed()) await keyboard.PressKeyAsync("Escape", InputTiming.Interaction(), token).ConfigureAwait(false);
                 return false;
             }
             if (!Allowed()) return false;
-            await keyboard.PressKeyAsync("Enter", tap, token).ConfigureAwait(false);
+            await keyboard.PressKeyAsync("Enter", InputTiming.Interaction(), token).ConfigureAwait(false);
             return true;
         }
         finally { _gate.Release(); }

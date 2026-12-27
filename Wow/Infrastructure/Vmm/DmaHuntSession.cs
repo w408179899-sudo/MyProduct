@@ -47,7 +47,17 @@ internal sealed partial class DmaHuntSession(WowSkillSnapshotProvider snapshots,
     private CameraFeedbackBoundary? _cameraRetryAfter;
     private WowSnapshotStamp? _lootSubmitted;
     private DateTimeOffset _nextRadarFailureLog;
-    private static readonly TimeSpan Tap = TimeSpan.FromMilliseconds(45);
+    private static TimeSpan Tap => InputTiming.Interaction();
+    private static TimeSpan MouseHold => InputTiming.MouseHold();
+    private static TimeSpan JumpHold => InputTiming.Jump();
+    private readonly InputCadence _tabs = new(InputTiming.TabInterval);
+    private readonly InputCadence _panels = new(InputTiming.PanelInterval);
+
+    private Task<Wow.Core.Common.OperationResult> PressPanelAsync(string key, CancellationToken token)
+    {
+        _panels.MarkPress();
+        return input.PressKeyAsync(key, Tap, token);
+    }
 
     public async Task<HuntWorld> ReadWorldAsync(CancellationToken token)
         => await ReadWorldAsync(token, moving: false).ConfigureAwait(false);
@@ -129,6 +139,7 @@ internal sealed partial class DmaHuntSession(WowSkillSnapshotProvider snapshots,
         return publication.Value;
     }
 
+    public TimeSpan LastCastInputDuration => snapshots.LastCastInputDuration;
     public bool? LastCastAcknowledged { get; private set; }
 
     public async Task<SkillCombatFrame?> TryCastAsync(SkillCombatFrame expected, uint spellId, CancellationToken token,
@@ -170,6 +181,8 @@ internal sealed partial class DmaHuntSession(WowSkillSnapshotProvider snapshots,
                 selectionReach, requireAttacker, _snap.Normalize(), shotGuard, onSelectionOutOfRange, onMouseMiss,
                 onSelectionBlocked, token).ConfigureAwait(false);
         if (action == HuntInput.SelectEnemyTab && _snap?.Hybrid != true) return false;
+        if (action is HuntInput.SelectEnemy or HuntInput.SelectEnemyTab)
+            await _tabs.WaitAsync(token).ConfigureAwait(false);
         return await snapshots.TryHuntInputAsync(expected, (now, cancellation) => action switch
         {
             HuntInput.SelectEnemyTab => DispatchHybridTabAsync(now, cancellation),
@@ -189,7 +202,8 @@ internal sealed partial class DmaHuntSession(WowSkillSnapshotProvider snapshots,
     {
         if (!CanSelect(expected, now, petEnemy, candidate, mouse: false)) return false;
         var started = Stopwatch.GetTimestamp();
-        var result = await input.PressKeyAsync(HuntWorld.SelectEnemyKey, Tap, token).ConfigureAwait(false);
+        _tabs.MarkPress();
+        var result = await input.PressKeyAsync(HuntWorld.SelectEnemyKey, InputTiming.Tab(), token).ConfigureAwait(false);
         snapshots.LogSelectionInput(expected, candidate, "keyboard", result.Success ? "acknowledged" : "failed",
             error: result.Error, inputDevice: input.GetType().Name, elapsedMs: Stopwatch.GetElapsedTime(started).TotalMilliseconds);
         return result.Success;
@@ -234,7 +248,7 @@ internal sealed partial class DmaHuntSession(WowSkillSnapshotProvider snapshots,
             _lootSubmitted = submitted;
             trace.Device = input.GetType().Name;
             trace.SentAt = Stopwatch.GetTimestamp();
-            var result = await input.PressKeyAsync(step ? "W" : HuntWorld.InteractionKey, Tap, cancellation).ConfigureAwait(false);
+            var result = await input.PressKeyAsync(step ? "W" : HuntWorld.InteractionKey, step ? InputTiming.Step() : Tap, cancellation).ConfigureAwait(false);
             trace.Reply = result;
             if (!step && stall is not null)
                 _lootFeedback = result.Success ? new(now.Session, now.Id, action, Stopwatch.GetTimestamp()) : null;
@@ -260,7 +274,7 @@ internal sealed partial class DmaHuntSession(WowSkillSnapshotProvider snapshots,
         await ReleaseCameraAsync().ConfigureAwait(false);
         return await snapshots.TryHuntInputAsync(expected, async (_, cancellation) =>
         {
-            var result = await input.PressKeyAsync(key, Tap, cancellation).ConfigureAwait(false);
+            var result = await input.PressKeyAsync(key, InputTiming.Care(), cancellation).ConfigureAwait(false);
             if (!result.Success) logger?.Warn("hunt.pet.input_unacknowledged", new Dictionary<string, object?> { ["key"] = key });
             return true;
         }, token, CanDispatch, verifyPetLevel: true, verifyPetMana: revive).ConfigureAwait(false);
@@ -394,7 +408,7 @@ internal sealed partial class DmaHuntSession(WowSkillSnapshotProvider snapshots,
             if (follower is not { HasForwardInput: true }) return;
             if (await snapshots.TryHuntInputAsync(expected, async (world, ct) =>
                 world.OnTaxi != true && RouteFollower.Distance(world.Position.Point, target) >= reach + 16 &&
-                (await input.PressKeyAsync("Space", Tap, ct).ConfigureAwait(false)).Success, cancellation).ConfigureAwait(false))
+                (await input.PressKeyAsync("Space", JumpHold, ct).ConfigureAwait(false)).Success, cancellation).ConfigureAwait(false))
                 logger?.Info("hunt.navigation.random_jump_sent");
         }
 
@@ -487,7 +501,7 @@ internal sealed partial class DmaHuntSession(WowSkillSnapshotProvider snapshots,
                     logger?.Warn("hunt.revive.input_unacknowledged");
                     return true;
                 }
-                await Task.Delay(Tap, cancellation).ConfigureAwait(false);
+                await Task.Delay(MouseHold, cancellation).ConfigureAwait(false);
             }
             finally
             {

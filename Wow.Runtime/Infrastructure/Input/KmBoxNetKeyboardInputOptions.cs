@@ -1,4 +1,5 @@
 using Hardware.KmBox;
+using Wow.Core.Input;
 
 namespace Wow.Infrastructure.Input;
 
@@ -32,7 +33,7 @@ public sealed class KmBoxNetKeyboardInputOptions
         ReadIntFromEnvironment("KMBOX_NET_CLICK_HOLD_MS") ?? 30;
 
     public int TypeKeyDelayMs { get; set; } =
-        ReadIntFromEnvironment("KMBOX_NET_TYPE_KEY_DELAY_MS") ?? 40;
+        ReadIntFromEnvironment("KMBOX_NET_TYPE_KEY_DELAY_MS") ?? 95;
 
     public KmBoxOptions ToKmBoxOptions()
     {
@@ -45,7 +46,9 @@ public sealed class KmBoxNetKeyboardInputOptions
             SendTimeoutMs = SendTimeoutMs,
             ReceiveTimeoutMs = ReceiveTimeoutMs,
             DefaultClickHoldMs = DefaultClickHoldMs,
-            TypeKeyDelayMs = TypeKeyDelayMs
+            TypeKeyDelayMs = TypeKeyDelayMs,
+            TypeKeyDelaySelector = InputTiming.TextHold,
+            TypeKeyIntervalSelector = InputTiming.TextInterval
         };
     }
 

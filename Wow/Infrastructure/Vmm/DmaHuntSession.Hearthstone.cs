@@ -23,7 +23,7 @@ internal sealed partial class DmaHuntSession
     {
         if (key is not ("Space" or "A" or "D")) throw new ArgumentOutOfRangeException(nameof(key));
         return snapshots.TryRestKeyAsync(session, async ct =>
-            (stillResting?.Invoke() ?? true) && (await input.PressKeyAsync(key, Tap, ct).ConfigureAwait(false)).Success, token);
+            (stillResting?.Invoke() ?? true) && (await input.PressKeyAsync(key, key == "Space" ? JumpHold : InputTiming.Step(), ct).ConfigureAwait(false)).Success, token);
     }
 
     private async Task<HearthstoneUseResult> UseHearthstoneAsync(HuntWorld expected, CancellationToken token, bool onlineRest)
@@ -56,9 +56,10 @@ internal sealed partial class DmaHuntSession
             if (ui.Find(item.Bag, item.Slot) is null)
             {
                 if (ui.BagKey is not { } key) return Pending("bag_key");
+                await _panels.WaitAsync(scan).ConfigureAwait(false);
                 if (!await snapshots.TryOpenHearthstoneBagAsync(expected, item, key, async (command, current) =>
                     {
-                        await input.PressKeyAsync(command, Tap, current).ConfigureAwait(false);
+                        await PressPanelAsync(command, current).ConfigureAwait(false);
                     }, scan).ConfigureAwait(false)) return Pending("open_bag");
                 ui = await WaitForBagUiAsync(expected.Session, view => view.Find(item.Bag, item.Slot) is not null, scan)
                     .ConfigureAwait(false);

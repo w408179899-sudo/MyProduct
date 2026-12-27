@@ -457,7 +457,7 @@ internal sealed partial class RouteFollower(
                             Check(await input.KeyDownAsync("W", token).ConfigureAwait(false), "按下 W");
                         if (jumpPending)
                         {
-                            Check(await input.PressKeyAsync("Space", TimeSpan.FromMilliseconds(55), token).ConfigureAwait(false), "按下空格");
+                            Check(await input.PressKeyAsync("Space", InputTiming.Jump(), token).ConfigureAwait(false), "按下空格");
                             jumpPending = false;
                         }
                         if (refreshRoute is not null || steering is not null || crossing) logger?.Info("route.forward.down");
@@ -530,7 +530,7 @@ internal sealed partial class RouteFollower(
                             if (jumpsWithoutProgress == 2)
                                 throw Blocked("jump_recovery_exhausted", "跳跃脱困两次后角色仍未前进，路径已停止。", lastProgress);
                             lastJump = now;
-                            Check(await input.PressKeyAsync("Space", TimeSpan.FromMilliseconds(50), token).ConfigureAwait(false), "按下空格");
+                            Check(await input.PressKeyAsync("Space", InputTiming.Jump(), token).ConfigureAwait(false), "按下空格");
                             jumpsWithoutProgress++;
                         }
                     }

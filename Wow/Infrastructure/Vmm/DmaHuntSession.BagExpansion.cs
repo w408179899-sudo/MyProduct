@@ -162,13 +162,14 @@ internal sealed partial class DmaHuntSession
             return (bags, loot);
         }
 
-        Task<bool> Toggle(bool open, string key, CancellationToken cancellation) =>
-            discard is null
-                ? snapshots.TryToggleBagExpansionWindowAsync(world.Session, open, key, Press, cancellation)
-                : snapshots.TryToggleDiscardWindowAsync(world.Session, discard, open, key, Press, cancellation);
-
-        async Task Press(string command, CancellationToken current) =>
-            await input.PressKeyAsync(command, Tap, current).ConfigureAwait(false);
+        async Task<bool> Toggle(bool open, string key, CancellationToken cancellation)
+        {
+            await _panels.WaitAsync(cancellation).ConfigureAwait(false);
+            return await (discard is null
+                ? snapshots.TryToggleBagExpansionWindowAsync(world.Session, open, key, PressPanelAsync, cancellation)
+                : snapshots.TryToggleDiscardWindowAsync(world.Session, discard, open, key, PressPanelAsync, cancellation))
+                .ConfigureAwait(false);
+        }
 
         void ReportOpen(string name, BagExpansionCandidate item) => logger?.Info(name, new Dictionary<string, object?>
         {

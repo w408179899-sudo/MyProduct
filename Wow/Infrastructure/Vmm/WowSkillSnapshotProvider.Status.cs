@@ -1,3 +1,4 @@
+using Wow.Core.Input;
 using Wow.Core.Skills;
 using Wow.Infrastructure.Input;
 
@@ -25,7 +26,7 @@ internal sealed partial class WowSkillSnapshotProvider : IStatusSkillSession
             var current = Capture(Status, token);
             if (current is null || current.Session != expected.Session || current.ReadyAction(skill) != action) return false;
             token.ThrowIfCancellationRequested();
-            var result = await keyboard.PressKeyAsync(action.Key, TimeSpan.FromMilliseconds(45), token).ConfigureAwait(false);
+            var result = await keyboard.PressKeyAsync(action.Key, InputTiming.Care(), token).ConfigureAwait(false);
             if (!result.Success) logger.Warn("skill.status.input_unacknowledged");
             return true;
         }

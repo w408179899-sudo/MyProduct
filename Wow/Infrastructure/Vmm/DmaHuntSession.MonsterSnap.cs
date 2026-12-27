@@ -137,7 +137,7 @@ internal sealed partial class DmaHuntSession
             try
             {
                 acknowledged = (await input.MouseDownAsync(InputMouseButton.Left, cancellation).ConfigureAwait(false)).Success;
-                if (acknowledged) await Task.Delay(Tap, cancellation).ConfigureAwait(false);
+                if (acknowledged) await Task.Delay(MouseHold, cancellation).ConfigureAwait(false);
             }
             finally
             {

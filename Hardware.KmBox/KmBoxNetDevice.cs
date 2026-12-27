@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Net;
 using System.Net.Sockets;
 using System.Windows.Forms;
@@ -540,9 +541,10 @@ public sealed class KmBoxNetDevice : IKmBoxDevice, IDisposable
                     ClearKeyboardState();
                     await SendKeyboardStateUnlockedAsync(token).ConfigureAwait(false);
 
-                    foreach (var character in text)
+                    for (var index = 0; index < text.Length; index++)
                     {
-                        var stroke = HidKeyboardMap.FromCharacter(character);
+                        var stroke = HidKeyboardMap.FromCharacter(text[index]);
+                        var started = Stopwatch.GetTimestamp();
                         _pressedKeyboardModifiers = stroke.Modifiers;
                         _pressedKeyboardButtons.Clear();
                         if (stroke.Button != 0)
@@ -554,11 +556,20 @@ public sealed class KmBoxNetDevice : IKmBoxDevice, IDisposable
 
                         if (_options.TypeKeyDelayMs > 0)
                         {
-                            await Task.Delay(_options.TypeKeyDelayMs, token).ConfigureAwait(false);
+                            var hold = _options.TypeKeyDelaySelector?.Invoke(_options.TypeKeyDelayMs) ?? _options.TypeKeyDelayMs;
+                            await Task.Delay(Math.Max(0, hold), token).ConfigureAwait(false);
                         }
 
                         ClearKeyboardState();
                         await SendKeyboardStateUnlockedAsync(token).ConfigureAwait(false);
+                        if (index + 1 < text.Length && _options.TypeKeyDelayMs > 0 &&
+                            _options.TypeKeyIntervalSelector is { } sample)
+                        {
+                            var elapsed = (Stopwatch.GetTimestamp() - started) * 1000.0 / Stopwatch.Frequency;
+                            var remaining = sample(_options.TypeKeyDelayMs) - elapsed;
+                            if (remaining > 0)
+                                await Task.Delay((int)Math.Ceiling(remaining), token).ConfigureAwait(false);
+                        }
                     }
                 }
                 finally

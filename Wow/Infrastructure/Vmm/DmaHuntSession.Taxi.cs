@@ -326,7 +326,7 @@ internal sealed partial class DmaHuntSession : IHuntTaxiSession
             if (jumpFirst)
             {
                 cancel.ThrowIfCancellationRequested();
-                var jump = await input.PressKeyAsync("Space", Tap, cancel).ConfigureAwait(false);
+                var jump = await input.PressKeyAsync("Space", JumpHold, cancel).ConfigureAwait(false);
                 logger?.Info("hunt.maintenance.taxi_reload_jump", new Dictionary<string, object?>
                 {
                     ["from"] = from.EntryId, ["to"] = to.EntryId, ["processId"] = expected.Session.ProcessId,
@@ -609,7 +609,7 @@ internal sealed partial class DmaHuntSession : IHuntTaxiSession
         try
         {
             down = await input.MouseDownAsync(InputMouseButton.Left, cancellation).ConfigureAwait(false);
-            if (down.Success) await Task.Delay(Tap, cancellation).ConfigureAwait(false);
+            if (down.Success) await Task.Delay(MouseHold, cancellation).ConfigureAwait(false);
         }
         finally
         {

@@ -36,6 +36,7 @@ internal sealed partial class DmaHuntSession
             var item = items.FirstOrDefault(item => ui.Find(item) is not null) ?? items[0];
             if (ui.Find(item) is null)
             {
+                await _panels.WaitAsync(scan).ConfigureAwait(false);
                 if (ui.BagKey is not { } key || !await snapshots.TryToggleCareBagAsync(expected, rule, item, open: true,
                     key, PressAsync, scan).ConfigureAwait(false)) return false;
                 openedBags = (key, item);
@@ -69,6 +70,7 @@ internal sealed partial class DmaHuntSession
                 using var cleanup = new CancellationTokenSource(TimeSpan.FromSeconds(2));
                 try
                 {
+                    await _panels.WaitAsync(cleanup.Token).ConfigureAwait(false);
                     await snapshots.TryToggleCareBagAsync(expected, rule, opened.Item, open: false,
                         opened.Key, PressAsync, cleanup.Token).ConfigureAwait(false);
                 }
@@ -77,6 +79,6 @@ internal sealed partial class DmaHuntSession
         }
 
         async Task PressAsync(string key, CancellationToken cancellation) =>
-            await input.PressKeyAsync(key, Tap, cancellation).ConfigureAwait(false);
+            await PressPanelAsync(key, cancellation).ConfigureAwait(false);
     }
 }

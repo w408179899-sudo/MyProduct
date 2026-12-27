@@ -1,6 +1,7 @@
 using SkillScheduling;
 using Wow.Core.Accounts;
 using Wow.Core.Diagnostics;
+using Wow.Core.Input;
 using Wow.Core.Skills;
 
 namespace Wow.Application.Skills;
@@ -8,7 +9,17 @@ namespace Wow.Application.Skills;
 internal sealed partial class SkillRotation(AccountSkillSettings settings, ISkillCombatSession session, IAppLogger logger,
     TimeProvider? timeProvider = null, bool huntOpening = false)
 {
-    private static readonly TimeSpan PollInterval = TimeSpan.FromMilliseconds(80);
+    internal Func<TimeSpan> RetryInterval { get; init; } = InputTiming.Retry;
+
+    internal TimeSpan NextPollDelay()
+    {
+        var poll = InputTiming.Poll();
+        // Align with a nearby retry deadline without stretching the normal 90 ms polling limit.
+        if (_attempts.Active?.Evidence is not { NoRepeat: false } attempt) return poll;
+        var remaining = attempt.RepeatAfter - _clock.GetElapsedTime(attempt.LastPressed);
+        return remaining > poll && remaining <= TimeSpan.FromMilliseconds(90) ? remaining : poll;
+    }
+
     private static readonly TimeSpan ConfirmationTimeout = TimeSpan.FromSeconds(8);
     private static readonly TimeSpan RetryDelay = TimeSpan.FromSeconds(2);
     private const int MaximumPresses = 3;
@@ -68,7 +79,7 @@ internal sealed partial class SkillRotation(AccountSkillSettings settings, ISkil
             wait.CancelAfter(TimeSpan.FromSeconds(1));
             try { await TickAsync(wait.Token).ConfigureAwait(false); }
             catch (OperationCanceledException) when (!token.IsCancellationRequested && wait.IsCancellationRequested) { }
-            await Task.Delay(PollInterval, _clock, token).ConfigureAwait(false);
+            await Task.Delay(NextPollDelay(), _clock, token).ConfigureAwait(false);
         }
     }
 
@@ -136,15 +147,26 @@ internal sealed partial class SkillRotation(AccountSkillSettings settings, ISkil
                     await RetryOpeningThrowAsync(frame, attempt, inputGuard, token).ConfigureAwait(false);
                 else if (!attempt.NoRepeat && (keepsOpening || allowPriority && attempt.Melee == melee) && attempt.EndTick is null && !attempt.GlobalCooldown &&
                     allowedSpells?.Contains(attempt.SpellId) != false &&
-                    attempt.Presses < maximumPresses && _clock.GetElapsedTime(attempt.LastPressed) >= PollInterval &&
+                    attempt.Presses < maximumPresses && _clock.GetElapsedTime(attempt.LastPressed) >= attempt.RepeatAfter &&
                     key is not null && key == originalKey &&
                     (inputGuard is null || await inputGuard(token).ConfigureAwait(false)))
                 {
-                    active.Evidence = attempt with { LastPressed = _clock.GetTimestamp(), Presses = attempt.Presses + 1 };
+                    // Reserve the attempt even if cancellation interrupts a key already sent.
+                    active.Evidence = attempt with
+                    {
+                        LastPressed = _clock.GetTimestamp(), RepeatAfter = RetryInterval(), Presses = attempt.Presses + 1
+                    };
                     var dispatched = await session.TryCastAsync(frame, attempt.SpellId, token, opening: keepsOpening,
                         melee: attempt.Melee).ConfigureAwait(false);
                     if (dispatched is not null)
+                    {
+                        active.Evidence = active.Evidence with
+                        {
+                            LastPressed = _clock.GetTimestamp(),
+                            RepeatAfter = active.Evidence.RepeatAfter - session.LastCastInputDuration
+                        };
                         Learning?.RecordRetry(dispatched,attempt.SpellId,attempt.Baseline.GameTick,session.LastCastAcknowledged);
+                    }
                     if (rangedPriority && dispatched is null)
                         active.Evidence = active.Evidence with { Presses = attempt.Presses };
                 }
@@ -368,7 +390,7 @@ internal sealed partial class SkillRotation(AccountSkillSettings settings, ISkil
                 var now = _clock.GetUtcNow();
                 var timestamp = _clock.GetTimestamp();
                 _attempts.Start(new(new(skill.SpellId, opening, melee, dispatched, timestamp,
-                    NoRepeat: rogueThrow || changed),
+                    NoRepeat: rogueThrow || changed, RepeatAfter: RetryInterval() - session.LastCastInputDuration),
                     new SkillConfirmationWindow(now, ConfirmationTimeout, _clock, timestamp), now, timestamp), false);
                 if (rogueThrow)
                     Learning?.ThrowFeedback(false, "pending");
@@ -512,5 +534,5 @@ internal sealed partial class SkillRotation(AccountSkillSettings settings, ISkil
 
     private sealed record Attempt(uint SpellId, bool Opening, bool Melee, SkillCombatFrame Baseline, long LastPressed,
         int Presses = 1, uint? EndTick = null, bool SpellCooldown = false, bool GlobalCooldown = false,
-        bool FinishingThrow = false, bool NoRepeat = false, bool ThrowActivity = false);
+        bool FinishingThrow = false, bool NoRepeat = false, bool ThrowActivity = false, TimeSpan RepeatAfter = default);
 }

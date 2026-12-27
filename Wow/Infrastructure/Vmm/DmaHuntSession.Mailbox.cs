@@ -279,7 +279,7 @@ internal sealed partial class DmaHuntSession : IAuctionMailboxSession
                 {
                     var down = await input.MouseDownAsync(InputMouseButton.Left, ct).ConfigureAwait(false);
                     Log("mailbox.button_sent", ("button", control.ToString()), ("acknowledged", down.Success));
-                    if (down.Success) await Task.Delay(Tap, ct).ConfigureAwait(false);
+                    if (down.Success) await Task.Delay(MouseHold, ct).ConfigureAwait(false);
                 }
                 finally
                 {

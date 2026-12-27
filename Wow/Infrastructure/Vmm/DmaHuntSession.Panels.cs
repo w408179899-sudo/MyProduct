@@ -50,12 +50,13 @@ internal sealed partial class DmaHuntSession : IHuntPanels, IHuntMovementPanels
         var bags = plan.Action == OptionalAction.Bags;
         var duration = plan.DurationMs;
         await ReleaseCameraAsync().ConfigureAwait(false);
+        await _panels.WaitAsync(token).ConfigureAwait(false);
         await snapshots.TryPanelActionAsync(frame.Session, true, async (ui, ct) =>
         {
             if (ui.OpenKey(bags, plan.Panel) is not { } key) return false;
             _panel = new(frame.Session, bags, key, Environment.TickCount64 + duration);
             _verifyAfter = _toggleAfter = Environment.TickCount64 + 450;
-            var sent = await input.PressKeyAsync(key, Tap, ct).ConfigureAwait(false);
+            var sent = await PressPanelAsync(key, ct).ConfigureAwait(false);
             logger?.Info("hunt.panel.open_requested", new Dictionary<string, object?>
                 { ["key"] = key, ["durationMs"] = duration, ["sent"] = sent.Success });
             return sent.Success;
@@ -107,6 +108,7 @@ internal sealed partial class DmaHuntSession : IHuntPanels, IHuntMovementPanels
         {
             if (panel is null || Environment.TickCount64 >= _verifyAfter)
             {
+                if (panel is not null) await _panels.WaitAsync(token).ConfigureAwait(false);
                 if (verifyPanel && await snapshots.TryPanelActionAsync(session, false, async (ui, ct) =>
                 {
                     if (ui.Map || !(panel!.Bags ? ui.Bags : ui.Matches(panel.Key))) return true;
@@ -131,7 +133,7 @@ internal sealed partial class DmaHuntSession : IHuntPanels, IHuntMovementPanels
             if (Environment.TickCount64 < _toggleAfter) return;
             _verifyAfter = Environment.TickCount64 + 75;
             _toggleAfter = Environment.TickCount64 + 650;
-            var sent = await input.PressKeyAsync(key, Tap, ct).ConfigureAwait(false);
+            var sent = await PressPanelAsync(key, ct).ConfigureAwait(false);
             attempts++;
             logger?.Info("hunt.panel.close_requested", new Dictionary<string, object?>
                 { ["key"] = key, ["attempt"] = attempts, ["sent"] = sent.Success });

@@ -138,6 +138,7 @@ internal interface ISkillCombatSession
 {
     // Diagnostic receipt only. A lost acknowledgement cannot authorize a retry.
     bool? LastCastAcknowledged => null;
+    TimeSpan LastCastInputDuration => TimeSpan.Zero;
 
     Task<SkillCombatFrame> ReadAsync(CancellationToken token);
 

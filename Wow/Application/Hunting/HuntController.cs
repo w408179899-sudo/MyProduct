@@ -30,7 +30,6 @@ internal sealed partial class HuntController(AccountAutomationSettings settings,
     HuntLossModel? approachModel=null,bool applyApproach=false,bool applySafeTime=false,HuntLossModel? cycleModel=null,bool cycleTrial=false,HuntLossModel? areaModel=null,
     bool areaTrial=false,Func<bool>? areaRecording=null,HuntLossModel? clearanceModel=null,bool clearanceTrial=false,bool previewRetreat=false,HuntLossModel? routeLossModel=null,bool routeTrial=false, HuntLossModel? switchRiskModel=null, bool applySwitchRisk=false, bool switchTrial=false)
 {
-    private static readonly TimeSpan PollInterval = TimeSpan.FromMilliseconds(80);
     private static readonly TimeSpan StepTimeout = TimeSpan.FromSeconds(45);
     private static readonly TimeSpan FixedRouteTimeout = TimeSpan.FromMinutes(6);
     private static readonly TimeSpan TargetTimeout = TimeSpan.FromSeconds(9);
@@ -239,7 +238,7 @@ internal sealed partial class HuntController(AccountAutomationSettings settings,
             }
             finally { _stepDeadline = null; }
             if (_switchSettings) return;
-            await Task.Delay(PollInterval, _clock, token).ConfigureAwait(false);
+            await Task.Delay(_skills.NextPollDelay(), _clock, token).ConfigureAwait(false);
         }
     }
 
