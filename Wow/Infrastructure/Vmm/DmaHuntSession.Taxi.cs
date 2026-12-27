@@ -11,7 +11,6 @@ internal sealed partial class DmaHuntSession : IHuntTaxiSession
 {
     private static readonly TimeSpan TaxiMasterWindowTimeout = TimeSpan.FromSeconds(2);
     private static readonly TimeSpan TaxiMapTimeout = TimeSpan.FromSeconds(5);
-    private static readonly TimeSpan TaxiPointerTimeout = TimeSpan.FromSeconds(6);
     private static readonly TimeSpan TaxiTooltipTimeout = TimeSpan.FromMilliseconds(650);
     private static readonly TimeSpan TaxiCloseTimeout = TimeSpan.FromMilliseconds(650);
     private static readonly TimeSpan TaxiServiceInputTimeout = TimeSpan.FromSeconds(2);
@@ -588,6 +587,8 @@ internal sealed partial class DmaHuntSession : IHuntTaxiSession
         Task MoveCursorAsync(Rectangle targetBounds, Action<TaxiWindow>? observe = null,
             Func<TaxiWindow, bool>? survey = null, CancellationToken? limit = null)
         {
+            var timeout = TimeSpan.FromMilliseconds(
+                (input as IMouseMotionSource)?.Motion.Normalize().BudgetMs ?? MouseMotionSettings.Default.BudgetMs);
             var mover = new FeedbackMouseMover(input, async cancel =>
             {
                 var ui = await snapshots.ReadTaxiWindowAsync(cancel).ConfigureAwait(false);
@@ -595,8 +596,9 @@ internal sealed partial class DmaHuntSession : IHuntTaxiSession
                 return !ui.Blocked && ui.Session == expected.Session && (ui.GossipOpen || ui.MapOpen) &&
                     (survey is null || survey(ui))
                     ? ui.Cursor : throw new IOException("航线窗口已改变。");
-            }, confirmationTimeout: TaxiPointerTimeout, movementMode: pointMouseMovement, logger: logger, context: "taxi");
-            return mover.MoveIntoAsync(targetBounds, TaxiPointerTimeout, limit ?? token);
+            }, confirmationTimeout: timeout, movementMode: pointMouseMovement, logger: logger, context: "taxi")
+            { SegmentNaturalMotion = true };
+            return mover.MoveIntoAsync(targetBounds, timeout, limit ?? token);
         }
     }
 

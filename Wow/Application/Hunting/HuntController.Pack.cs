@@ -51,7 +51,7 @@ internal sealed partial class HuntController
             signal.Survey.Publication<=0 || signal.Survey.Publication>=signal.Publication ||
             !signal.Evidence.Valid || signal.Evidence.Battle==_formation?.Evidence.Battle ||
             combat.Busy || combat.Session!=frame.Session || combat.Target!=_engaged || sight!=AttackSight.Clear ||
-            frame.PlayerHealth is not { } hp || hp.Below(80) || frame.TargetDistance is not (>=0 and <=2.5))
+            frame.PlayerHealth is not { } hp || hp.Below(80) || frame.TargetDistance is not >=0 || frame.TargetDistance>settings.MeleeReach)
             return false;
         var origin=frame.Position;
         bool Ready(HuntWorld w) => game.WorldGeneration==signal.Generation &&
@@ -76,13 +76,13 @@ internal sealed partial class HuntController
             var k=(decimal)(1-range/distance);
             var point=new HuntRoutePoint(origin.Point.X+k*(pair.B.X-origin.Point.X),
                 origin.Point.Y+k*(pair.B.Y-origin.Point.Y),origin.Point.Z);
-            if (pair.Close(point,4.5) && PathRecordingBuffer.Distance(point,pair.A)<=2.5 &&
+            if (pair.Close(point,4.5) && PathRecordingBuffer.Distance(point,pair.A)<=settings.MeleeReach &&
                 PathRecordingBuffer.Distance(origin.Point,point)<=5) goals.Add(point);
         }
         if (goals.Count==0) return false;
         bool Safe(Pair group,HuntRoutePoint here,IReadOnlyList<HuntRoutePoint> points,int index,
             HuntRoutePoint end,CancellationToken ct) =>
-            group.Close(end,5) && PathRecordingBuffer.Distance(end,group.A)<=2.5 &&
+            group.Close(end,5) && PathRecordingBuffer.Distance(end,group.A)<=settings.MeleeReach &&
             SafePullPath(here,points,index,group.A,group.Obstacles,group.Zones) &&
             SafePullPath(here,points,index,group.B,group.Obstacles,group.Zones) &&
             navigation.CheckAttackSight(origin with {Point=end},group.A,ct)==AttackSight.Clear &&
@@ -103,7 +103,7 @@ internal sealed partial class HuntController
                 prev=point;
             }
             if (total>5 || Math.Abs(total-route.Length)>.25 || !pair.Close(prev,4.5) ||
-                route.Waypoints.Any(p=>PathRecordingBuffer.Distance(p,pair.A)>2.5) ||
+                route.Waypoints.Any(p=>PathRecordingBuffer.Distance(p,pair.A)>settings.MeleeReach) ||
                 !Safe(pair,origin.Point,route.Waypoints,0,prev,token) ||
                 AvoidRespawn(frame,signal.Evidence.Battle,"pack","plan",pair.A,route.Waypoints,0,pair.B)) continue;
             routes.Add(route);

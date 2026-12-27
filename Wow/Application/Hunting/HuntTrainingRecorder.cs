@@ -18,7 +18,7 @@ internal readonly record struct HuntTrainingContext(HuntState Phase, bool Leavin
     TargetChoice? Choice = null, Guid ChoiceId = default, Guid LastKill = default, Guid Intended = default,
     PullWait? Pull = null,PullShift? Shift = null,ChainTrace? Chain = null,
     Guid ChainOriginal = default,Guid ChainNext = default,SupplyCounts? Supplies = null,PackMove? Formation = null,
-    HuntPlaceMemory? Places=null,int? Blocks=null,RespawnMonitor? Respawns=null,HuntReturnDecision? ReturnPath=null,Guid ReturnGeneration=default,HuntReturnResult? ReturnResult=null,ApproachCandidates? Candidates=null,SearchEvidence? Evidence=null,PatrolObservation? Patrol=null, ApproachChange? Change=null, ApproachObservation? Planned=null, RetainedObservation? Retained=null);
+    HuntPlaceMemory? Places=null,int? Blocks=null,RespawnMonitor? Respawns=null,HuntReturnDecision? ReturnPath=null,Guid ReturnGeneration=default,HuntReturnResult? ReturnResult=null,ApproachCandidates? Candidates=null,SearchEvidence? Evidence=null,PatrolObservation? Patrol=null, ApproachChange? Change=null, ApproachObservation? Planned=null, RetainedObservation? Retained=null, FightEstimate? Fight=null, Guid FightTarget=default);
 
 // Only receives values already published for the hunt. It cannot request reads or issue input.
 internal sealed class HuntTrainingRecorder(Guid player, byte classId, string mode,
@@ -343,6 +343,8 @@ internal sealed class HuntTrainingRecorder(Guid player, byte classId, string mod
             Chain = chain==null ? null : chain with { Original=Token(current.ChainOriginal),Next=Token(current.ChainNext) },
             LastKill = current.Owner == world.Session ? Token(current.LastKill) : 0,
             Choice = choice == null ? null : choice with { Token=Token(current.ChoiceId) },
+            Fight = current.Owner==world.Session && world.PlayerInCombat==true && current.FightTarget==world.Target.Id
+                ? current.Fight : null,
             ConfirmedKills = current.ConfirmedKills, Rules = _rules, PatrolDecision=patrol, Exit = exit, Retreat = retreat,
             ConfirmedThreats = confirmedThreats,
             Policy = policy, SurveyComplete = units == null ? null : !source!.Incomplete && source.Contacts.Count == 0,

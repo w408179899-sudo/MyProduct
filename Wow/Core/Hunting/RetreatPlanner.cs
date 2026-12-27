@@ -17,6 +17,34 @@ internal static class RetreatPlanner
         }).ToArray();
     }
 
+    // Extend the escape heading rather than choosing a new local origin each turn.
+    internal static HuntRoutePoint[] Ahead(HuntRoutePoint origin,HuntRoutePoint at)
+    {
+        var heading=Math.Atan2((double)(at.Y-origin.Y),(double)(at.X-origin.X));
+        return new[]{0,1,-1,2,-2,3,-3}.Select(i=>heading+i*Math.PI/8)
+            .Select(angle=>new HuntRoutePoint(at.X+96*(decimal)Math.Cos(angle),
+                at.Y+96*(decimal)Math.Sin(angle),at.Z)).ToArray();
+    }
+
+    // Short verified continuation while the next mesh is still being prepared.
+    internal static CoordinateRoute? ProbeAhead(RoutePosition at,HuntRoutePoint origin,SmoothGround ground,
+        HuntMonsterObstacles terrain,HuntMonsterCircle[] hazards,HuntRoutePoint[] enemies)
+    {
+        var trace=ground.Open();
+        var start=at.Point;
+        foreach(var far in Ahead(origin,start))
+        {
+            var end=new HuntRoutePoint(start.X+(far.X-start.X)/8,start.Y+(far.Y-start.Y)/8,start.Z);
+            if(trace(start,end) is not {Clearance:>=.5} hit || Distance(hit.End,end)>.35 ||
+                Math.Abs(hit.End.Z-end.Z)>3 || terrain.Blocks(start,hit.End) ||
+                ground.Obstacles.Blocks(start,hit.End) || hazards.Any(c=>HuntMonsterObstacles.Intersects(start,hit.End,c)) ||
+                enemies.Any(p=>Distance(hit.End,p)<=Distance(start,p) || Crosses(start,[hit.End],0,p))) continue;
+            return new(at.MapId,start,[hit.End],Distance(start,hit.End))
+                {SmoothGround=ground with {FirstSmoothLeg=0,CenteredCorners=[]}};
+        }
+        return null;
+    }
+
     internal static HashSet<Guid> Pursuers(HuntWorld frame, HuntMonsters survey)
     {
         var ids = survey.Units.Where(frame.IsDefenseTarget).Select(u => u.Id).ToHashSet();
@@ -78,13 +106,13 @@ internal static class RetreatPlanner
 
     internal static IEnumerable<Candidate> Rank(RoutePosition origin,
         IReadOnlyList<CoordinateRoute?> routes,HuntMonsterObstacles terrain,HuntMonsterCircle[] hazards,
-        IReadOnlyList<HuntRoutePoint> pursuers,HuntRoutePoint? previous,HuntRoutePoint? blocked)
+        IReadOnlyList<HuntRoutePoint> pursuers,HuntRoutePoint? previous,HuntRoutePoint? blocked,double maxLength=45)
     {
         var start=origin.Point;
         foreach (var route in routes)
         {
             if (route is not { Waypoints.Count: > 0 } || route.Start != start || route.MapId != origin.MapId ||
-                route.Length > 45 || !double.IsFinite(route.Length) || terrain.Blocks(route)) continue;
+                route.Length > maxLength || !double.IsFinite(route.Length) || terrain.Blocks(route)) continue;
             var end = route.Waypoints[^1];
             var distance = Distance(start,end);
             if (distance < 4 || blocked is { } failed && Cosine(start,failed,end) > .9) continue;

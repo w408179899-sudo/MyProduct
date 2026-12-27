@@ -9,43 +9,56 @@ internal sealed partial class RouteFollower
 {
     private const double PrecisionYawTolerance = .5;
     private const double FineYawTolerance = .24;
+    private enum TurnPace { Normal, Escape, Combat }
 
     private async Task<(RouteFollowPose Pose, bool Aligned)> AlignPrecisionAsync(
-        HuntRoutePoint target, uint map, bool routeMovement, CancellationToken token, int startAngle, double? combatYawTolerance)
+        HuntRoutePoint target, uint map, bool routeMovement, CancellationToken token, int startAngle, double? combatYawTolerance,
+        TurnPace pace, bool capture, Func<HuntRoutePoint>? currentAim)
     {
+        var urgent = pace != TurnPace.Normal;
+        var combat = pace == TurnPace.Combat;
+        var tickMs = combat ? 2 : NaturalMotion.TickMs;
         // Allow the game to capture the right drag before the first relative report.
-        await DelayMs(95, token).ConfigureAwait(false);
+        if (!urgent || capture) await DelayMs(urgent ? 50 : 95, token).ConfigureAwait(false);
         var pose = await ReadTurnPoseAsync(map, token).ConfigureAwait(false);
-        var errors = AngleErrors(pose, target, routeMovement);
+        var errors = AngleErrors(pose, currentAim?.Invoke() ?? target, routeMovement);
         var stopYaw = combatYawTolerance ?? startAngle;
         if (stopYaw > 0 ? Math.Abs(errors.Yaw) <= stopYaw : WithinTurnTolerance(errors, PrecisionYawTolerance, yawOnly: routeMovement))
             return (pose, true);
 
         var parts = Math.Abs(errors.Yaw) > 100 ? 2 : 1;
         var coarseYaw = errors.Yaw / parts;
+        var coarseGain = _drag.YawPixelsPerDegree;
         var responded = false;
         for (var pass = 0; pass < parts + 5; pass++)
         {
             var coarse = pass < parts;
-            var yaw = coarse ? coarseYaw : Math.Clamp(errors.Yaw, -90, 90);
+            var batchLimit = combat && coarse ? 100 : 90;
+            var yaw = coarse && (!urgent || pass == 0) ? coarseYaw : Math.Clamp(errors.Yaw, -batchLimit, batchLimit);
             // Leave the last part of a pursuit turn for the moving controller.
             // The next published heading, never the estimated drag, authorizes W.
             if (startAngle > 0 && coarse && pass == parts - 1)
-                yaw = errors.Yaw - Math.CopySign(startAngle * .65, errors.Yaw);
-            var gain = coarse ? _drag.YawPixelsPerDegree : _drag.CorrectionCountsPerDegree;
+            {
+                var residual = startAngle * .65;
+                if (combat) residual = Math.Min(residual, 4);
+                yaw = errors.Yaw - Math.CopySign(residual, errors.Yaw);
+                if (urgent) yaw = Math.Clamp(yaw, -batchLimit, batchLimit);
+            }
+            var gain = coarse ? coarseGain : _drag.CorrectionCountsPerDegree;
             var dx = Math.Abs(errors.Yaw) <= FineYawTolerance ? 0 : DragX(yaw, gain, !coarse, 2);
             var dy = Math.Abs(errors.Pitch) <= _drag.PitchTolerance ? 0 :
                 DragY(Math.Clamp(errors.Pitch, -30, 30), _drag.PitchPixelsPerDegree, false, invert: _drag.InvertPitch);
             if (dx == 0 && dy == 0) break;
 
             _turn?.BeginPass(dx, dy, !coarse);
-            var ticks = await DragPrecisionAsync(dx, dy, token).ConfigureAwait(false);
+            var ticks = await DragPrecisionAsync(dx, dy, token, urgent, tickMs).ConfigureAwait(false);
             if (_turn != null) _turn.Stats.Stage = "feedback";
             if (routeMovement) onRouteTurn?.Invoke();
             var previous = pose.Camera;
             pose = await ReadSettledTurnAsync(previous, map, token,
-                stopYaw > 0 ? current => Math.Abs(AngleErrors(current, target, routeMovement).Yaw) <= stopYaw : null).ConfigureAwait(false);
-            var after = AngleErrors(pose, target, routeMovement);
+                stopYaw > 0 ? current => Math.Abs(AngleErrors(current, currentAim?.Invoke() ?? target, routeMovement).Yaw) <= stopYaw : null,
+                urgent).ConfigureAwait(false);
+            var after = AngleErrors(pose, currentAim?.Invoke() ?? target, routeMovement);
             var changed = !SamePrecisionAngles(previous, pose.Camera);
             responded |= changed;
             logger?.Info("route.camera.turn", new Dictionary<string, object?>
@@ -53,7 +66,7 @@ internal sealed partial class RouteFollower
                 ["turnId"] = _turn?.Id, ["correction"] = !coarse, ["precision"] = true, ["pass"] = pass + 1, ["dx"] = dx, ["dy"] = dy,
                 ["yawError"] = errors.Yaw, ["pitchError"] = errors.Pitch,
                 ["finalYawError"] = after.Yaw, ["finalPitchError"] = after.Pitch,
-                ["profile"] = "minimum_jerk", ["plannedDragMs"] = ticks * NaturalMotion.TickMs,
+                ["profile"] = "minimum_jerk", ["urgent"] = urgent, ["combatTurn"] = combat, ["plannedDragMs"] = ticks * tickMs,
                 ["yawCountsPerDegree"] = gain, ["observed"] = changed
             });
             errors = after;
@@ -63,6 +76,22 @@ internal sealed partial class RouteFollower
                 return (pose, true);
             }
             if (WithinTurnTolerance(errors, FineYawTolerance, yawOnly: routeMovement)) break;
+            if (urgent && Math.Abs(dx) > 8)
+            {
+                var observed = ShortestYaw(pose.Camera.Yaw - previous.Yaw);
+                // A pitch change alone does not prove that horizontal dragging worked.
+                // Abort the walk as well as this batch on reversed input.
+                if (Math.Abs(observed) >= .2 && observed * yaw < 0) throw new RouteHazardException();
+                if (Math.Abs(observed) < .2)
+                {
+                    responded = false;
+                    break;
+                }
+                // Only the second half of this combat turn may use its own observed gain.
+                // Measure the camera, never the target's displacement. Do not persist it.
+                if (pass == 0 && parts == 2 && combat && Math.Abs(observed) >= 30)
+                    coarseGain = Math.Clamp(Math.Abs(dx / observed), gain * .85, gain * 1.15);
+            }
             // Do not repeat a large drag when the camera did not respond.
             if (!changed && Math.Max(Math.Abs(dx), Math.Abs(dy)) > 8) break;
         }
@@ -77,11 +106,12 @@ internal sealed partial class RouteFollower
         return (pose, aligned);
     }
 
-    private async Task<int> DragPrecisionAsync(int dx, int dy, CancellationToken token)
+    private async Task<int> DragPrecisionAsync(int dx, int dy, CancellationToken token, bool urgent, int tickMs)
     {
         var distance = Math.Max(Math.Abs(dx), Math.Abs(dy));
         // Give short turns room to accelerate without stretching tiny corrections.
-        var steps = Math.Max(NaturalMotion.Ticks(distance, NaturalMotion.AxisLimit), Math.Min(18, distance * 2));
+        var steps = Math.Max(NaturalMotion.Ticks(distance, NaturalMotion.AxisLimit),
+            Math.Min(urgent ? 10 : 18, distance * 2));
         int sentX = 0, sentY = 0;
         for (var i = 1; i <= steps; i++)
         {
@@ -94,7 +124,7 @@ internal sealed partial class RouteFollower
                 await SendCameraStepAsync(x - sentX, y - sentY, token).ConfigureAwait(false);
             sentX = x;
             sentY = y;
-            while (Stopwatch.GetElapsedTime(start).TotalMilliseconds < NaturalMotion.TickMs)
+            while (Stopwatch.GetElapsedTime(start).TotalMilliseconds < tickMs)
             {
                 token.ThrowIfCancellationRequested();
                 Thread.SpinWait(16);
@@ -104,9 +134,9 @@ internal sealed partial class RouteFollower
     }
 
     private async Task<RouteFollowPose> ReadSettledTurnAsync(RouteCamera previous, uint map, CancellationToken token,
-        Func<RouteFollowPose, bool>? canStart = null)
+        Func<RouteFollowPose, bool>? canStart = null, bool urgent = false)
     {
-        await DelayMs(75, token).ConfigureAwait(false);
+        await DelayMs(urgent ? 32 : 75, token).ConfigureAwait(false);
         var start = _clock.GetTimestamp();
         RouteCamera? first = null;
         do
@@ -117,7 +147,7 @@ internal sealed partial class RouteFollower
                 if (canStart?.Invoke(pose) == true) return pose;
                 if (first is not null && SamePrecisionAngles(first, pose.Camera)) return pose;
                 first = pose.Camera;
-                await DelayMs(45, token).ConfigureAwait(false);
+                await DelayMs(urgent ? 22 : 45, token).ConfigureAwait(false);
             }
             else
             {

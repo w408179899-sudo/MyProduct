@@ -208,7 +208,7 @@ internal static partial class HuntTests
             Direct = (_, _) => direct,
             Near = (start, goal, reach) =>
             {
-                Check(goal == aim && reach == 2.5, "Empty ammo must use the existing melee approach.");
+                Check(goal == aim && reach == 3.5, "Empty ammo must use the existing melee approach.");
                 return GroundRoute(start, goal) with { Waypoints = [corner, goal] };
             }
         };
@@ -230,7 +230,7 @@ internal static partial class HuntTests
             Check(walk.Route.Points.SequenceEqual(expected), "Empty ammo must choose direct movement or the planned detour.");
             game.World = game.World with { Position = Position(new(1, 0, 0)) };
             Check(await keepMoving(game.World, token), "Empty ammo must continue toward the target beyond 11 yards.");
-            game.World = game.World with { Position = Position(new(targetDistance - 2.5m, 0, 0)) };
+            game.World = game.World with { Position = Position(new(targetDistance - 3.5m, 0, 0)) };
             Check(!await keepMoving(game.World, token), "Stop at melee reach.");
             return HuntMove.Interrupted;
         };
@@ -345,7 +345,7 @@ internal static partial class HuntTests
         var game = FreeGame();
         var logger = new InMemoryAppLogger();
         var target = Guid.NewGuid();
-        var aim = new HuntRoutePoint(4.35m, 0, 1.65m);
+        var aim = new HuntRoutePoint(5.35m, 0, 2.05m);
         var nav = new FakeHuntNavigation
         {
             Direct = (_, _) => false,
@@ -365,8 +365,8 @@ internal static partial class HuntTests
         var arrival = logger.Entries.SingleOrDefault(entry => entry.EventName == "hunt.melee.approach");
         Check(arrival is not null && Equals(arrival.Fields["targetId"], target) &&
             Equals(arrival.Fields["reason"], "arrival_outside_melee_range") && Equals(arrival.Fields["result"], "Arrived") &&
-            arrival.Fields["distance"] is double distance && distance > 2.5 &&
-            arrival.Fields["horizontalDistance"] is double flat && flat == 1.95 &&
+            arrival.Fields["distance"] is double distance && distance > 3.5 &&
+            arrival.Fields["horizontalDistance"] is double flat && flat == 2.95 &&
             game.Moves.Count == 2 && game.Spells.Count == 0,
             "按目标记录到点实测的水平和三维距离，重复到点限频，移动和出手规则不变。");
     }
@@ -396,6 +396,7 @@ internal static partial class HuntTests
 
     internal static async Task HunterMeleeClosesAndFacesBeforeCastingAsync()
     {
+        foreach (var reachSetting in new[]{2.5,3.5,4.2})
         foreach (var mode in Enum.GetValues<HuntMode>())
         foreach (var pathBlocked in new[] { false, true })
         {
@@ -408,25 +409,25 @@ internal static partial class HuntTests
                 Direct = (_, _) => false,
                 Near = (start, goal, reach) =>
                 {
-                    Check(goal == target && reach == 2.5, "近战只为当前锁定目标规划到 2.5 米内的路线。");
+                    Check(goal == target && reach == reachSetting, "近战按账号设定的距离接近锁定目标。");
                     return pathBlocked ? null : GroundRoute(start, goal) with { Waypoints = [corner, goal] };
                 }
             };
-            var bot = FreeBot(game, clock, nav, HunterMeleeSettings(mode));
+            var bot = FreeBot(game, clock, nav, HunterMeleeSettings(mode) with { MeleeReach=reachSetting });
             SetMeleeTestTarget(game, Guid.NewGuid(), target, openingInRange: false);
             game.FollowMovement = async (walk, keepMoving, token) =>
             {
                 HuntRoutePoint[] expected = pathBlocked ? [target] : [corner, target];
                 Check(walk.PreciseNavigation && walk.Route.Points.SequenceEqual(expected),
                     $"{mode} 有 A* 路线时沿航点贴近，无路时直线贴近同一目标。");
-                game.World = game.World with { Position = Position(new(3.4m, 0, 0)) };
-                Check(await keepMoving(game.World, token), "即使近战技能快照已经可用，距怪 2.6 米时仍接近。");
-                game.World = game.World with { Position = Position(new(3.5m, 0, 0)) };
-                Check(!await keepMoving(game.World, token), "达到 2.5 米时先停止接近。");
+                game.World = game.World with { Position = Position(new(5.9m-(decimal)reachSetting, 0, 0)) };
+                Check(await keepMoving(game.World, token), "离设定距离还差 0.1 码时继续接近。");
+                game.World = game.World with { Position = Position(new(6m-(decimal)reachSetting, 0, 0)) };
+                Check(!await keepMoving(game.World, token), "达到设定距离时停止接近。");
                 return HuntMove.Interrupted;
             };
             await bot.TickAsync(default);
-            Check(nav.StartCalls == 1 && game.Faces == 0 && game.Spells.Count == 0,
+            Check(nav.StartCalls == 1 && game.Moves.Single().CombatApproach && game.Faces == 0 && game.Spells.Count == 0,
                 $"{mode} 六米时先贴近，移动期间不放技能。");
 
             game.FollowMovement = null;
@@ -437,16 +438,16 @@ internal static partial class HuntTests
             game.FaceOutcome = HuntMove.Arrived;
             game.OnFace = () => game.World = game.World with { Target = game.World.Target with { Position = new(6.3m, 0, 0) } };
             await bot.TickAsync(default);
-            Check(game.Faces == 2 && game.Spells.Count == 0, "转向期间怪走出 2.5 米时不发键。");
-            game.World = game.World with { Target = game.World.Target with { Position = new(3.7m, 0, 0) } };
-            game.OnFace = () => game.World = game.World with { Target = game.World.Target with { Position = new(3.3m, 0, 0) } };
+            Check(game.Faces == 2 && game.Spells.Count == 0, "转向期间怪走出近战距离时不发键。");
+            game.World = game.World with { Target = game.World.Target with { Position = new(6.2m-(decimal)reachSetting, 0, 0) } };
+            game.OnFace = () => game.World = game.World with { Target = game.World.Target with { Position = new(5.8m-(decimal)reachSetting, 0, 0) } };
             await bot.TickAsync(default);
             Check(game.Faces == 3 && game.Spells.Count == 0, "贴脸目标绕到背后，即使位移不到半米也要重新转向。");
             game.World = game.World with { Target = game.World.Target with { Position = target } };
             game.OnFace = null;
             await bot.TickAsync(default);
             Check(game.Moves.Count == 1 && game.Faces == 4 && game.Spells.SequenceEqual([RaptorStrike]),
-                "远程起手射程不足，进入 2.5 米后复核朝向并释放近战技能。");
+                "远程起手射程不足，进入近战距离后复核朝向并释放近战技能。");
 
             clock.Advance(100);
             game.FaceOutcome = HuntMove.Blocked;

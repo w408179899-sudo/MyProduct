@@ -38,7 +38,7 @@ internal enum SkillReadiness
     InsufficientResources, NoBinding, RangeUnavailable, OutsideSkillRange, ReadIncomplete,
     Casting, Channeling, GlobalCooldown, WaitingForConfirmation, AlreadyReleased, RetryDelay,
     TargetOrFacingRecheck, SnapshotUnavailable, SessionChanged, TargetChanged, BindingChanged, OutsideAllowedSkills,
-    ActionBarPageChanged, PlayerOutOfCombat, SummonLimitReached
+    ActionBarPageChanged, PlayerOutOfCombat, SummonLimitReached, TargetFacingUnknown, NotBehind
 }
 
 internal readonly record struct SkillCooldown(uint SpellId, uint Start, uint Duration, uint Category, uint CategoryStart,
@@ -98,6 +98,10 @@ internal sealed record SkillCombatFrame(
         ImmutableDictionary<uint, SkillReadiness>.Empty;
     internal HunterRange? HunterRange { get; init; }
     internal ImmutableDictionary<uint, HunterRange> ShotRanges { get; init; } = ImmutableDictionary<uint, HunterRange>.Empty;
+    // Angle from the target's forward direction to the player. Leave a margin at the flank.
+    internal float? TargetAspect { get; init; }
+    internal bool CanBackstab => TargetAspect is >= 100 and <= 180 && TargetDistance is > 0 && TargetDistance <= MeleeReach;
+    internal float MeleeReach { get; init; } = (float)HunterCombatDistance.DefaultMeleeReach;
     internal float? MeleeDistance { get; init; }
     internal float? TargetDistance { get; init; }
     internal ImmutableDictionary<uint, RangedSkillStatus> RangedReadiness { get; init; } =
@@ -116,7 +120,7 @@ internal sealed record SkillCombatFrame(
         CanFight && !Busy ? OpeningSkills.GetValueOrDefault(spellId).Key : null;
     internal SkillReadiness MeleeUnavailableReason(uint spellId) => MeleeReadiness.GetValueOrDefault(spellId) switch
     {
-        SkillReadiness.Ready when MeleeDistance > HunterCombatDistance.MeleeReach => SkillReadiness.OutsideMeleeReach,
+        SkillReadiness.Ready when MeleeDistance > MeleeReach => SkillReadiness.OutsideMeleeReach,
         SkillReadiness.Ready => SkillReadiness.NotReady,
         var reason => reason
     };

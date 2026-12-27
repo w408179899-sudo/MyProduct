@@ -1,4 +1,5 @@
 using Wow.Application.Hunting;
+using Wow.Application.Paths;
 using Wow.Core.Accounts;
 using Wow.Core.Diagnostics;
 using Wow.Core.Hunting;
@@ -182,6 +183,52 @@ internal static partial class HuntTests
         reader.RecoveryUi = final;
         Check(await game.TryAdvanceSpiritHealerAsync(world, healer, SpiritHealerProgress.WarningAccepted, limit.Token) == SpiritHealerProgress.ResurrectionRequested &&
             input.LeftButtons.SequenceEqual(["down", "up", "down", "up", "down", "up"]), "同一按钮切换到最终确认后重新复核并点击。");
+    }
+
+    internal static void SmoothCorpseApproach()
+    {
+        NavigationBundleTests.WithHuntPlatforms([(0,360,0,40,7)], (directory,cache) =>
+        {
+            var start=new RoutePosition(34,new(-342,-20,7),DateTimeOffset.UnixEpoch);
+            var corpse=start with {Point=new(-10,-20,7)};
+            foreach(var enabled in new[]{false,true})
+            {
+                using var nav=new DmaHuntNavigation(()=>directory,null,new(),cache,NoOpAppLogger.Instance)
+                    {SmoothNavigation=enabled};
+                var game=new Fake { World=GhostAtCorpse() with {Position=start,Corpse=corpse} };
+                var interrupted=false;
+                game.FollowMovement=async (walk,keep,ct)=>
+                {
+                    Check((walk.SmoothGround!=null)==enabled,"corpse probe must respect smooth navigation");
+                    Check(await keep(game.World,ct),"continue toward corpse");
+                    game.World=game.World with {Position=corpse with {Point=new(-14,-20,7)}};
+                    interrupted=!await keep(game.World,ct);
+                    return HuntMove.Interrupted;
+                };
+                var bot=new HuntController(Settings with {SmoothNavigation=enabled},game,
+                    NoOpAppLogger.Instance,[],[],new Clock(),nav);
+                bot.TickAsync(default).GetAwaiter().GetResult();
+                Check(game.Moves.Count==1 && interrupted,"reclaim button interrupts corpse walk");
+                if(!enabled) continue;
+                var route=nav.PlanCorpseApproach(start,corpse.Point,2,8,[],default)!;
+                Check((route with {JumpWaypoints=[0]}).ToWalkRequest().SmoothGround==null,
+                    "jump must not use ordinary probe");
+                // Insert intermediate points on the same verified mesh for the input simulation.
+                var request=(route with {Waypoints=[new(-334,-20,7),new(-326,-20,7),new(-318,-20,7)]}).ToWalkRequest();
+                var input=new RouteExecutionTests.SimulatedInput(0,10);
+                var x=start.Point.X;
+                using var limit=new CancellationTokenSource(TimeSpan.FromSeconds(5));
+                new RouteFollower(_=>
+                {
+                    if(input.Walking) x+=.4m;
+                    var now=DateTimeOffset.UtcNow;
+                    return Task.FromResult(new RouteFollowPose(new(34,new(x,-20,7),now),
+                        new(input.Yaw,input.Pitch,now),false));
+                },input,dragOptions:new(PathPollMs:1)).ExecuteAsync(request,limit.Token).GetAwaiter().GetResult();
+                Check(input.Starts==1 && !input.Walking && !input.Right && Math.Abs(x+318)<1,
+                    "corpse walk crosses ordinary waypoints without releasing W");
+            }
+        });
     }
 
     internal static void CorpseSearchWidensToReachableGround()

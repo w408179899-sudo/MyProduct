@@ -28,6 +28,7 @@ internal sealed partial class WowSkillReader(WowReadOnlyVmm vmm, bool contest = 
     private uint[] _sliceIds = [];
     private bool _hunterAttack;
     private bool _watchTargetCast;
+    private HashSet<uint> _rearSkills=[];
     private HashSet<uint> _chaseUtilities = [];
     private HashSet<uint> _effectUtilities = [];
     private uint[] _configured = [];
@@ -74,6 +75,8 @@ internal sealed partial class WowSkillReader(WowReadOnlyVmm vmm, bool contest = 
             .Select(s => s.SpellId).ToHashSet() ?? [];
         _effectUtilities = RogueSkills?.Priority.Where(s => RoguePlanner.Identify(s) is RogueAction.Escape or RogueAction.Expose)
             .Select(s => s.SpellId).ToHashSet() ?? [];
+        _rearSkills=settings.Priority.Concat(settings.Opening)
+            .Where(skill=>RoguePlanner.Identify(skill)==RogueAction.Backstab).Select(s=>s.SpellId).ToHashSet();
         _watchTargetCast = RogueSkills?.Priority.Any(s => RoguePlanner.Identify(s) is RogueAction.Kick or RogueAction.Gouge) == true;
         _sliceIds = RogueSkills?.Priority.Where(skill => RoguePlanner.Identify(skill) == RogueAction.Slice)
             .Select(skill => skill.SpellId).ToArray() ?? [];
@@ -303,7 +306,7 @@ internal sealed partial class WowSkillReader(WowReadOnlyVmm vmm, bool contest = 
         var units = _units.Read(session, token, contest, _huntSession == session ? _hunt : null,
             _huntSession == session ? _petCombat : null, RogueSkills is not null ? now : null, _sliceIds,
             verifyEffects || _effectUtilities.Count > 0 || RecordCombatDetails && _huntSession == session ? now : null,
-            inputSpellId is null, _watchTargetCast, verifyEffects);
+            inputSpellId is null, _watchTargetCast, verifyEffects, _rearSkills.Count!=0);
         var cooldowns = ReadCooldowns(token);
         var page = default((int Page, bool Special));
         byte[] requirements = [], resources = [];
@@ -391,7 +394,7 @@ internal sealed partial class WowSkillReader(WowReadOnlyVmm vmm, bool contest = 
                 if (checkOpeningRange && !hotkeyInRange.HasValue) rangeVerified = false;
                 if (hunterShot && !rangeVerified) checkShot = true;
                 actions.Add(new(id, melee, slots, range, rangeVerified, opening, alsoRanged, hotkeyInRange, checkShot, checkOpeningRange)
-                { ChaseUtility = _chaseUtilities.Contains(id) });
+                { ChaseUtility = _chaseUtilities.Contains(id), RequiresRear = _rearSkills.Contains(id) });
             }
             Require(ReadPage() == page, "战斗动作页在读取期间变化。");
             if (difficulty is { } before)

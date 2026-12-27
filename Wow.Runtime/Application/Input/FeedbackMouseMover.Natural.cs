@@ -8,6 +8,7 @@ namespace Wow.Application.Input;
 public sealed partial class FeedbackMouseMover
 {
     private double TickMs => Motion.Tick / 10d;
+    internal bool SegmentNaturalMotion { get; init; }
     internal bool AuctionWindowFeedback { get; init; }
     private sealed record PointerSample(Point Position, double At, double LastMiss);
 
@@ -25,6 +26,11 @@ public sealed partial class FeedbackMouseMover
     private async Task MoveNaturallyAsync(CursorSnapshot origin, Point target, Func<Point, bool> arrived, MotionMetrics stats,
         CancellationToken token, bool reaimed = false)
     {
+        if (SegmentNaturalMotion)
+        {
+            await MoveInArcsAsync(origin, target, arrived, stats, token).ConfigureAwait(false);
+            return;
+        }
         var bounds = origin.Bounds;
         var path = new NaturalPath(origin.Position, target, bounds, AuctionWindowFeedback, Motion);
         stats.Stage = "trajectory";
@@ -171,6 +177,78 @@ public sealed partial class FeedbackMouseMover
         }
         if (final.Bounds != bounds || !arrived(final.Position))
             throw new MouseMovementTimeoutException("自然移动结束时光标位置已变化。");
+    }
+
+    // Static UI targets only. Re-anchor every arc to a published cursor reading.
+    private async Task MoveInArcsAsync(CursorSnapshot origin, Point target, Func<Point, bool> arrived,
+        MotionMetrics stats, CancellationToken token)
+    {
+        var position = origin.Position;
+        async Task<Point> ObserveAsync()
+        {
+            var sample = await ReadAsync(target, stats, token).ConfigureAwait(false);
+            if (sample.Bounds != origin.Bounds || !origin.Bounds.Contains(sample.Position))
+            {
+                stats.ReadFailure = "surface_changed";
+                throw new MouseMovementTimeoutException("鼠标移动期间视口已变化。");
+            }
+            return sample.Position;
+        }
+
+        for (var pass = 0; ; pass++)
+        {
+            token.ThrowIfCancellationRequested();
+            if (arrived(position))
+            {
+                stats.Stage = "final_read";
+                await Task.Delay(Motion.StableMs, token).ConfigureAwait(false);
+                position = await ObserveAsync().ConfigureAwait(false);
+                if (arrived(position)) return;
+            }
+            if (pass > 0) stats.Corrections++;
+            stats.BeginBatch();
+            stats.Stage = "trajectory";
+            var dx = target.X - position.X;
+            var dy = target.Y - position.Y;
+            var distance = Math.Sqrt(dx * dx + dy * dy);
+            var fraction = distance <= 64 ? 1 : Math.Min(.85, 400 / distance);
+            var end = new Point(position.X + (int)Math.Round(dx * fraction),
+                position.Y + (int)Math.Round(dy * fraction));
+            var path = new NaturalPath(position, end, origin.Bounds, false, Motion);
+            stats.PlannedMs = (stats.PlannedMs ?? 0) + path.Duration;
+            var projected = position;
+            var clock = Stopwatch.StartNew();
+            while (projected != end)
+            {
+                token.ThrowIfCancellationRequested();
+                var now = clock.Elapsed.TotalMilliseconds;
+                var (x, y) = path.At(now);
+                var step = BoundedStep(Motion.Step, origin.Bounds, projected, x - projected.X, y - projected.Y);
+                if (!step.IsEmpty)
+                {
+                    OperationResult result;
+                    using (stats.Send(step.X, step.Y))
+                        result = await _input.MoveMouseRelativeAsync(step.X, step.Y, token)
+                            .WaitAsync(token).ConfigureAwait(false);
+                    CheckMove(result, stats);
+                    projected.Offset(step);
+                }
+                while (clock.Elapsed.TotalMilliseconds - now < TickMs) Thread.SpinWait(20);
+            }
+            stats.Stage = "wait_cursor";
+            await Task.Delay(Motion.SettleMs, token).ConfigureAwait(false);
+            var previous = position;
+            var waiting = Stopwatch.StartNew();
+            position = await ObserveAsync().ConfigureAwait(false);
+            // A stationary observation may predate the commands. Never repeat a whole arc blindly.
+            while (previous == position)
+            {
+                if (waiting.ElapsedMilliseconds >= Motion.WaitMs)
+                    throw new MouseMovementTimeoutException("自然移动等待光标变化超时。");
+                await Task.Delay(Motion.RetryMs, token).ConfigureAwait(false);
+                position = await ObserveAsync().ConfigureAwait(false);
+            }
+        }
     }
 
     private static int Limited(double delta, int limit) => (int)Math.Clamp(Math.Round(delta), -limit, limit);

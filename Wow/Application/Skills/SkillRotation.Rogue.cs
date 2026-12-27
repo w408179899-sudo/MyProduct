@@ -52,7 +52,7 @@ internal sealed partial class SkillRotation
                     frame.Effects?.Target?.Any(a => a.SpellId == pending.Decision.SpellId) == true,
                 RogueAction.Attack => frame.Attack is { Mode: > 0 },
                 RogueAction.Expose => current.Points < old.Points,
-                RogueAction.Build => current.Points > old.Points,
+                RogueAction.Build or RogueAction.Backstab => current.Points > old.Points,
                 RogueAction.Finish => current.Points < old.Points,
                 RogueAction.Slice => current.SliceActive && current.Points < old.Points,
                 _ => frame.RangedUnavailableReason(pending.Decision.SpellId) == SkillReadiness.Cooldown ||
@@ -63,7 +63,7 @@ internal sealed partial class SkillRotation
                 // Utility casts may have no combo-point change and can go on long cooldown.
                 if (newer && pending.Decision.Action is (RogueAction.Gouge or RogueAction.Attack or
                     RogueAction.Kick or RogueAction.Escape or RogueAction.Evade or RogueAction.Sprint or
-                    RogueAction.Expose or RogueAction.Unknown) &&
+                    RogueAction.Expose or RogueAction.Unknown or RogueAction.Backstab) &&
                     unchecked((int)(frame.GameTick - previous.GameTick)) >= 1800)
                 {
                     Learning?.Feedback(frame, pending.Decision.SpellId, "no_effect");
@@ -184,6 +184,7 @@ internal sealed partial class SkillRotation
             ["spellId"] = decision.SpellId, ["reason"] = decision.Reason, ["skipped"] = decision.Skipped,
             ["elapsedMs"] = sent.HasValue ? _clock.GetElapsedTime(sent.Value).TotalMilliseconds : null
         };
+        if (frame.TargetAspect is { } angle) fields["targetAspect"]=angle;
         if (decision.Preference is { } preference) fields["preference"] = preference;
         logger.Info("skill.rogue.decision", fields);
     }

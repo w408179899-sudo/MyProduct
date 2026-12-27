@@ -110,8 +110,12 @@ internal static partial class HuntTests
             await controller.TickAsync(default);
 
             game.World = game.World with { Target = NoTarget };
-            game.Monsters = new(Scope, [other]);
-            game.CurrentMonsterRead = _ => Task.FromResult<HuntMonsters?>(null);
+            // Keep the session survey available for danger checks. An unresolved contact
+            // confirms neither a selectable enemy nor the disappearance of the original.
+            game.Monsters = new(Scope, [other])
+            {
+                Contacts = [new(original.Id, original.Position!.Value, null)]
+            };
             game.Loot = LootFrame(original.Id, Start, null) with { Selected = Guid.Empty };
             if (lookupTimesOut)
                 game.LootRead = (id, _) => Task.FromException<HuntLoot>(new HuntSnapshotTimeoutException("hunt.loot", id));

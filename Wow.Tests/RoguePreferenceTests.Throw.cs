@@ -234,7 +234,12 @@ internal static partial class RoguePreferenceTests
             session.Propose(frame,plan with { SelectionMode=SkillSelectionMode.Manual },Eager).Advice == null &&
             session.Propose(frame,plan with { Disabled=[skill] },Eager).Advice == null, "automatic utility only");
         var lost = frame with { RangedReadiness=frame.RangedReadiness.SetItem(id,new(SkillReadiness.Ready,2)) };
-        foreach (var invalid in new[] { lost, frame with { PlayerHealth=new(50,100) },
+        var free = lost with { PlayerHealth=new(50,100), TargetDistance=12,
+            Rogue=frame.Rogue! with { Points=2, Health=10, Energy=20 } };
+        var advice = session.Propose(free,plan,Eager);
+        Check(advice.Advice is { UtilityTrial:true } &&
+            RoguePlanner.Choose(free,plan.Priority,plan.Rogue,advice).SpellId==id,"ready utility without range proof or builder");
+        foreach (var invalid in new[] { frame with { GlobalCooldown=true },
             frame with { GameTick=601 }, frame with { Target=Guid.NewGuid() },
             frame with { RangedReadiness=frame.RangedReadiness.SetItem(id,new(SkillReadiness.Cooldown,2)) } })
             Check(RoguePlanner.Choose(invalid,plan.Priority,plan.Rogue,trial).SpellId != id,"unsafe trial");
@@ -242,6 +247,11 @@ internal static partial class RoguePreferenceTests
             new BattleTime(),owner:frame.Session);
         success.Attach("test",0,new CombatProgress().Save(new CombatEvolution(1)),false);
         success.Survey(world,[monster]);
+        success.Begin(world,monster,false);
+        success.RogueStep(frame,plan,Eager,RoguePlanner.Choose(frame,plan.Priority,plan.Rogue,trial),false);
+        success.RogueStep(frame,plan,Eager,RoguePlanner.Choose(frame,plan.Priority,plan.Rogue,trial),false);
+        Check(success.Propose(frame,plan,Eager).Advice?.UtilityTrial!=true,"blocked utility must yield to rotation");
+        success.End("interrupted");
         success.Begin(world,monster,false);
         success.CheckReceipt(frame,true);
         success.RogueStep(frame,plan,Eager,RoguePlanner.Choose(frame,plan.Priority,plan.Rogue,trial),true);
@@ -255,16 +265,21 @@ internal static partial class RoguePreferenceTests
         var rotation = new SkillRotation(plan,new DmaHuntSession(provider,keys,keys),NoOpAppLogger.Instance,
             huntOpening:true) { CombatStyle=Eager, Learning=session };
         var published = await provider.ReadAsync(default);
-        reader.Frame = lost with { GameTick=101 };
+        reader.Frame = lost with { GameTick=101, Target=Guid.NewGuid() };
         await rotation.TickAsync(published,default);
         Check(keys.Keys.Count==0,"trial lost targeting before dispatch");
-        reader.Frame = frame with { GameTick=102 };
+        reader.Frame = lost with { GameTick=102 };
         await rotation.TickAsync(await provider.ReadAsync(default),default);
         Check(keys.Keys.SequenceEqual(["D7"]),"trial can preempt a builder");
         reader.Frame = frame with { GameTick=2000 };
         await rotation.TickAsync(await provider.ReadAsync(default),default);
         Check(session.GuardUtility(frame,Eager).SpentUtility?.Contains(id)==true &&
             session.Propose(frame,plan,Eager).Advice==null,"no repeat after missing feedback");
+        session.End();
+        session.Survey(world,[monster]);
+        session.Begin(world,monster,false);
+        Check(session.GuardUtility(lost,Eager).SpentUtility==null &&
+            session.Propose(lost,plan,Eager).Advice is { UtilityTrial:true },"retry next battle after missing feedback");
     }
 
     private static async Task ThrowGapAsync(AccountSkillSettings rules, SkillCombatFrame melee)

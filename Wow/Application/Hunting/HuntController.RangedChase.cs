@@ -6,9 +6,29 @@ namespace Wow.Application.Hunting;
 
 internal sealed partial class HuntController
 {
+    private static readonly TimeSpan FacingScanInterval = TimeSpan.FromMilliseconds(160);
+
     private Task<HuntMove> FaceMonsterAsync(HuntWorld frame, HuntRoutePoint target,
-        Func<HuntWorld, CancellationToken, Task<bool>> keepFacing, CancellationToken token) =>
-        game.FaceAsync(frame, target, keepFacing, token, combatYawTolerance: (double)settings.CombatYawTolerance);
+        Func<HuntWorld, CancellationToken, Task<bool>> keepFacing, CancellationToken token,
+        Func<HuntRoutePoint>? currentAim = null) =>
+        game.FaceAsync(frame, target, keepFacing, token, combatYawTolerance: (double)settings.CombatYawTolerance,
+            currentAim: currentAim);
+
+    private Task<HuntMove> FaceLockedMonsterAsync(HuntWorld frame, HuntRoutePoint target,
+        Func<HuntWorld, CancellationToken, Task<bool>> keepFacing, CancellationToken token)
+    {
+        var aim = target;
+        return FaceMonsterAsync(frame, target, UpdateAsync, token, () => aim);
+
+        async Task<bool> UpdateAsync(HuntWorld next, CancellationToken cancellation)
+        {
+            if (next.Session != frame.Session || next.Life != HuntLife.Alive || next.Target.Id != frame.Target.Id ||
+                next.Target is not { Eligible: true, Health: > 0, BlockedByClaim: false, Position: { } latest } ||
+                !await keepFacing(next, cancellation).ConfigureAwait(false)) return false;
+            aim = latest;
+            return true;
+        }
+    }
 
     private bool _reachedRangedStopDistance;
     private AttackSight? _lastAttackSight;
@@ -52,16 +72,16 @@ internal sealed partial class HuntController
             return "combat_changed";
         if (!_skills.CheckOpeningThrowLimit(combat)) return null;
         if (_skills.RogueMeleePhase(combat))
-            return frame.TargetDistance > HunterCombatDistance.MeleeReach ? null : "rogue_melee_distance";
+            return frame.TargetDistance > settings.MeleeReach ? null : "rogue_melee_distance";
         if (combat.Busy) return "combat_changed";
         var sight = AttackLine(frame, token);
         if (sight != AttackSight.Clear) return sight == AttackSight.Unavailable ? "geometry_unavailable" : null;
         if (await HunterHasNoArrowsAsync(frame, token).ConfigureAwait(false))
-            return frame.TargetDistance > HunterCombatDistance.MeleeReach ? null : "melee_distance";
+            return frame.TargetDistance > settings.MeleeReach ? null : "melee_distance";
         if (combat.HunterRange == HunterRange.TooFar) return null;
         if (combat.HunterRange == HunterRange.Pending) return "range_pending";
         if (EnteredHunterMeleeRange(combat))
-            return frame.TargetDistance > HunterCombatDistance.MeleeReach ? null : "cast_distance";
+            return frame.TargetDistance > settings.MeleeReach ? null : "cast_distance";
         if (_skills.OpeningApproachRange(combat) is > 0) return null;
         if (_skills.OpeningThrowPending) return "cast_distance";
         var ranged = RangedCombatFrame(combat);
@@ -90,7 +110,7 @@ internal sealed partial class HuntController
         // Stop moving before attempting a throw. The normal controller rechecks the next frame.
         if (ConsiderPursuitThrow(frame, combat, inRange)) return "rogue_finishing_throw";
         if (_skills.RogueMeleePhase(combat))
-            return frame.TargetDistance > HunterCombatDistance.MeleeReach ? null : "rogue_melee_distance";
+            return frame.TargetDistance > settings.MeleeReach ? null : "rogue_melee_distance";
         if (EnteredHunterMeleeRange(combat)) return "melee_distance";
         if (await HunterHasNoArrowsAsync(frame, token).ConfigureAwait(false)) return "arrows_depleted";
 

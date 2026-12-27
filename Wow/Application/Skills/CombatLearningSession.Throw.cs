@@ -35,13 +35,13 @@ internal sealed class RogueFlight
             current.Health > prior.Health || unchecked((int)(current.Tick - prior.Tick)) > 1800)
         {
             _last = current;
-            _near = current.Distance <= HunterCombatDistance.MeleeReach ? current.Tick : null;
+            _near = current.Distance <= combat.MeleeReach ? current.Tick : null;
             _outward = 0;
             return false;
         }
         var elapsed = unchecked((int)(current.Tick - prior.Tick));
         if (elapsed < 70) return false;
-        if (current.Distance <= HunterCombatDistance.MeleeReach) _near = current.Tick;
+        if (current.Distance <= combat.MeleeReach) _near = current.Tick;
         var motion = PathRecordingBuffer.Distance(prior.Monster, target);
         var outward = PathRecordingBuffer.Distance(prior.Player, target) - prior.Distance;
         var opening = current.Distance - prior.Distance;
@@ -53,7 +53,7 @@ internal sealed class RogueFlight
             Speed is >= .75 and <= 16 && Math.Abs(target.Z - prior.Monster.Z) <= 2)
             _outward++;
         else _outward = 0;
-        return _outward >= 2 && current.Distance > HunterCombatDistance.MeleeReach &&
+        return _outward >= 2 && current.Distance > combat.MeleeReach &&
             _near is { } close && unchecked(current.Tick - close) <= 9000 &&
             current.Health <= state.MaximumHealth / 3;
     }
@@ -93,7 +93,7 @@ internal sealed partial class CombatLearningSession
         if (_openingCompared || !Matches(combat) || _exclusion is not null || _classId != 4 ||
             world.Session != combat.Session || world.Target.Id != combat.Target ||
             world.Life != HuntLife.Alive || !world.Target.Eligible || world.PlayerCastingOrChanneling ||
-            world.TargetDistance is not > HunterCombatDistance.MeleeReach || world.Target.BlockedByClaim ||
+            !(world.TargetDistance > combat.MeleeReach) || world.Target.BlockedByClaim ||
             combat.Rogue is not { Health: > 0 } target || world.Target.Health != target.Health) return false;
         _openingCompared = true;
         RecordPublishedCombat(combat, style);
@@ -139,7 +139,7 @@ internal sealed partial class CombatLearningSession
                 _timeline.PursuitMs += elapsed;
                 _timeline.PursuitYards += moved;
             }
-            _tracking = distance > HunterCombatDistance.MeleeReach ? (combat.GameTick, world.Position.Point) : null;
+            _tracking = distance > combat.MeleeReach ? (combat.GameTick, world.Position.Point) : null;
         }
         if (_moving is { } movement && unchecked((int)(combat.GameTick - movement.Tick)) > 0 &&
             PathRecordingBuffer.Distance(movement.Player, aim) > distance + .25)
@@ -150,7 +150,7 @@ internal sealed partial class CombatLearningSession
         var escaping = _flight.Observe(world, combat);
         var canShoot = clear && ready && style.Enabled && style.Opener > 0 &&
             world.Life == HuntLife.Alive && world.Target.Eligible && world.Target.Health == target.Health &&
-            distance > HunterCombatDistance.MeleeReach &&
+            distance > combat.MeleeReach &&
             !world.Target.BlockedByClaim && !world.PlayerCastingOrChanneling && _exclusion is null;
         if (_finishing is { } pending)
         {

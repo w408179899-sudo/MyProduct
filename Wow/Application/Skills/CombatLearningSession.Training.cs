@@ -67,7 +67,7 @@ internal sealed partial class CombatLearningSession
             r?.MaximumHealth ?? f.EnemyHealth?.Maximum,
             r is null ? f.ObservedPower : new CombatPower(3,r.Energy,r.Maximum),r?.Points,
             f.CastingSpell,f.ChannelSpell,f.GlobalCooldown,
-            distance is >=0 && float.IsFinite(distance.Value) ? distance : null,index);
+            distance is >=0 && float.IsFinite(distance.Value) ? distance : null,index) {TargetAspect=f.TargetAspect};
     }
 
     private void CaptureInput(SkillCombatFrame frame,CombatStep step)

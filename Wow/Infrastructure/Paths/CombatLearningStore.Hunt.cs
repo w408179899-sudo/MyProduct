@@ -70,7 +70,7 @@ internal sealed partial class CombatLearningStore
                 int rejected = 0;
                 try
                 {
-                    db ??= Open();
+                    db ??= Open(timeoutSeconds:5);
                     foreach (var role in batch.Select(x=>x.Role).Distinct())
                     {
                         if (origins.ContainsKey(role)) continue;
@@ -81,13 +81,8 @@ internal sealed partial class CombatLearningStore
                         origins.Add(role,origin);
                     }
 
-                    using var tx = db.BeginTransaction();
-                    using var cmd = db.CreateCommand();
-                    cmd.Transaction = tx;
-                    cmd.CommandText = "INSERT INTO HuntFrames(Scope,At,Data) VALUES($scope,$at,$data)";
-                    var scope = cmd.Parameters.Add("$scope", SqliteType.Text);
-                    var at = cmd.Parameters.Add("$at", SqliteType.Integer);
-                    var data = cmd.Parameters.Add("$data", SqliteType.Blob);
+                    // Compress before acquiring the SQLite writer lock shared by all workers.
+                    var ready = new List<(string Scope, long At, byte[] Data)>(batch.Count);
                     foreach (var item in batch)
                     {
                         byte[] packed;
@@ -101,9 +96,20 @@ internal sealed partial class CombatLearningStore
                             Interlocked.Increment(ref _lostFrames);
                             continue;
                         }
+                        ready.Add((item.Scope,item.Frame.At,packed));
+                    }
+                    using var tx = db.BeginTransaction();
+                    using var cmd = db.CreateCommand();
+                    cmd.Transaction = tx;
+                    cmd.CommandText = "INSERT INTO HuntFrames(Scope,At,Data) VALUES($scope,$at,$data)";
+                    var scope = cmd.Parameters.Add("$scope", SqliteType.Text);
+                    var at = cmd.Parameters.Add("$at", SqliteType.Integer);
+                    var data = cmd.Parameters.Add("$data", SqliteType.Blob);
+                    foreach (var item in ready)
+                    {
                         scope.Value = item.Scope;
-                        at.Value = item.Frame.At;
-                        data.Value = packed;
+                        at.Value = item.At;
+                        data.Value = item.Data;
                         cmd.ExecuteNonQuery();
                     }
                     var now = DateTimeOffset.UtcNow;

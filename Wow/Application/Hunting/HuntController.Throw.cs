@@ -26,7 +26,7 @@ internal sealed partial class HuntController
     {
         if (learning is null || !learning.TakePursuitThrow(combat, out var gapTick)) return;
         SetState(HuntState.Fight);
-        var faced = await FaceMonsterAsync(frame, position, (current, _) =>
+        var faced = await FaceLockedMonsterAsync(frame, position, (current, _) =>
             Task.FromResult(StillValid(current)), token).ConfigureAwait(false);
         if (faced == HuntMove.Died) await BeginRecoveryAsync(token).ConfigureAwait(false);
         if (faced == HuntMove.Arrived)
@@ -44,7 +44,7 @@ internal sealed partial class HuntController
             TryGetCombatTarget(current, combat, out var aim) && !current.Target.BlockedByClaim &&
             current.Target.Health == combat.Rogue?.Health && !current.PlayerCastingOrChanneling &&
             current.PlayerHealth is { Maximum: > 0 } hp && !hp.Below(75) &&
-            current.TargetDistance > HunterCombatDistance.MeleeReach &&
+            current.TargetDistance > settings.MeleeReach &&
             current.TargetDistance >= frame.TargetDistance - .75 && WithinAttackDistance(current) &&
             InsideHuntArea(current, aim) && RouteFollower.Distance(aim, position) < 3;
     }

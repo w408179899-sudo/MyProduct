@@ -6,6 +6,8 @@ using Wow.Core.Hunting;
 using Wow.Application.Scheduling;
 using Wow.Core.Accounts;
 using Wow.Core.Diagnostics;
+using Wow.Core.Hardware;
+using Wow.Infrastructure.Hardware;
 
 namespace Wow.Tests;
 
@@ -478,6 +480,47 @@ internal static class DailyScheduleRunnerTests
         finally { root.Delete(recursive: true); }
     }
 
+    public static async Task ManualStopReleasesScheduledLoginAsync()
+    {
+        var root = Directory.CreateTempSubdirectory("wow-stop-login-");
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(8));
+        try
+        {
+            var token = deadline.Token;
+            var clock = new TestClock("2026-11-29T08:00:00+08:00");
+            var runtime = new Runtime { FailNextLogin = true };
+            var profile = new AccountProfile(Guid.NewGuid(), "fixture", "", null)
+                { Schedule = new DailyScheduleSettings { OnlineEnabled = true } };
+            var schedules = new AccountWorkerSchedules(root.FullName, runtime, runtime, NoOpAppLogger.Instance, clock);
+            await schedules.TickAsync([profile], token);
+            Require(schedules.HasPendingWork(profile.Id), "Retry must offer Stop even without a worker.");
+            var guard = new DeviceProbeGuard(Path.Combine(root.FullName, "leases.json"),
+                @"Local\WOWwow.Tests.Login." + Guid.NewGuid(), sharedRoadhogLocks: false);
+            var binding = new HardwareProfile(Guid.NewGuid(), "sample", "usb-1", "instance", "fixture",
+                "fpga://devindex=4", new("127.0.0.1", 1, "00000000"));
+            var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            runtime.Login = ct => guard.UseDmaLeaseAsync(binding, root.FullName, async leased =>
+            {
+                entered.SetResult();
+                await Task.Delay(Timeout.InfiniteTimeSpan, leased);
+                return true;
+            }, ct);
+            clock.Set("2026-11-29T08:01:00+08:00");
+            var login = schedules.TickAsync([profile], token);
+            await entered.Task.WaitAsync(token);
+            Require(schedules.HasPendingWork(profile.Id) && (await guard.ReadDmaOccupancyAsync(token)).Any(),
+                "An active login holding DMA must offer Stop.");
+            await schedules.ManualAsync(profile, false, token);
+            Require(!(await guard.ReadDmaOccupancyAsync(token)).Any(), "Stop returned before DMA release.");
+            await login;
+            clock.Set("2026-11-29T08:03:00+08:00");
+            await schedules.TickAsync([profile], token);
+            Require(!schedules.HasPendingWork(profile.Id) && runtime.Lifecycle.SequenceEqual(["login", "login", "stop"]),
+                "Stop must cancel the retry and keep the device free.");
+        }
+        finally { deadline.Cancel(); root.Delete(true); }
+    }
+
     public static async Task ManualStopPersistsUntilNextWindowAsync()
     {
         var root = Directory.CreateTempSubdirectory("wow-daily-pause-");
@@ -622,6 +665,7 @@ internal static class DailyScheduleRunnerTests
         public List<string> Actions { get; } = [];
         public List<string> Lifecycle { get; } = [];
         public bool FailNextLogin { get; set; }
+        public Func<CancellationToken, Task>? Login { get; set; }
         public AccountRunStats? Resumed { get; private set; }
         public int ScheduledStarts { get; private set; }
         public AccountWorkerView Get(Guid id) => new("fixture", Started: DateTimeOffset.UnixEpoch,
@@ -640,6 +684,7 @@ internal static class DailyScheduleRunnerTests
         public Task LoginAsync(Guid id, CancellationToken token)
         {
             Lifecycle.Add("login");
+            if (Login is not null) return Login(token);
             if (!FailNextLogin) return Task.CompletedTask;
             FailNextLogin = false;
             throw new IOException("Fixture login failed.");

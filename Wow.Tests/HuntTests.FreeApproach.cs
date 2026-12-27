@@ -231,8 +231,8 @@ internal static partial class HuntTests
                 Check(await Step(4, 200) && game.Inputs.Count == 1, "等待反馈时保持移动");
                 Check(await Step(6, 200) && game.Inputs.Count == 2, "选错后继续移动并重试");
                 if (confirm) game.World = game.World with { Target = new(unit.Id, 100, true, false, unit.Position, 15) };
-                Check(await Step(8, 100) && await Step(17, 100), "近战距离外不因选怪停车");
-                stopped = !await Step(17.5m, 100);
+                Check(await Step(8, 100) && await Step(16, 100), "近战距离外不因选怪停车");
+                stopped = !await Step(16.5m, 100);
                 return HuntMove.Interrupted;
             };
             await bot.TickAsync(default);
@@ -278,7 +278,7 @@ internal static partial class HuntTests
         await bot.TickAsync(deadline.Token);
         Check(forwardDowns == 1 && releasesAtTab == 0 && input.ForwardUps == 1 &&
             input.Keys.SequenceEqual([HuntWorld.SelectEnemyKey, "D1"]) && confirmedReads >= 3 &&
-            (!melee || reader.World.TargetDistance <= HunterCombatDistance.MeleeReach),
+            (!melee || reader.World.TargetDistance <= HunterCombatDistance.DefaultMeleeReach),
             "正式移动入口保持同一次 W 发 Tab，接近到技能距离后出手并松开 W。");
 
         void ObservePosition(decimal x)

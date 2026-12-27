@@ -29,6 +29,70 @@ internal static class RogueSequenceGuardTests
         Advice = new(frame.Session, frame.Target, frame.Rogue!, spell) { Sequence = true, Tick = frame.GameTick }
     };
 
+    internal static async Task BackstabAsync()
+    {
+        var stab=new ConfiguredSkill(53,"Backstab");
+        var auto=new[]{stab,Skills[1]};
+        var keyboard=new HuntTests.RecordingInput();
+        var reader=new Source(53) {RogueSkills=Settings with {Priority=auto},Aspect=180};
+        reader.Frame=reader.Frame with {Rogue=reader.Frame.Rogue! with {Energy=90}};
+        using var provider=new WowSkillSnapshotProvider(reader,NoOpAppLogger.Instance,keyboard);
+        using var limit=new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        var token=limit.Token;
+        await provider.ReadStartupCatalogAsync(token);
+        var rear=await provider.ReadAsync(token);
+        Check(RoguePlanner.Identify(stab)==RogueAction.Backstab &&
+            RoguePlanner.Choose(rear,auto,Rules).SpellId==53,"rear permits Backstab");
+        Check(RoguePlanner.SequenceCandidates(rear,auto,Rules,Style).SequenceEqual([53u,1757u]),
+            "compare rear attacks only when both available");
+        var advise=Suggest(rear,53);
+        var alternatives=new[]{Skills[1],stab};
+        Check(RoguePlanner.Choose(rear,alternatives,Rules,advise).SpellId==53 &&
+            RoguePlanner.Choose(rear with {TargetAspect=0},alternatives,Rules,advise).SpellId==1757,
+            "advice must respect current position");
+        Check(!RoguePlanner.CanTrial(rear,stab,Rules,Style) &&
+            RoguePlanner.Choose(rear with {Rogue=rear.Rogue! with {Points=5}},auto,Rules).SpellId==0,
+            "no unknown trial or wasted points");
+        foreach(var angle in new float?[]{0,90,99,null,float.NaN,181})
+        {
+            reader.Aspect=angle;
+            var front=await provider.ReadAsync(token);
+            Check(front.ReadyKey(53)==null && RoguePlanner.Choose(front,auto,Rules).SpellId==1757 &&
+                !RoguePlanner.Available(front,stab,Rules,true),"front, side or unknown must fall through");
+            Check(await provider.TryCastAsync(rear,53,token)==null && keyboard.Keys.Count==0,
+                "recheck when target turns");
+        }
+        reader.Aspect=160;
+        reader.Distance=4;
+        Check(await provider.TryCastAsync(rear,53,token)==null,"respect account distance");
+        reader.Distance=2;
+        Check(await provider.TryCastAsync(rear,53,token)!=null && keyboard.Keys.SequenceEqual(["D1"]),
+            "verified rear cast once");
+        var bytes=new byte[0x88-0x10];
+        void Put(int offset,float v)=>System.Buffers.Binary.BinaryPrimitives.WriteSingleLittleEndian(bytes.AsSpan(offset-16),v);
+        var enemy=new System.Numerics.Vector3(1,0,0);
+        Put(0x38,1); Put(0x7c,1);
+        float? Angle()=>WowSkillUnits.RelativeBearing(bytes,default,enemy);
+        Check(Angle()==180,"east-facing target, player west");
+        Put(0x48,MathF.PI);
+        Check(Angle()<1,"front");
+        Put(0x48,MathF.PI/2);
+        Check(Math.Abs(Angle()!.Value-90)<.1,"side");
+        Put(0x48,0);
+        bytes[0]=2;
+        Check(Angle()==null,"attached target");
+        bytes[0]=0; bytes[8]=1;
+        Check(Angle()==null,"partial parent reference");
+        bytes[8]=0; bytes[16]=64;
+        Check(Angle()==null,"stale transform");
+        bytes[16]=0; bytes[17]=1;
+        Check(Angle()==null,"rotation dirty");
+        bytes[17]=0; Put(0x38,2);
+        Check(Angle()==null,"local and world coordinates disagree");
+        Put(0x38,1); Put(0x48,float.NaN);
+        Check(Angle()==null && WowSkillUnits.RelativeBearing([],default,enemy)==null,"invalid yaw and short read");
+    }
+
     internal static async Task RunAsync()
     {
         foreach (var builder in Skills.Where(x => RoguePlanner.Identify(x) == RogueAction.Build))
@@ -114,7 +178,8 @@ internal static class RogueSequenceGuardTests
         Refuse(current with { Rogue = current.Rogue! with { Energy = 110 } });
         Refuse(current with { Rogue = current.Rogue! with { Health = 320 } });
         Refuse(current with { Target = Guid.Empty });
-        Refuse(current with { TargetDistance = 2.51f });
+        Refuse(current with { TargetDistance = 3.51f });
+        Refuse(current with { TargetDistance = 2.51f, MeleeReach = 2.5f });
         Refuse(current with { TargetDistance = float.NaN });
         Refuse(current with { TargetDistance = null });
         Refuse(current with { Keys = current.Keys.Remove(6760) });
@@ -182,7 +247,7 @@ internal static class RogueSequenceGuardTests
         reader.Frame = frame with { GameTick = 601 };
         await Block("expired");
         reader.Frame = frame with { GameTick = 101 };
-        reader.Distance = 3;
+        reader.Distance = 4;
         await Block("moved outside safe reach");
         reader.Distance = 2;
         reader.BuilderReady = false;
@@ -229,6 +294,7 @@ internal static class RogueSequenceGuardTests
         private readonly SkillBarEntry _build = new(2, false, SkillBarActionKind.Spell, buildId, ["D2"]);
         public AccountSkillSettings? RogueSkills { get; set; } = Settings;
         internal SkillCombatFrame Frame = RogueSequenceGuardTests.Frame();
+        internal float? Aspect;
         internal float Distance = 2;
         internal bool BuilderReady = true;
         internal string BuilderKey = "D2";
@@ -238,7 +304,7 @@ internal static class RogueSequenceGuardTests
         public SkillObservation<SkillCombatFrame> ObserveCombat(SkillGameSession scope, CancellationToken token) =>
             new(Frame, true)
             {
-                TargetReadings = new(Target, true, false, false, Guid.Empty, []),
+                TargetReadings = new(Target, true, false, false, Guid.Empty, []) { TargetAspect = Aspect },
                 CombatActions = new(Frame.GameTick, [], Distance, 0, false, true, 1, false, 1,
                     [1, BuilderReady ? (byte)1 : (byte)0], [0, 0],
                     [new(_finish.Id, false, [_finish], new(0, 5, 0), true),

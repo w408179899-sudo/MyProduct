@@ -872,8 +872,8 @@ internal static partial class HuntTests
         bool cycle=model.Model==CycleForecast.Family;
         foreach(var scenario in new[]{"enabled","disabled","shadow","low","unknownPeace","higher","noCollection","stale","incomplete"})
         {
-            var first=FreeMonster("first",15,20) with {Position=new(20,4,0)};
-            var other=FreeMonster("second",scenario=="higher"?16:15,20) with {Position=new(20.5m,-4,0)};
+            var first=DirectPeer(true);
+            var other=DirectPeer(false, scenario=="higher"?16:15);
             var threat=FreeMonster("danger",15,20,true) with {Position=new(20,21,0)};
             var game=FreeGame(first,other,threat);
             game.WorldGeneration=Guid.NewGuid();
@@ -1121,8 +1121,8 @@ internal static partial class HuntTests
 
     internal static async Task CandidateTraceAsync(HuntLossModel model)
     {
-        var first=FreeMonster("first",15,20) with {Position=new(20,4,0)};
-        var other=FreeMonster("other",15,20) with {Position=new(20.5m,-4,0)};
+        var first=DirectPeer(true);
+        var other=DirectPeer(false);
         var elite=FreeMonster("elite",15,-44) with {Rank=Wow.Core.Accounts.MonsterRank.Elite};
         var taken=elite with {Id=Guid.NewGuid(),Tapped=true};
         var game=FreeGame(first,other,elite,taken);

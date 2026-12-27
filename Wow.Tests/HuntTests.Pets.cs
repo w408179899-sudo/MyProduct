@@ -1250,12 +1250,12 @@ internal static partial class HuntTests
             "同目标射程短读可以保留快照，当前动作复核仍须拦住雄鹰发键。");
         source.CombatRead = () => reader.ObserveCombat(Scope, default);
 
-        memory.SetMonsterPosition(2);
+        memory.SetMonsterPosition(3.5f);
         Check(await provider.TryCastAsync(ranged, hawk.SpellId, token) is null && input.Keys.Count == 1,
             "发键前目标已贴脸时，近战许可不能用于刚选出的远程动作。");
         var melee = await provider.ReadAsync(token);
         Check(melee.ReadyKey(hawk.SpellId) == "D2" && melee.MeleeReadiness[hawk.SpellId] == SkillReadiness.Ready,
-            "进入 2.5 码后，雄鹰在近战列表同样就绪。");
+            "进入 3.5 码后，雄鹰在近战列表同样就绪。");
         await new SkillRotation(settings, provider, NoOpAppLogger.Instance).TickAsync(melee, token, melee: true);
         Check(input.Keys.SequenceEqual(["D2", "D2"]), "近战仍能释放雄鹰。");
 
@@ -1286,7 +1286,7 @@ internal static partial class HuntTests
         var red = await provider.ReadAsync(token);
         Check(red.HunterRange == HunterRange.TooClose &&
             red.MeleeUnavailableReason(hawk.SpellId) == SkillReadiness.OutsideMeleeReach,
-            "6 码射击变红时转入近战接近，尚未达到 2.5 码。");
+            "6 码射击变红时转入近战接近，尚未达到 3.5 码。");
         await new SkillRotation(settings, provider, NoOpAppLogger.Instance).TickAsync(red, token, melee: true);
         Check(await provider.TryCastAsync(red, hawk.SpellId, token, melee: true) is null && input.Keys.Count == 3,
             "近战轮转和临发复核不能借用雄鹰的远程许可。");

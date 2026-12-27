@@ -522,7 +522,7 @@ internal static partial class Program
                     enabled.Checked = true;
                     Require(minutes.Enabled && count.Enabled);
                     tabs.SelectedIndex = 0;
-                    foreach (var key in new[] { "chaseStartAngle", "combatYawTolerance", "attackDistance", "attackBuffer" })
+                    foreach (var key in new[] { "chaseStartAngle", "combatYawTolerance", "meleeReach", "attackDistance", "attackBuffer" })
                     {
                         var slider = Find<TrackBar>(dialog, key);
                         slider.Value = slider.Maximum;

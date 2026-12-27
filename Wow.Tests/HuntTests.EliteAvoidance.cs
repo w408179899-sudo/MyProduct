@@ -626,8 +626,11 @@ internal static partial class HuntTests
             var nav = new FakeHuntNavigation();
             var bot = FreeBot(game, clock, nav);
             bool? continued = null;
-            game.FollowMovement = async (_, keep, token) =>
+            game.FollowMovement = async (request, keep, token) =>
             {
+                Check(request.EscapeTurn && request.EscapeArcClear is { } clear &&
+                    clear(Start, new(-2,0,0)) && !clear(Start, new(2,0,0)),
+                    "撤离起步弧线只允许远离已覆盖角色的精英。");
                 game.World = game.World with { Position = Position(new(-4,0,0)) };
                 clock.Advance(750);
                 Check(await keep(game.World, token), "原路线安全时持续行走。");

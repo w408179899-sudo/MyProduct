@@ -170,7 +170,7 @@ internal static class CombatStoreTests
         for(int i=0;i<128;i++)
         {
             uint tick=(uint)(1000+i*1500);
-            var before=new TrainingFrame(tick,320,350,70,250,new(3,51,100),2,0,0,false,2.35,i<24 ? i:null);
+            var before=new TrainingFrame(tick,320,350,70,250,new(3,51,100),2,0,0,false,2.35,i<24 ? i:null) {TargetAspect=i==0 ? 165 : null};
             timeline.Observations.Add(new(i,before,skills,null) {SubmittedSpellId=6760,RetryCount=0,
                 After=before with {Tick=tick+186,TargetHealth=12,ComboPoints=0,Power=new(3,16,100)}});
             timeline.Sequences.Add(new() {StepIndex=i,Actual=6760,Estimates=skills.Take(24)
@@ -191,6 +191,8 @@ internal static class CombatStoreTests
         using var doc=JsonDocument.Parse(input.ReadLine()!);
         var saved=doc.RootElement.GetProperty("Timeline");
         Check(saved.ValueKind==JsonValueKind.Object && saved.GetProperty("Observations").GetArrayLength()==128 &&
+            saved.GetProperty("Observations")[0].GetProperty("Before").GetProperty("TargetAspect").GetSingle()==165 &&
+            !saved.GetProperty("Observations")[1].GetProperty("Before").TryGetProperty("TargetAspect",out _) &&
             saved.GetProperty("Effects").GetArrayLength()==24 && saved.GetProperty("Sequences").GetArrayLength()==128 &&
             doc.RootElement.GetProperty("Clean").GetBoolean(),"large battle discarded training details");
         using var db=new SqliteConnection(new SqliteConnectionStringBuilder{
@@ -221,6 +223,12 @@ internal static class CombatStoreTests
             Check(failed && original.SequenceEqual(File.ReadAllBytes(path)) &&
                 !Directory.EnumerateFiles(folder,"*.tmp").Any(),"export masked inconsistent "+field);
         }
+        cmd.CommandText="UPDATE CombatTimeline SET Data=CAST(json_set(CAST($original AS TEXT),'$.Observations[0].Before.TargetAspect',181) AS BLOB)";
+        Check(cmd.ExecuteNonQuery()==1,"corrupt relative angle");
+        var badAngle=false;
+        try { reader.ExportTraining(key,path); }
+        catch(InvalidDataException) { badAngle=true; }
+        Check(badAngle && original.SequenceEqual(File.ReadAllBytes(path)),"invalid angle replaced prior export");
         cmd.CommandText="UPDATE CombatTimeline SET Data=$original";
         Check(cmd.ExecuteNonQuery()==1,"restore timeline");
         cmd.Parameters.Clear();

@@ -8,10 +8,11 @@ internal static partial class HuntTests
 {
     internal static async Task SmoothSmartTurnCostAsync()
     {
-        foreach (var (smooth, yaw, forward) in new (bool, double?, bool)[]
-            { (true, 359, true), (true, 180, false), (true, null, false), (false, 359, false) })
+        foreach (var (smooth, yaw, x, forward) in new (bool, double?, decimal, bool)[]
+            { (true, 359, 56, false), (true, 359, 50.5m, true), (true, 180, 50.5m, false),
+              (true, null, 50.5m, false), (false, 359, 50.5m, false) })
         {
-            var ahead = FreeMonster("前方", 15, 56);
+            var ahead = FreeMonster("前方", 15, x);
             var behind = FreeMonster("后方", 15, -50);
             var game = FreeGame(ahead, behind);
             game.World = game.World with { ForwardYaw = yaw };
@@ -25,7 +26,7 @@ internal static partial class HuntTests
 
     internal static async Task SmoothSmartReturnAsync()
     {
-        // Replay the estimated attack walks of the 08:42:30 and 08:42:33 comparisons.
+        // Three yards of savings should be sufficient only after the one-second reversal guard.
         var a = FreeMonster("小型峭壁野猪", 15, 93.08m);
         var b = FreeMonster("小型峭壁野猪", 15, 74.41m);
         var game = FreeGame(a);
@@ -48,10 +49,10 @@ internal static partial class HuntTests
         game.FollowMovement = async (_, keep, token) =>
         {
             game.World = game.World with { Position = Position(new(7.97m, 0, 0)) };
-            var returning = a with { Position = new(60.59m, 0, 0) };
-            clock.Advance(2587);
+            var returning = a with { Position = new(71.41m, 0, 0) };
+            clock.Advance(550);
             game.Monsters = new(Scope, [b, returning]);
-            Check(await keep(game.World, token), "刚刚换怪又反向节省 13.82 码时应留在新路线。");
+            Check(await keep(game.World, token), "刚刚换怪又反向节省 3 码时应留在新路线。");
             clock.Advance(550);
             game.Monsters = new(Scope, [b, returning]);
             await keep(game.World, token);
@@ -59,7 +60,7 @@ internal static partial class HuntTests
         };
         await bot.TickAsync(default);
         Check(log.Entries.Any(e => e.EventName == "hunt.smart.retain" && Equals(e.Fields["candidateId"], a.Id) &&
-            e.Fields["returnCost"] is double and > 0), "需要记录短期回切成本。");
+            Equals(e.Fields["reverse"], true) && Equals(e.Fields["requiredGain"], 4d)), "需要记录短期回切成本。");
         Check(log.Entries.Any(e => e.EventName == "hunt.smart.compare" && Equals(e.Fields["switch"], true) &&
             Equals(e.Fields["candidateId"], a.Id)), "回切成本过期后应允许重新选择旧目标。");
     }

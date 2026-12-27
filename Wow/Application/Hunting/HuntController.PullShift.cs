@@ -125,7 +125,7 @@ internal sealed partial class HuntController
                 next.Target.Id!=_engaged || !next.Target.Defending || !next.Target.Eligible ||
                 next.Target.BlockedByClaim || next.Target.Health<=0 || next.Target.Position is not { } enemy ||
                 next.PlayerCastingOrChanneling || next.OnTaxi==true || next.LocalPets.Any(p=>p.InCombat) ||
-                next.TargetDistance<=HunterCombatDistance.MeleeReach || next.TargetDistance>settings.AttackLimit ||
+                next.TargetDistance<=settings.MeleeReach || next.TargetDistance>settings.AttackLimit ||
                 next.PlayerHealth is not { } hp || hp.Maximum!=initial.Maximum) return Stop("interrupted");
             if (hp.Current<initial.Current) return Stop("damaged");
             if (_clock.GetElapsedTime(started).TotalMilliseconds>=1800) return Stop("timeout");

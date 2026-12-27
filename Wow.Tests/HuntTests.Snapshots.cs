@@ -307,7 +307,7 @@ internal static partial class HuntTests
             ["Wow/Infrastructure/Vmm/WowRecoveryUi.Exit.cs"] = ["GameExitAction."],
             ["Wow/Infrastructure/Vmm/WowRecoveryUi.Login.cs"] = ["LoginAction.", "GameAutoLogin.Matches("],
             ["Wow/Desktop/Accounts/NavigationRadarForm.Live.cs"] = ["LivePositionExpiry"],
-            ["Wow/Application/Hunting/HuntController.Free.cs"] = ["UnverifiedIds", "VerifiedUnits"],
+            ["Wow/Application/Hunting/HuntController.Free.cs"] = ["UnverifiedIds", "VerifiedUnits", "CarriedUnits", "SkillObservation<", "candidate_fields_unverified"],
             ["Wow/Core/Hunting/HuntReviveArea.cs"] = ["RevivalCoverageComplete", "UnverifiedIds"]
         };
         var violations = prohibited.SelectMany(pair =>

@@ -555,10 +555,38 @@ internal sealed record RetreatPlan(long World,long Survey,int Planned,int Viable
         (Viable==0 ? MinimumRisk==null : MinimumRisk>=0 && (MinimumRisk==0)==(ZeroRisk>0));
 }
 
+internal sealed record FightEstimate(string Action,double? Survival,double? Kill,double Escape,int Battles,int Enemies)
+{
+    internal bool Valid => Action is "fight" or "finish" or "leave" && Escape is >0 and <=46 &&
+        (Battles==0 || Battles>=20) && Enemies>0 &&
+        (Survival is >=0 and <=600 && Kill is >=0 and <=600 ||
+            Action=="leave" && Battles==0 && Survival==null && Kill==null);
+}
+
+// Risk includes a soft buffer around hazards. Heading is relative to the old course.
+internal sealed record FlightTurn(int Ms,int Enemies,int Degrees,int Before,int After,float OldX,float OldY,
+    float NewX,float NewY,int Support,double? Failure)
+{
+    internal bool Valid => Ms>=0 && Enemies>0 && Degrees is -60 or -45 or -30 or -15 or 15 or 30 or 45 or 60 &&
+        Before>After && After>=0 && float.IsFinite(OldX) && float.IsFinite(OldY) &&
+        float.IsFinite(NewX) && float.IsFinite(NewY) && (OldX!=NewX || OldY!=NewY) &&
+        (Support==0 ? Failure==null : Support>=20 && Failure is >=0 and <=1);
+    internal static string Key(byte role,int enemies,int degrees,int risk) =>
+        FormattableString.Invariant($"{role}/{Math.Min(4,enemies)}/{Math.Abs(degrees)>30}/{risk>=10}");
+}
+
 internal sealed record RetreatEvent(Guid Id, string Result, int Legs, int Initial, int Pursuers, int Distinct,
     int Blocked, int DurationMs, double StartHealth, double MinimumHealth, bool PetCombat,
     float? GoalX, float? GoalY, int RouteRisk)
 {
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public FlightTurn[]? Turns {get;init;}
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public FightEstimate? Decision {get;init;}
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public int? FirstMotionMs {get;init;}
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public int? MaxPauseMs {get;init;}
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public RetreatPlan? FirstPlan {get;init;}
     [JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingNull)]
@@ -931,6 +959,9 @@ internal sealed record HuntTrainingFrame(int Format, Guid Run, int Seq, long At,
     public ExitDecision? Exit { get; init; }
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public RetreatEvent? Retreat { get; init; }
+    [JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingNull)]
+    public FightEstimate? Fight {get;init;}
+    [JsonIgnore] internal FlightTurn[]? FinalTurns {get;init;}
     [JsonIgnore] internal RetreatEstimate? FinalRetreatCost {get;init;}
     public string? ShadowModel { get; init; }
     public double? ShadowLoss { get; init; }
@@ -966,7 +997,12 @@ internal sealed record HuntTrainingFrame(int Format, Guid Run, int Seq, long At,
                 pick.Options.Any(o => o == null || o.Nearby < 0 || o.Dangerous < 0 || o.Along < 0 ||
                     o.Dangerous > o.Nearby || o.Distance < 0 || o.Walk < 0 || !double.IsFinite(o.Distance) ||
                     !double.IsFinite(o.Walk) || o.Risk != null && (pick.Model == null || o.Risk is not (>= 0 and <= 1)))) ||
-            Retreat is { } flight && (flight.Id == Guid.Empty || flight.Legs < 0 || flight.Initial < 1 ||
+            Fight?.Valid==false ||
+            Retreat is { } flight && (flight.Turns is { } turns &&
+                (turns.Length is 0 or >24 || turns.Where((t,i)=>t==null || !t.Valid || t.Ms>flight.DurationMs ||
+                    t.Enemies>flight.Distinct || i>0 && t.Ms-turns[i-1].Ms<2000).Any()) ||
+                flight.Decision?.Valid==false || flight.FirstMotionMs<0 ||
+                flight.FirstMotionMs>flight.DurationMs || flight.MaxPauseMs<0 || flight.MaxPauseMs>flight.DurationMs || flight.Id == Guid.Empty || flight.Legs < 0 || flight.Initial < 1 ||
                 flight.Pursuers < 0 || flight.Distinct < Math.Max(flight.Initial,flight.Pursuers) ||
                 flight.RouteTrialId!=null && (flight.RouteTrialId==Guid.Empty || Policy?.RouteTrial!=true) ||
                 flight.FirstPlan?.Valid(Publication)==false || flight.Potion?.Valid==false || flight.Pursuit?.Valid(flight.Distinct)==false ||
@@ -984,7 +1020,7 @@ internal sealed record HuntTrainingFrame(int Format, Guid Run, int Seq, long At,
                 flight.Result == "safe" && (flight.Pursuers != 0 || flight.PetCombat || flight.MinimumHealth <= 0) ||
                 flight.Result == "died" && flight.MinimumHealth != 0 ||
                 flight.PressureTrigger != null && (flight.PressureTrigger.Length != 16 ||
-                    !flight.PressureTrigger.All(char.IsAsciiHexDigit) || flight.StartHealth is < 45 or >= 65) ||
+                    !flight.PressureTrigger.All(char.IsAsciiHexDigit) || flight.StartHealth is <=0 or >100) ||
                 (flight.PredictedFailure == null) != (flight.Model == null) ||
                 flight.Model != null && (flight.Model.Length != 16 || !flight.Model.All(char.IsAsciiHexDigit) ||
                     flight.PredictedFailure is not (>= 0 and <= 1)) ||

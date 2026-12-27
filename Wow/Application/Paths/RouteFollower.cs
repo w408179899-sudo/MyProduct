@@ -48,9 +48,10 @@ internal sealed partial class RouteFollower(
         var groundSteering = Steering(request);
         using var brake = new ForwardBrake(this);
         long? lastReadStarted = null;
-        using var detour = !pursuit && groundSteering is not null && request.MovementObstacles is not null &&
+        SmoothDetour? Detour() => !pursuit && groundSteering is not null && request.MovementObstacles is not null &&
             request.SmoothGround is { AllowReplan: true } resident
             ? new SmoothDetour(resident, logger, token) : null;
+        var detour=Detour();
         if (pursuit) logger?.Info("route.smooth.pursuit", new Dictionary<string, object?>
         {
             ["ground"] = groundSteering is not null, ["updates"] = refreshRoute is not null,
@@ -116,6 +117,7 @@ internal sealed partial class RouteFollower(
                     reach = Math.Min(.72, reach);
                 var jumpPending = activeWalk.JumpWaypoints.Contains(index);
                 if (jumpPending) await StopForwardAsync(token).ConfigureAwait(false);
+                var continuedFlight=false;
                 CoordinateRoute? replacement;
                 while (true)
                 {
@@ -124,7 +126,7 @@ internal sealed partial class RouteFollower(
                     var current = pose.Position.Point;
                     // A near-goal plan can contain several tiny funnel vertices inside the
                     // interaction radius. Do not turn back to them once the actual goal is met.
-                    if (!pursuit && steering is not null && !retreating && !finalPoint &&
+                    if (request.UpdateFlight==null && !pursuit && steering is not null && !retreating && !finalPoint &&
                         Reached(current, points[^1], Distance(current, points[^1]), (double)request.ReachDistance, true) &&
                         Enumerable.Range(index, points.Length - 1 - index).All(i =>
                             activeWalk.IsOrdinaryPlannedCorner?.Invoke(i) == true &&
@@ -184,11 +186,34 @@ internal sealed partial class RouteFollower(
                         reach = .42;
                     var approachStart = approach && !_forward && steering is not null && !jumpPending &&
                         activeWalk.CornerReachOverride?.Invoke(index) is null;
-                    var motion = steering?.Evaluate(pose, activeWalk, points, index, _forward, reach, approachStart);
+                    var escapeStart = activeWalk is { EscapeTurn: true, EscapeArcClear: not null, DoorExits.Count: 0,
+                        StartCorrection: null, JumpWaypoints.Count: 0 } && _drag.PrecisionTurning &&
+                        !_forward && steering is not null && !jumpPending && !retreating &&
+                        activeWalk.CornerReachOverride?.Invoke(index) is null;
+                    var motion = steering?.Evaluate(pose, activeWalk, points, index, _forward, reach, approachStart || escapeStart);
                     var reached = Reached(current, target, distance, reach, checkHeight) ||
                         motion is { Advance: true } ||
                         precise && (crossedDuringAdjustment ||
                             previousForwardPoint is { } from && CrossedArrivalRadius(from, current, target, reach, checkHeight));
+                    if (!retreating && !correcting && !jumpPending && !entrance && !crossing &&
+                        (finalPoint && reached || _forward && steering!=null && motion is not {Mode:"blocked" or "brake"}) &&
+                        request.UpdateFlight?.Invoke(pose.Position,finalPoint && reached) is { } extension)
+                    {
+                        // Keep the same physical W press and forward progress deadline.
+                        detour?.Dispose();
+                        steering?.Report("flight_extended");
+                        request=extension with {WaypointChanged=request.WaypointChanged};
+                        activeWalk=request;
+                        groundSteering=Steering(request);
+                        detour=Detour();
+                        points=request.Route.Points.ToArray();
+                        groundSteering?.Center(current,points,request);
+                        index=0;
+                        request.WaypointChanged?.Invoke(points,index);
+                        replacement=null;
+                        continuedFlight=true;
+                        break;
+                    }
                     replacement = refreshRoute?.Invoke(pose.Position, finalPoint && reached, token);
                     if (replacement is not null) break;
                     if (reached)
@@ -317,9 +342,13 @@ internal sealed partial class RouteFollower(
                     }
 
                     var errors = AngleErrors(pose, target);
+                    var combatTurn = request.CombatApproach && _drag.PrecisionTurning && !jumpPending && !retreating;
                     var chaseAngle = _drag.PrecisionTurning && finalPoint && !jumpPending
                         ? request.ChaseStartAngle?.Invoke() : null;
                     var startAngle = chaseAngle ?? 0;
+                    // A large turn stops for a new surface and arc check. Only rolling_start
+                    // can actually take a step with residual yaw (turn_start is over 18°).
+                    if (escapeStart && motion is { Mode: "turn_start" or "rolling_start" }) startAngle = 12;
                     if (approachStart)
                     {
                         // The user's direct-chase setting remains the upper bound (zero
@@ -340,7 +369,7 @@ internal sealed partial class RouteFollower(
                     }
                     if (!_forward)
                     {
-                        var quickTurn = approachStart && motion is { Mode: "turn_start" or "rolling_start" } &&
+                        var quickTurn = (approachStart || escapeStart && request.UpdateFlight!=null) && motion is { Mode: "turn_start" or "rolling_start" } &&
                             chaseAngle != 0 && Math.Abs(errors.Yaw) > Math.Max(1, startAngle);
                         var turnInPlace = quickTurn || retreating && Math.Abs(errors.Yaw) > 2.5;
                         var align = !retreating && (startAngle > 0 ? Math.Abs(errors.Yaw) > startAngle : restart || Math.Abs(errors.Yaw) > _drag.PathYawTolerance);
@@ -351,7 +380,7 @@ internal sealed partial class RouteFollower(
                         {
                             // Let the game acquire the drag and recheck the target before
                             // sending a large turn on a newly pressed right button.
-                            await DelayMs(95, token).ConfigureAwait(false);
+                            await DelayMs(combatTurn ? 50 : 95, token).ConfigureAwait(false);
                             pose = await ReadTurnPoseAsync(map, token).ConfigureAwait(false);
                             continue;
                         }
@@ -372,7 +401,7 @@ internal sealed partial class RouteFollower(
                             pose = await ReadTurnPoseAsync(map, token).ConfigureAwait(false);
                             var observed = ShortestYaw(pose.Camera.Yaw - before.Yaw);
                             for (var retry = 0; retry < 2 && (Math.Abs(observed) < .2 ||
-                                    quickTurn && pose.Camera.CapturedAt <= before.CapturedAt); retry++)
+                                    pose.Camera.CapturedAt <= before.CapturedAt); retry++)
                             {
                                 await DelayMs(22, token).ConfigureAwait(false);
                                 pose = await ReadTurnPoseAsync(map, token).ConfigureAwait(false);
@@ -385,8 +414,8 @@ internal sealed partial class RouteFollower(
                                 ["elapsedMs"] = _clock.GetElapsedTime(turnStarted).TotalMilliseconds,
                                 ["fresh"] = pose.Camera.CapturedAt > before.CapturedAt
                             });
-                            if (quickTurn && pose.Camera.CapturedAt <= before.CapturedAt) throw new CameraFeedbackTimeoutException();
-                            if (Math.Abs(observed) < .2 || quickTurn && observed * errors.Yaw < 0) throw new RouteHazardException();
+                            if (pose.Camera.CapturedAt <= before.CapturedAt) throw new CameraFeedbackTimeoutException();
+                            if (Math.Abs(observed) < .2 || observed * errors.Yaw < 0) throw new RouteHazardException();
                             continue;
                         }
                         if (align)
@@ -394,9 +423,14 @@ internal sealed partial class RouteFollower(
                             var tolerance = Math.Min(_drag.TurnYawTolerance, _drag.PathYawTolerance);
                             var turnStarted = _clock.GetTimestamp();
                             var turn = await TraceTurnAsync("route", target,
-                                () => AlignAsync(target, map, tolerance, fixedMove: restart, token, startAngle: startAngle), result => result.Aligned)
+                                () => AlignAsync(target, map, tolerance, fixedMove: restart, token, startAngle: startAngle,
+                                    pace: combatTurn ? TurnPace.Combat : activeWalk.EscapeTurn ? TurnPace.Escape : TurnPace.Normal,
+                                    capture: capture,
+                                    currentAim: combatTurn ? request.MovingTarget : null), result => result.Aligned)
                                 .ConfigureAwait(false);
                             pose = turn.Pose;
+                            if (!turn.Aligned && (activeWalk.EscapeTurn && _drag.PrecisionTurning || combatTurn))
+                                throw new RouteHazardException();
                             if (!turn.Aligned)
                             {
                                 await Delay(PollInterval, token).ConfigureAwait(false);
@@ -406,7 +440,9 @@ internal sealed partial class RouteFollower(
                             lastAdvance += _clock.GetTimestamp() - turnStarted;
                             // Stationary alignment can receive a new hazard or replacement path.
                             // Revalidate that pose before committing to a forward step.
-                            if (!turn.Aligned || steering is not null) continue;
+                            if (!turn.Aligned || steering is not null ||
+                                combatTurn && (refreshRoute != null || request.MovingTarget?.Invoke() is { } updated && updated != target))
+                                continue;
                         }
                         var remaining = Distance(pose.Position.Point, target);
                         if (remaining <= reach)
@@ -456,9 +492,12 @@ internal sealed partial class RouteFollower(
                         else if (chaseAngle.HasValue || distance > _drag.DisableMovingAdjustmentDistance)
                         {
                             var movingTolerance = chaseAngle.HasValue ? request.CombatYawTolerance : _drag.MovingYawTolerance;
+                            if (combatTurn) movingTolerance = Math.Min(movingTolerance, 4);
                             (pose, crossedDuringAdjustment) = await TraceTurnAsync("moving", target,
-                                () => AdjustWhileMovingAsync(pose, target, reach, map, precise, checkHeight, restartAngle, movingTolerance, token), _ => true, pose)
+                                () => AdjustWhileMovingAsync(pose, target, reach, map, precise, checkHeight, restartAngle,
+                                    movingTolerance, token, combatTurn ? request.MovingTarget : null), _ => true, pose)
                                 .ConfigureAwait(false);
+                            if (combatTurn && request.MovingTarget?.Invoke() is { } movedAim && movedAim != target) continue;
                             current = pose.Position.Point;
                             var remaining = Distance(current, target);
                             if (crossedDuringAdjustment || remaining <= reach ||
@@ -566,6 +605,7 @@ internal sealed partial class RouteFollower(
                     };
                 }
 
+                if (continuedFlight) continue;
                 if (replacement is not null)
                 {
                     if (replacement.Waypoints.Count == 0) return;
@@ -575,6 +615,7 @@ internal sealed partial class RouteFollower(
                     activeWalk = replacement.ToWalkRequest(request.NavigationReach) with
                     {
                         ReachDistance = retreating ? .85m : request.ReachDistance,
+                        EscapeTurn = request.EscapeTurn, EscapeArcClear = request.EscapeArcClear,
                         MovementObstacles = request.MovementObstacles
                     };
                     if (pursuit)
@@ -615,6 +656,7 @@ internal sealed partial class RouteFollower(
         }
         finally
         {
+            detour?.Dispose();
             try { await ReleaseAsync(refreshRoute is null && groundSteering is null ? null : "route_exit").ConfigureAwait(false); }
             catch (Exception releaseError) when (failure is not null)
             {
@@ -625,7 +667,8 @@ internal sealed partial class RouteFollower(
     }
 
     private async Task<(RouteFollowPose Pose, bool CrossedWaypoint)> AdjustWhileMovingAsync(RouteFollowPose pose, HuntRoutePoint target,
-        double reach, uint map, bool precise, bool checkHeight, double restartAngle, double yawTolerance, CancellationToken token)
+        double reach, uint map, bool precise, bool checkHeight, double restartAngle, double yawTolerance,
+        CancellationToken token, Func<HuntRoutePoint>? currentAim)
     {
         var errors = AngleErrors(pose, target);
         var remainingX = Math.Abs(errors.Yaw) > yawTolerance
@@ -664,6 +707,7 @@ internal sealed partial class RouteFollower(
 
         bool CanAdjust()
         {
+            if (currentAim != null && currentAim() != target) return false;
             errors = AngleErrors(pose, target);
             return !Reached(pose.Position.Point, target, Distance(pose.Position.Point, target), reach, checkHeight) &&
                 Math.Abs(errors.Yaw) <= restartAngle && !WithinTurnTolerance(errors, yawTolerance);

@@ -329,10 +329,12 @@ internal sealed class SmoothSteering(SmoothGround ground, IAppLogger? logger, bo
                 var heading = step == 0 ? pose.Camera.Yaw : pose.Camera.Yaw + angle * (step - .5) / steps;
                 var sample = Offset(previous, heading, step == 0 ? delay : arc / steps);
                 if (Trace(previous, sample) is not { } hit) return false;
+                if (starting && walk.EscapeTurn && walk.EscapeArcClear?.Invoke(previous, hit.End) != true) return false;
                 clearance = Math.Min(clearance, hit.Clearance);
                 previous = hit.End;
             }
             if (Trace(previous, point) is not { } end) return false;
+            if (starting && walk.EscapeTurn && walk.EscapeArcClear?.Invoke(previous, end.End) != true) return false;
             clearance = Math.Min(clearance, end.Clearance);
             return clearance >= .35 || Math.Abs(angle) <= 8;
         }

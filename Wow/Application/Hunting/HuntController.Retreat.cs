@@ -9,12 +9,24 @@ internal sealed partial class HuntController
     private bool CanApplySafeTime=>applySafeTime && escapeEnabled && applyPressureModel && collectTargets &&
         targetClass>0 && learning?.AllowsTrail==true && retreatModel is {Revision:not null,SafeTimes.Count:>0};
 
+    private readonly CombatRace _race=new();
+    internal void ObserveFight(HuntTrainingFrame frame)
+    {
+        if(escapeEnabled && applyPressureModel && frame.Mode=="Adaptive") _race.Learn(frame);
+    }
     private sealed class Retreat(DateTimeOffset started, double hp, HashSet<Guid> enemies)
     {
         internal readonly Guid Id = Guid.NewGuid();
         internal readonly DateTimeOffset Started = started;
         internal readonly double StartHp = hp;
         internal readonly int Initial = enemies.Count;
+        internal FightEstimate? Decision;
+        internal FlightTurn[]? Turns;
+        internal HuntRoutePoint Origin;
+        internal int? FirstMotionMs;
+        internal DateTimeOffset MotionAt=started;
+        internal HuntRoutePoint? LastPosition;
+        internal int MaxPauseMs;
         internal double? PredictedFailure;
         internal RetreatEstimate? Estimate;
         internal SafePace? SafeTime;
@@ -77,6 +89,7 @@ internal sealed partial class HuntController
     {
         _retreat = null;
         _retreatEvent = null;
+        _race.Reset();
         _retreatGeneration=game.WorldGeneration;
         _nextRetreat = default;
         _recoverAfterRetreat = false;
@@ -91,7 +104,7 @@ internal sealed partial class HuntController
             (int)Math.Clamp((_clock.GetUtcNow()-run.Started).TotalMilliseconds,0,int.MaxValue),
             run.StartHp,run.Minimum,frame.LocalPets.Any(p => p.InCombat),
             (float?)run.Goal?.X,(float?)run.Goal?.Y,run.Risk)
-            { FirstPlan=run.FirstPlan,RouteTrialId=run.RouteTrialId,Potion=run.Potion.Trace,Pursuit=run.Pursuit.Snapshot,Clearance=run.Clearance,SafeTime=run.SafeTime,TimeTrigger=run.TimeTrigger,TimePet=run.TimePet,Estimate=run.Estimate,Leg=run.Leg?.Trace,Trail=run.Trail,Model=retreatModel?.Revision, PredictedFailure=run.PredictedFailure, PressureTrigger=run.PressureTrigger };
+            { Turns=run.Turns, Decision=run.Decision, FirstMotionMs=run.FirstMotionMs, MaxPauseMs=run.MaxPauseMs, FirstPlan=run.FirstPlan,RouteTrialId=run.RouteTrialId,Potion=run.Potion.Trace,Pursuit=run.Pursuit.Snapshot,Clearance=run.Clearance,SafeTime=run.SafeTime,TimeTrigger=run.TimeTrigger,TimePet=run.TimePet,Estimate=run.Estimate,Leg=run.Leg?.Trace,Trail=run.Trail,Model=retreatModel?.Revision, PredictedFailure=run.PredictedFailure, PressureTrigger=run.PressureTrigger };
     }
 
     private void FinishRetreat(string result,HuntWorld frame)
@@ -107,7 +120,8 @@ internal sealed partial class HuntController
         logger.Info("hunt.retreat.end", new Dictionary<string,object?>
         {
             ["id"]=run.Id, ["result"]=result, ["legs"]=run.Legs, ["pursuers"]=run.Seen.Count,
-            ["minimumHealth"]=run.Minimum, ["blocked"]=run.Blocked
+            ["minimumHealth"]=run.Minimum, ["blocked"]=run.Blocked,
+            ["firstMotionMs"]=run.FirstMotionMs, ["maxPauseMs"]=run.MaxPauseMs
         });
     }
 
@@ -169,7 +183,8 @@ internal sealed partial class HuntController
                 pressure.OnPlayer+pressure.OnPet)?.Urgent(100d*healthAtStart.Current/healthAtStart.Maximum,pressure)==true;
         var early = urgent || pressure is { Model:not null, Support:>=20, Risk:>=.7, HealthLossPerSecond:>=4,
             OnPlayer:>0, SurveyMs:<=1000 } && (pressure.OnPlayer >= 2 || pressure.Elites > 0) &&
-            frame.PlayerHealth is { } resource && !resource.Below(45) && resource.Below(65);
+            frame.PlayerHealth is {Current:>0,Maximum:>0};
+        var predictor=applyPressureModel ? retreatModel : null;
         if (_retreat == null)
         {
             if (_recoverAfterRetreat)
@@ -205,9 +220,11 @@ internal sealed partial class HuntController
                     else return true;
                 }
             }
+            var observed=game.CombatSurvey;
+            var predicted=_race.Evaluate(frame,observed?.Session==frame.Session?observed:null,now,targetClass,predictor,CanApplySafeTime);
             if (_maintenanceTrip != null || _recoveryState != null || frame.PlayerCastingOrChanneling ||
                 (now < _nextRetreat && _retreatEvent?.Result!="safe") || frame.PlayerHealth is not { Maximum: > 0, Current: > 0 } hp ||
-                (!hp.Below(45) && !early && trial==null) || !(frame.PlayerInCombat == true || frame.Target.Defending ||
+                (predicted?.Action!="leave" && !early && trial==null && (predicted!=null || !hp.Below(45))) || !(frame.PlayerInCombat == true || frame.Target.Defending ||
                     frame.LocalPets.Any(p => p.InCombat))) return false;
         }
         else if (now < _retreat.Next)
@@ -235,7 +252,8 @@ internal sealed partial class HuntController
         }
         if (_retreat == null && early && (survey == null ||
             HuntPressureMonitor.Count(frame,survey,_monsterAvoidance.DangerLevelDifference) !=
-                (pressure!.OnPlayer,pressure.OnPet,pressure.Elites,pressure.HighLevel))) return false;
+                (pressure!.OnPlayer,pressure.OnPet,pressure.Elites,pressure.HighLevel)))
+            early=urgent=false;
         if (survey?.Session != frame.Session)
         {
             if (_retreat is { } waiting)
@@ -260,10 +278,13 @@ internal sealed partial class HuntController
         {
             _nextRetreat = now + MovingScanInterval;
             var hp = frame.PlayerHealth!.Value;
-            if (pursuing.Count == 0 || trial==null && pursuing.Count < 2 && !hp.Below(25) &&
-                !survey.Units.Any(u => pursuing.Contains(u.Id) && u.IsElite)) return false;
+            var decision=_race.Evaluate(frame,survey,now,targetClass,predictor,CanApplySafeTime);
+            if (pursuing.Count==0 || trial==null && (!early && decision?.Action!="leave" || decision?.Action=="finish"))
+                return false;
             _retreatGeneration=triggerGeneration;
-            _retreat = new(now,100d*hp.Current/hp.Maximum,pursuing);
+            _retreat = new(now,100d*hp.Current/hp.Maximum,pursuing)
+                { Origin=frame.Position.Point, Decision=decision };
+            _race.Reset();
             if (trial!=null) _retreat.RouteTrialId=trial.Decision.Trial!.Id;
             if (early) _retreat.PressureTrigger = pressure!.Model;
             if (retreatModel?.Revision != null)
@@ -281,6 +302,8 @@ internal sealed partial class HuntController
             SetState(HuntState.Explore,"逃生脱战");
             logger.Info("hunt.retreat.started",new Dictionary<string,object?>
                 { ["id"]=_retreat.Id, ["pursuers"]=pursuing.Count, ["hp"]=_retreat.StartHp,
+                    ["survivalSeconds"]=decision?.Survival,["killSeconds"]=decision?.Kill,
+                    ["escapeSeconds"]=decision?.Escape,["battles"]=decision?.Battles,
                     ["safeSeconds"]=_retreat.SafeTime?.Seconds,["timeTrigger"]=urgent,
                     ["remainingSeconds"]=urgent?_retreat.StartHp/pressure!.HealthLossPerSecond:null,
                     ["pressureModel"]=early ? pressure!.Model : null, ["pressureRisk"]=early ? pressure!.Risk : null });
@@ -329,7 +352,7 @@ internal sealed partial class HuntController
         }
         var terrain = WithBlocks(HuntMonsterObstacles.Empty);
         var goals = RetreatPlanner.Goals(at.Point,run.Failures);
-        var routes = navigation!.PlanLocal(at,goals,true,token,terrain);
+        var routes = navigation!.PlanFlight(at,goals,token,terrain);
         var enemies=RetreatPlanner.Positions(frame,survey,pursuing).ToArray();
         var pursuers=enemies.Select(e=>e.Point).ToArray();
         var generation=game.WorldGeneration;
@@ -366,7 +389,6 @@ internal sealed partial class HuntController
         if (leg?.Switched==true) run.RejectedLeg=leg.Number;
         if (trail?.Switched==true) run.TrailRejected=true;
         var route=chosen.Route;
-        int risk=chosen.Risk;
         bool changedRoute=trail?.Switched==true || leg?.Switched==true;
         bool Enabled()=>leg!=null?CanApplyLeg:CanApplyTrail;
         var current = await game.ReadWorldAsync(token).ConfigureAwait(false);
@@ -377,14 +399,131 @@ internal sealed partial class HuntController
             current.PeaceConfirmed && !frame.PeaceConfirmed) return true;
 
         run.Goal = route.Waypoints[^1];
-        run.Risk = risk;
+        run.Risk = chosen.Risk;
         run.Legs++;
         RecordRetreat(current,run,"running");
         var nextCheck = DateTimeOffset.MinValue;
         var lastSurveyVersion=survey.Publication;
-        var progress = new HuntRouteProgress();
-        var walk=route.ToWalkRequest(settings.NavigationReach);
-        var request = progress.Track(changedRoute ? walk with {SmoothGround=null} : walk);
+        var progress = new HuntRouteProgress(WithBlocks);
+        var arc = new EscapeArc();
+        using var stopPlanning=CancellationTokenSource.CreateLinkedTokenSource(token);
+        Task<IReadOnlyList<CoordinateRoute?>>? pending=null;
+        var latestHazards=hazards;
+        var latestEnemies=pursuers;
+        var latestWorld=current;
+        SmoothGround? surface=null;
+        HuntRoutePoint? plannedFrom=null;
+        RouteExecutionRequest Walk(CoordinateRoute path,bool crosses)
+        {
+            var walk=path.ToWalkRequest(settings.NavigationReach) with
+            {
+                EscapeTurn=true, EscapeArcClear=path.AtFootOfSlope || crosses ? null : arc.Clear,
+                UpdateFlight=Extend
+            };
+            surface=walk.SmoothGround;
+            var tracked=progress.Track(walk);
+            if(run.Legs>1) progress.SeedFlightLimits(latestHazards);
+            return tracked;
+        }
+        void Prepare()
+        {
+            var origin=at with {Point=run.Goal!.Value};
+            plannedFrom=origin.Point;
+            var goalsAhead=RetreatPlanner.Ahead(run.Origin,origin.Point);
+            var cancel=stopPlanning.Token;
+            // The worker owns navigation until joined. Never issue input or read game state here.
+            pending=Task.Run(()=>navigation.PlanFlight(origin,goalsAhead,cancel,terrain),cancel);
+        }
+        Task<FlightFan.Choice?>? scan=null;
+        DateTimeOffset scannedAt=default;
+        HuntRoutePoint? scannedGoal=null;
+        void Scan(HuntWorld world,HuntMonsterCircle[] circles,HuntRoutePoint[] chasing)
+        {
+            if(scan is {IsCompleted:false} || surface is not {AllowReplan:true,FirstSmoothLeg:0} resident ||
+                run.Goal==null || run.FirstMotionMs==null || run.Pursuers==0 || chasing.Length!=run.Pursuers ||
+                run.Turns is {Length:>0} turns && (_clock.GetUtcNow()-run.Started).TotalMilliseconds-turns[^1].Ms<2000)
+                return;
+            if(scan?.Exception is { } error)
+                logger.Warn("hunt.retreat.scan_failed",new Dictionary<string,object?>{["error"]=error.GetBaseException().GetType().Name});
+            var from=world.Position;
+            var remaining=progress.Points.Skip(progress.NextPoint).ToArray();
+            var origin=run.Origin;
+            var count=run.Pursuers;
+            var cancel=stopPlanning.Token;
+            scannedAt=_clock.GetUtcNow();
+            scannedGoal=run.Goal;
+            scan=Task.Run(()=>FlightFan.Scan(from,origin,remaining,resident,terrain,circles,chasing,
+                count,targetClass,predictor,cancel),cancel);
+        }
+
+        RouteExecutionRequest? Redirect(RoutePosition position,HuntRoutePoint old)
+        {
+            if(scan is not {IsCompletedSuccessfully:true} ready) return null;
+            scan=null;
+            var now=_clock.GetUtcNow();
+            if(ready.Result is not { } choice || scannedGoal!=old || now-scannedAt>TimeSpan.FromMilliseconds(650) ||
+                latestEnemies.Length!=run.Pursuers || surface==null ||
+                RetreatPlanner.Distance(position.Point,choice.Route.Start)>3 ||
+                Math.Abs(position.Point.Z-choice.Route.Start.Z)>1 || progress.NextPoint>=progress.Points.Count)
+                return null;
+            var path=choice.Route.Waypoints;
+            var here=position.Point;
+            // Only splice onto the sampled corridor if the real departure still connects.
+            if(surface.Open()(here,path[0]) is not {Clearance:>=.5} hit || Math.Abs(hit.End.Z-path[0].Z)>.5m ||
+                RetreatPlanner.Distance(hit.End,path[0])>.35 || terrain.Blocks(here,path[0]) ||
+                surface.Obstacles.Blocks(here,path[0])) return null;
+            var before=FlightFan.Cost(here,progress.Points,progress.NextPoint,latestHazards,latestEnemies);
+            var after=FlightFan.Cost(here,path,0,latestHazards,latestEnemies);
+            if(before!=choice.Before || after!=choice.After) return null;
+            var end=path[^1];
+            var turn=new FlightTurn((int)(now-run.Started).TotalMilliseconds,run.Pursuers,choice.Degrees,
+                before,after,(float)old.X,(float)old.Y,(float)end.X,(float)end.Y,
+                choice.Evidence?.Samples??0,choice.Evidence?.Probability);
+            if(!turn.Valid) return null;
+            run.Turns=[..run.Turns??[],turn];
+            run.Goal=end;
+            run.Risk=0;
+            run.Legs++;
+            RecordRetreat(latestWorld,run,"running");
+            logger.Info("hunt.retreat.redirect",new Dictionary<string,object?>
+            {
+                ["id"]=run.Id,["turn"]=turn.Degrees,["before"]=before,["after"]=after,
+                ["oldX"]=old.X,["oldY"]=old.Y,["goalX"]=end.X,["goalY"]=end.Y,["support"]=turn.Support
+            });
+            if(pending is {IsCompletedSuccessfully:true}) Prepare();
+            return Walk(choice.Route with {Start=here},false);
+        }
+
+        RouteExecutionRequest? Extend(RoutePosition currentPosition,bool atEnd)
+        {
+            if (run.Goal is not { } end || token.IsCancellationRequested ||
+                currentPosition.MapId!=at.MapId || game.WorldGeneration!=triggerGeneration ||
+                settingsPending?.Invoke()==true || run.Pursuers==0) return null;
+            if(!atEnd) return Redirect(currentPosition,end);
+            if(RetreatPlanner.Distance(currentPosition.Point,end)>2 ||
+                Math.Abs(currentPosition.Point.Z-end.Z)>1) return null;
+            var more=pending is {IsCompletedSuccessfully:true} ready && plannedFrom==end
+                ? RetreatPlanner.Rank(at with {Point=end},ready.Result,terrain,latestHazards,
+                latestEnemies,run.Origin,null,145).Where(c=>!c.Crosses && c.Risk==0 &&
+                    RetreatPlanner.Distance(run.Origin,c.Route.Waypoints[^1])>RetreatPlanner.Distance(run.Origin,end) &&
+                    c.Route.StartCorrection==null && !c.Route.ThroughDoor && c.Route.JumpWaypoints.Count==0)
+                .MinBy(c=>c.Score) : null;
+            CoordinateRoute? extension=null;
+            if(more?.Route.SmoothGround is { } ground &&
+                ground.Open()(currentPosition.Point,end) is { } hit && Math.Abs(hit.End.Z-end.Z)<=.75m &&
+                !latestHazards.Any(c=>HuntMonsterObstacles.Intersects(currentPosition.Point,end,c)))
+                extension=more.Route;
+            if(extension==null && surface is {AllowReplan:true})
+                extension=RetreatPlanner.ProbeAhead(currentPosition,run.Origin,surface,terrain,latestHazards,latestEnemies);
+            if(extension==null) return null;
+            run.Goal=extension.Waypoints[^1];
+            run.Risk=0;
+            run.Legs++;
+            RecordRetreat(latestWorld,run,"running");
+            if(pending is {IsCompletedSuccessfully:true}) Prepare();
+            return Walk(extension,false);
+        }
+        var request=Walk(route,chosen.Crosses);
         // Keep unavoidable crossings on the chosen escape, but never accept a different pursuer cutting in.
         var accepted=new HashSet<Guid>();
         if (!changedRoute && chosen.Crosses)
@@ -394,9 +533,19 @@ internal sealed partial class HuntController
         async Task<bool> Continue(HuntWorld next,CancellationToken ct)
         {
             if (game.WorldGeneration!=triggerGeneration || next.Session != frame.Session || next.Life != HuntLife.Alive || next.OnTaxi == true ||
-                next.PlayerCastingOrChanneling || _clock.GetUtcNow()-now > TimeSpan.FromSeconds(6)) return false;
+                next.PlayerCastingOrChanneling || _clock.GetUtcNow()-run.Started > TimeSpan.FromSeconds(45)) return false;
             if (changedRoute && (!Enabled() || game.WorldGeneration!=generation ||
                 settingsPending?.Invoke()==true)) return false;
+            latestWorld=next;
+            var observedAt=_clock.GetUtcNow();
+            if(RetreatPlanner.Distance(run.LastPosition??run.Origin,next.Position.Point)>.2)
+            {
+                run.FirstMotionMs??=(int)Math.Max(0,(observedAt-run.Started).TotalMilliseconds);
+                run.MotionAt=observedAt;
+                run.LastPosition=next.Position.Point;
+            }
+            else if(run.FirstMotionMs!=null)
+                run.MaxPauseMs=Math.Max(run.MaxPauseMs,(int)(observedAt-run.MotionAt).TotalMilliseconds);
             if (_clock.GetUtcNow() < nextCheck) return true;
             nextCheck = _clock.GetUtcNow().AddMilliseconds(450);
             var fresh = await game.ReadMonstersInSessionAsync(next.Session,ct).ConfigureAwait(false);
@@ -405,6 +554,7 @@ internal sealed partial class HuntController
                 fresh.Publication<=lastSurveyVersion || fresh.Publication<=game.LastWorldVersion ||
                 fresh.Incomplete || fresh.Contacts.Count!=0 ||
                 fresh.Units.Any(u=>u.Position==null || u.Level is not >0 || u.Rank==null))) return false;
+            if(pending is {IsCompletedSuccessfully:true} && plannedFrom!=run.Goal) Prepare();
             run.Potion.Observe(next,game.LastWorldVersion,_clock.GetUtcNow());
             var threats = RetreatPlanner.Pursuers(next,fresh);
             if (leg!=null && active==null && (game.WorldGeneration!=generation ||
@@ -420,21 +570,40 @@ internal sealed partial class HuntController
             active?.Observe(next,fresh,threats,game.WorldGeneration,game.LastWorldVersion,_clock.GetUtcNow(),false);
             run.Seen.UnionWith(threats);
             run.Pursuers = threats.Count;
-            var redirected=run.Pursuit.Observe(next,fresh,game.LastWorldVersion,threats);
-            var cutOff=run.Pursuit.CutOff(RetreatPlanner.Positions(next,fresh,threats),
-                accepted,next.Position.Point,progress.Points,progress.NextPoint);
-            var damage=frame.PlayerHealth is {Maximum:>0} before && next.PlayerHealth is {Current:>0} after &&
-                after.Maximum==before.Maximum && (before.Current-after.Current)*10d>=before.Maximum;
+            run.Pursuit.Observe(next,fresh,game.LastWorldVersion,threats);
+            var chasing=RetreatPlanner.Positions(next,fresh,threats).ToArray();
+            var cutOff=run.Pursuit.CutOff(chasing,accepted,next.Position.Point,progress.Points,progress.NextPoint);
             var changed = FlightHazards(run,next,fresh,threats);
-            var riskRose=RetreatPlanner.Risk(next.Position.Point,progress.Points,progress.NextPoint,changed)>risk;
-            if (damage) run.Pursuit.DamageStops++;
-            if (riskRose) run.Pursuit.RiskStops++;
+            latestHazards=changed;
+            latestEnemies=chasing.Select(e=>e.Point).ToArray();
+            arc.Observe(fresh, changed, latestEnemies);
+            // Do not brake for a hit, an aggro change or a distant hazard. Feed the
+            // steering probe and local A* immediately. Only guard the next second.
+            var here=next.Position.Point;
+            var aim=progress.Points.Count>progress.NextPoint?progress.Points[progress.NextPoint]:here;
+            var limits=HuntMonsterObstacles.Empty.WithForecasts(changed.Where(c=>
+                !HuntMonsterObstacles.Intersects(here,here,c) ||
+                (aim.X-here.X)*(c.Center.X-here.X)+(aim.Y-here.Y)*(c.Center.Y-here.Y)>0).ToList());
+            if(cutOff)
+            {
+                var intercepts=new List<HuntMonsterCircle>();
+                foreach(var (id,point) in chasing)
+                {
+                    var distance=RetreatPlanner.Distance(here,point);
+                    if(distance>1 && !accepted.Contains(id))
+                        intercepts.Add(new(point,(decimal)Math.Min(distance-.5,4),3,false));
+                }
+                limits=limits.WithForecasts(intercepts);
+            }
+            var unsafeStep=progress.BlocksWithin(next,limits,8);
+            if (unsafeStep) run.Pursuit.RiskStops++;
             RecordRetreat(next,run,"running");
             if (changedRoute && threats.Any(id=>!fresh.Units.Any(u=>u.Id==id))) return false;
             if (!fresh.Incomplete && next.PeaceConfirmed && threats.Count == 0 &&
                 !changed.Any(c => HuntMonsterObstacles.Intersects(next.Position.Point,next.Position.Point,c)))
                 return false;
-            return !cutOff && !redirected && !damage && !riskRose && threats.IsSubsetOf(pursuing);
+            if(!unsafeStep) Scan(next,changed,latestEnemies);
+            return !unsafeStep;
         }
         if (!await Continue(current,token).ConfigureAwait(false))
         {
@@ -453,13 +622,40 @@ internal sealed partial class HuntController
             run.Leg=active=leg==null?null:new(leg,pursuing,generation,lastSurveyVersion,_clock.GetUtcNow());
             RecordRetreat(current,run,"running");
         }
-        var moved = await MoveAsync(current,request,Continue,token,recoveryStep:true).ConfigureAwait(false);
+        HuntMove moved;
+        try
+        {
+            Prepare();
+            moved=await MoveAsync(current,request,Continue,token,recoveryStep:true).ConfigureAwait(false);
+        }
+        finally
+        {
+            stopPlanning.Cancel();
+            if(scan!=null)
+            {
+                try { await scan.ConfigureAwait(false); }
+                catch(OperationCanceledException) when(stopPlanning.IsCancellationRequested) { }
+                catch(Exception ex)
+                {
+                    logger.Warn("hunt.retreat.scan_failed",new Dictionary<string,object?>{["error"]=ex.GetType().Name});
+                }
+            }
+            if(pending!=null)
+            {
+                try { await pending.ConfigureAwait(false); }
+                catch(OperationCanceledException) when(stopPlanning.IsCancellationRequested) { }
+                catch(Exception ex)
+                {
+                    logger.Warn("hunt.retreat.extension_failed",new Dictionary<string,object?>{["error"]=ex.GetType().Name});
+                }
+            }
+        }
         if (active!=null)
         {
             active.Arrived=moved==HuntMove.Arrived;
             if (moved is HuntMove.Blocked or HuntMove.Died)
                 active.Stop(moved==HuntMove.Blocked?"blocked":"died",game.WorldGeneration,_clock.GetUtcNow());
-            RecordRetreat(current,run,"running");
+            RecordRetreat(latestWorld,run,"running");
         }
         run.Previous = at.Point;
         if (moved == HuntMove.Blocked)
@@ -473,7 +669,7 @@ internal sealed partial class HuntController
             run.FailedGoal = null;
             run.Failures = 0;
         }
-        run.Next = _clock.GetUtcNow().AddMilliseconds(120);
+        run.Next = _clock.GetUtcNow();
         return true;
     }
 }

@@ -249,7 +249,7 @@
   <data name="精准移动" xml:space="preserve"><value>Precise movement</value></data>
   <data name="流畅移动" xml:space="preserve"><value>Smooth movement</value></data>
   <data name="精准移动按原路线逐点转向。流畅移动在空旷处尽量边走边转，窄路、门口和终点仍按原精度通过或停下。" xml:space="preserve"><value>Precise movement follows each waypoint. Smooth movement keeps moving through turns when there is enough room. Narrow paths, doorways and final stops keep their usual precision.</value></data>
-  <data name="原地、多点和自由打怪共用选怪方式。智能选怪遵守当前打怪范围。同等优先级下，比较走到射程内且视线畅通还要走多远。追击时可换到能立即攻击或少走至少 3 码的怪。" xml:space="preserve"><value>All hunting modes share this setting. Smart targeting respects the current hunting area and compares how far you need to walk to get in range with a clear line of sight. Among equal priorities, switch if you can attack immediately or save at least 3 yards.</value></data>
+  <data name="原地、多点和自由打怪共用选怪方式。智能选怪遵守当前打怪范围。同等优先级下，比较走到射程内且视线畅通还要走多远。能直接攻击时优先最近的怪。追击时可换到能立即攻击或少走至少 2 码的怪，1 秒内切回原目标需少走至少 4 码。" xml:space="preserve"><value>All hunting modes share this setting. Smart targeting respects the current hunting area and compares how far you need to walk to get in range with a clear line of sight. Among equal priorities, prefer the nearest immediately attackable target. While approaching, switch for an immediate attack or to save at least 2 yards. Switching back within one second requires 4 yards of savings unless you can attack immediately.</value></data>
   <data name="优先攻击主动怪" xml:space="preserve">
     <value>Prioritize Aggressive Mobs</value>
   </data>
@@ -3446,4 +3446,5 @@
   <data name="禁用技能" xml:space="preserve"><value>Disabled skills</value></data>
   <data name="智能增强保留配置顺序并补充快捷栏技能。手动模式只用已配置技能。AI 全自动为盗贼和猎人生成支持的攻击列表。" xml:space="preserve"><value>Assisted adds bound skills after your choices. Manual uses your list. AI automatic builds a supported attack list for rogues and hunters.</value></data>
   <data name="禁用技能优先于攻击、起手和状态列表。同名技能的其他等级也会排除。" xml:space="preserve"><value>Disabled skills override attacks, openers and status skills, including other ranks with the same name.</value></data>
+  <data name="定时任务执行中或等待重试" xml:space="preserve"><value>Scheduled action running or awaiting retry</value></data>
 </root>

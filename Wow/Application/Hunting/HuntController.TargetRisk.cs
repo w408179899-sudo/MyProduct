@@ -47,7 +47,9 @@ internal sealed partial class HuntController
         var heading = frame.ForwardYaw ?? Bearing(origin,baseline.Route?.Waypoints[0] ?? point);
         double Cost(FreeCandidate option) => option.AttackWalk!.Value +
             TurnCost(origin,option.Route?.Waypoints[0] ?? option.Monster.Position!.Value,heading);
-        var eligible = new List<FreeCandidate>(SmartPlanLimit) { baseline };
+        // The training frame schema stores the baseline and at most two peers.
+        const int recordedOptions = 3;
+        var eligible = new List<FreeCandidate>(recordedOptions) { baseline };
         foreach (var option in options)
         {
             if (option.Monster.Id == baseline.Monster.Id || option.MouseAvailable != baseline.MouseAvailable ||
@@ -59,6 +61,7 @@ internal sealed partial class HuntController
                 obstacles.PatrolPenalty(origin,target) > 0 ||
                 nearby.Any(u => IsLowAggressorNear(frame,u,target))) continue;
             eligible.Add(option);
+            if (eligible.Count == recordedOptions) break;
         }
         var features = eligible.Select(Describe).ToArray();
         var hp = frame.PlayerHealth!.Value;

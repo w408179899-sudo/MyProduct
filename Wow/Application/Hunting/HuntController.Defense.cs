@@ -118,7 +118,7 @@ internal sealed partial class HuntController
 
     private async Task<bool> SelectEnemyAsync(HuntWorld frame, CancellationToken token, Guid travelPetEnemy = default,
         Guid candidate = default, decimal? selectionReach = null, bool requireAttacker = false, bool directShot = false,
-        Action? onSelectionBlocked = null)
+        Action<HuntSelectionVeto>? onSelectionBlocked = null)
     {
         if (candidate == Guid.Empty && travelPetEnemy == Guid.Empty) candidate = _nominated;
         if (_snap.UseLeftClick || candidate != Guid.Empty && candidate == _selectingTarget)

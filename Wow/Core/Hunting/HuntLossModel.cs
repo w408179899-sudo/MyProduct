@@ -4,6 +4,116 @@ using System.Text.Json.Serialization;
 
 namespace Wow.Core.Hunting;
 
+// Percentage points of maximum health per second, one observation per battle.
+internal sealed record FightPace(int Battles,double Incoming,double Outgoing)
+{
+    internal bool Valid => Battles>=20 && Incoming is >=0 and <=100 && Outgoing is >0 and <=100;
+    internal static string Key(byte role,uint entry,int level,int enemyLevel,int threats,bool pet) =>
+        FormattableString.Invariant($"{role}/{entry}/{level}/{enemyLevel}/{Math.Min(threats,4)}/{pet}");
+}
+
+internal sealed class FightRateTraining(bool legacyOpening=false)
+{
+    private readonly Dictionary<string,(int N,double In,double Out)> _rates=[];
+    private readonly HashSet<Guid> _used=[];
+    private HuntTrainingFrame? _start;
+    private string? _key;
+
+    private HuntTrainingFrame? _prior;
+    private sealed record Observation(Guid Run,Guid Battle,string Key,double Incoming,double Outgoing,
+        int Target,int Kills,long At,bool Mature);
+    private Observation? _active;
+
+    private void Commit(string key,double incoming,double outgoing)
+    {
+        var prior=_rates.GetValueOrDefault(key);
+        _rates[key]=(prior.N+1,prior.In+incoming,prior.Out+outgoing);
+    }
+
+    internal void Observe(HuntTrainingFrame f)
+    {
+        Add(f,_prior is { } p && p.Run==f.Run && f.Seq==p.Seq+1 && f.Publication>p.Publication &&
+            f.At>=p.At && f.At-p.At<=6000 && f.Origin==p.Origin && f.Map==p.Map &&
+            f.Policy==p.Policy && f.Mode==p.Mode && f.Rules==p.Rules);
+        _prior=f;
+    }
+
+    internal FightPace? Lookup(string key)
+    {
+        var row=_rates.GetValueOrDefault(key);
+        return row.N>=20 && row.Out>0 ? new(row.N,row.In/row.N,row.Out/row.N) : null;
+    }
+
+    internal void Add(HuntTrainingFrame f,bool consecutive)
+    {
+        // Hold the current battle out of its own predictions. Escaping censors
+        // the observation even if several attack cycles have already elapsed.
+        if(_active is { } active)
+        {
+            if((f.Escaping || f.Retreat?.Result=="running") && f.Run==active.Run &&
+                (f.Battle==active.Battle || f.Battle==null && consecutive))
+                _active=null;
+            else
+            {
+                // A fast kill can be confirmed on the loot frame just after combat ends.
+                var killed=consecutive && f.Run==active.Run && f.LastKill==active.Target &&
+                    f.ConfirmedKills==active.Kills+1 && f.At-active.At is >=0 and <=3000;
+                if(killed || f.Battle!=active.Battle || f.Run!=active.Run)
+                {
+                    if(killed || active.Mature) Commit(active.Key,active.Incoming,active.Outgoing);
+                    _active=null;
+                }
+            }
+        }
+        if(f is not {Combat:true, Life:"Alive", Phase:"Fight", Battle:Guid battle, Level:>0,
+            Target:>0, TargetPercent:>0, Hp:>0, Retreat:null, Escaping:false} ||
+            battle==Guid.Empty || _used.Contains(battle) && _active?.Battle!=battle || f.RouteIntervention ||
+            (f.ConfirmedThreats ?? f.Threats) is not >0 ||
+            f.Units?.FirstOrDefault(u=>u.Token==f.Target && u.ConfirmedThreat) is not {Entry:>0,Level:>0} enemy)
+        {
+            _start=null;
+            return;
+        }
+        var key=FightPace.Key(f.ClassId,enemy.Entry,f.Level.Value,enemy.Level.Value,(f.ConfirmedThreats ?? f.Threats)!.Value,f.Pet);
+        if(!consecutive || _start is not { } start || key!=_key || start.Battle!=battle ||
+            start.Run!=f.Run || start.Target!=f.Target || start.TargetMaximum!=f.TargetMaximum ||
+            start.MaxHealth!=f.MaxHealth || f.At-start.At>(legacyOpening?8000:12000) || f.Hp>start.Hp || f.TargetPercent>start.TargetPercent)
+        {
+            _start=_active==null ? f : null;
+            _key=key;
+            return;
+        }
+        var seconds=(f.At-start.At)/1000d;
+        if(seconds<3) return;
+        var incoming=(start.Hp!.Value-f.Hp.Value)/seconds;
+        var outgoing=(start.TargetPercent!.Value-f.TargetPercent.Value)/seconds;
+        if(legacyOpening)
+        {
+            Commit(key,incoming,outgoing);
+            _start=null;
+        }
+        else
+        {
+            if(outgoing<=0) return;
+            _active=new(f.Run,battle,key,incoming,outgoing,f.Target,f.ConfirmedKills,f.At,seconds>=6);
+        }
+        _used.Add(battle);
+    }
+
+    internal Dictionary<string,FightPace>? Finish()
+    {
+        var totals=new Dictionary<string,(int N,double In,double Out)>(_rates);
+        if(_active is {Mature:true} active)
+        {
+            var prior=totals.GetValueOrDefault(active.Key);
+            totals[active.Key]=(prior.N+1,prior.In+active.Incoming,prior.Out+active.Outgoing);
+        }
+        var rates=totals.Where(x=>x.Value.N>=20 && x.Value.Out>0).ToDictionary(x=>x.Key,
+            x=>new FightPace(x.Value.N,x.Value.In/x.Value.N,x.Value.Out/x.Value.N));
+        return rates.Count==0?null:rates;
+    }
+}
+
 internal sealed record RetreatEstimate(double DropPoints,double Seconds)
 {
     [JsonIgnore] internal bool Valid=>DropPoints is >=0 and <=100 && Seconds is >=0 and <=2147483.647;
@@ -13,7 +123,7 @@ internal sealed record SafePace(int Samples,double Seconds)
     internal bool Valid=>Samples>=20 && Seconds is >0 and <=45;
     internal static string Key(byte role,double hp,int enemies)=>
         FormattableString.Invariant($"{role}/{(hp<15?0:hp<25?1:hp<35?2:hp<45?3:hp<55?4:hp<65?5:6)}/{enemies}");
-    internal bool Urgent(double hp,CombatPressure pressure)=>Valid && hp is >=45 and <65 &&
+    internal bool Urgent(double hp,CombatPressure pressure)=>Valid && hp is >0 and <=100 &&
         pressure is {Model:not null,Support:>=20,Risk:>=.5 and <.7,HealthLossPerSecond:>=4,
             IntervalMs:>=1000 and <=3500,SurveyMs:<=1000,OnPlayer:>0} &&
         (pressure.OnPlayer>=2 || pressure.Elites>0) && hp/pressure.HealthLossPerSecond.Value<=Seconds+1;
@@ -30,6 +140,10 @@ internal sealed record HuntLossModel(string Model, int Train, int Validation, in
 {
     [JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingNull)]
     public Dictionary<string,SafePace>? SafeTimes {get;init;}
+    [JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingNull)]
+    public Dictionary<string,FightPace>? FightRates {get;init;}
+    [JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingNull)]
+    public Dictionary<string,HuntLossBucket>? FlightTurns {get;init;}
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public int? SurveyKeyVersion { get; init; }
     internal SafePace? SafeTime(byte role,double hp,int enemies)=>
@@ -347,6 +461,12 @@ internal sealed record HuntLossModel(string Model, int Train, int Validation, in
                     !(expected == AreaForecast.Family && m.Model == AreaForecast.Payoff) &&
                     !(expected == PressureModel && m.Model == SupportModel) ||
                 m.SurveyKeyVersion != null && (m.SurveyKeyVersion is not (1 or 2) || m.Model is not (Basic or EnvironmentModel)) ||
+                m.FlightTurns!=null && (m.Model!=Retreats || m.FlightTurns.Count==0 ||
+                    m.FlightTurns.Values.Any(x=>x is not {Samples:>=20,Losses:>=0,Cost:null} ||
+                        x.Losses>x.Samples || x.Samples>m.Train ||
+                        Math.Abs(x.Probability-(x.Losses+1d)/(x.Samples+2))>1e-10)) ||
+                m.FightRates!=null && (m.Model!=Retreats || m.FightRates.Count==0 ||
+                    m.FightRates.Values.Any(x=>x is not {Valid:true})) ||
                 m.SafeTimes!=null && (m.Model!=Retreats || m.SafeTimes.Count==0 ||
                     m.SafeTimes.Values.Any(x=>x is not {Valid:true})) ||
                 m.Brier >= m.Baseline ||

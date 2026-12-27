@@ -21,6 +21,8 @@ internal sealed class AccountWorkerSchedules(string root, IAccountRuntime runtim
 
     private readonly WeeklyRestPlanStore _plans = new(root, clock ?? TimeProvider.System);
 
+    internal bool HasPendingWork(Guid id) => _runners.TryGetValue(id, out var runner) && runner.HasPendingWork;
+
     internal Task TickAsync(IReadOnlyList<AccountProfile> profiles, CancellationToken token)
     {
         var tasks = new List<Task>();

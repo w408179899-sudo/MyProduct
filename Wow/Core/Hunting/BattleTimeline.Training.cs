@@ -6,7 +6,11 @@ internal sealed record CombatAura(uint SpellId,bool Harmful,uint? RemainingMs);
 internal sealed record CombatEffects(uint Tick,CombatAura[]? Player,CombatAura[]? Target);
 internal sealed record TrainingFrame(uint Tick,long? PlayerHealth,long? MaxPlayerHealth,long? TargetHealth,
     long? MaxTargetHealth,CombatPower? Power,int? ComboPoints,uint Casting,uint Channeling,
-    bool GlobalCooldown,double? Distance,int? EffectsIndex);
+    bool GlobalCooldown,double? Distance,int? EffectsIndex)
+{
+    [System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public float? TargetAspect { get; init; }
+}
 internal sealed record LossForecast(double? BuilderPercent, double? FinisherPercent);
 internal sealed record TrainingAction(int StepIndex,TrainingFrame Before,uint[] ReadySpells,uint? CooldownMs)
 {

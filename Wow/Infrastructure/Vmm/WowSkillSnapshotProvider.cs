@@ -297,12 +297,15 @@ internal sealed partial class WowSkillSnapshotProvider(IWowSkillObservationSourc
         return true;
     }
 
+    private float _meleeReach = (float)HunterCombatDistance.DefaultMeleeReach;
+
     internal async Task ConfigureAutomationAsync(AccountAutomationSettings automation, CancellationToken token)
     {
         await _gate.WaitAsync(token).ConfigureAwait(false);
         try
         {
             ((WowSkillReader)reader).ConfigureAutomation(automation);
+            _meleeReach = (float)HunterCombatDistance.NormalizeReach(automation.MeleeReach);
             petLevelLimit = automation.EffectivePetLevelLimit;
             useStartupStealth = automation.Skills.Rogue.Enabled || automation.PlayerStrategy == NearbyPlayerStrategy.RogueStealth;
         }
@@ -719,6 +722,14 @@ internal sealed partial class WowSkillSnapshotProvider(IWowSkillObservationSourc
             if (confirmCast is not null && (observed is null || observed.Session != expected.Session ||
                 observed.Target != expected.Target || !confirmCast(observed)))
                 return null;
+            if ((spellId==53 || reader.RogueSkills is { } kit && kit.Priority.Concat(kit.Opening)
+                    .Any(s=>s.SpellId==spellId && RoguePlanner.Identify(s)==RogueAction.Backstab)) &&
+                (!expected.CanBackstab || observed?.CanBackstab!=true))
+            {
+                logger.Info("skill.rogue.backstab_recheck",new Dictionary<string,object?>
+                    {["spellId"]=spellId,["before"]=expected.TargetAspect,["after"]=observed?.TargetAspect});
+                return null;
+            }
             var lostRange = expected.ShotRanges.ContainsKey(spellId) &&
                 observed?.ShotRanges.GetValueOrDefault(spellId, HunterRange.Pending) is null or HunterRange.Pending;
             if (style.Advice is { UtilityTrial: true } trial &&
@@ -748,8 +759,8 @@ internal sealed partial class WowSkillSnapshotProvider(IWowSkillObservationSourc
                  observed.OpeningSkills?.GetValueOrDefault(spellId) is not { Reason: SkillReadiness.Ready, Key: not null } ||
                  unchecked(observed.GameTick - expected.GameTick) > 1200 ||
                  expected.TargetDistance is not { } before || observed.TargetDistance is not { } after ||
-                 !float.IsFinite(before) || !float.IsFinite(after) || before <= HunterCombatDistance.MeleeReach ||
-                 after <= HunterCombatDistance.MeleeReach || after < before - .75f ||
+                 !float.IsFinite(before) || !float.IsFinite(after) || before <= expected.MeleeReach ||
+                 after <= observed.MeleeReach || after < before - .75f ||
                  rogue.Health != finish.State.Health || rogue.MaximumHealth != finish.State.MaximumHealth ||
                  (finish.GapThrow
                      ? !fields.Complete || finish.Tick == 0 || unchecked(expected.GameTick - finish.Tick) > 1200 ||
@@ -877,7 +888,7 @@ internal sealed partial class WowSkillSnapshotProvider(IWowSkillObservationSourc
         bool verifyPetLevel = false, bool verifyPetMana = false, Guid selection = default, decimal? selectionReach = null,
         Action<PublishedWowSnapshot<HuntWorld>>? onDispatched = null, bool requireAttacker = false,
         Func<HuntWorld, MonsterAim, CancellationToken, Task<bool>>? aim = null, Action? onSelectionOutOfRange = null,
-        ShotGuard? tabShotGuard = null, Action? onSelectionBlocked = null)
+        ShotGuard? tabShotGuard = null, Action<HuntSelectionVeto>? onSelectionBlocked = null)
     {
         await _gate.WaitAsync(token).ConfigureAwait(false);
         try
@@ -896,7 +907,7 @@ internal sealed partial class WowSkillSnapshotProvider(IWowSkillObservationSourc
                     _ when !verification.Monster => "candidate_fields_unverified",
                     _ => null
                 };
-                if (candidateBlock is not null) return RejectCandidate(candidateBlock);
+                if (candidateBlock is not null) return RejectCandidate(candidateBlock, roster?.Value, candidate);
             }
             var publication = CaptureInputPublication(World, token, default, out var fields);
             var observed = publication?.Value;
@@ -944,7 +955,7 @@ internal sealed partial class WowSkillSnapshotProvider(IWowSkillObservationSourc
                 var latestCandidate = latestRoster?.Value.Units.FirstOrDefault(unit => unit.Id == selection);
                 if (latestRoster?.Value.Session != expected.Session || !latestFields.Monster ||
                     latestCandidate?.Position is not { } latestPoint)
-                    return RejectCandidate("candidate_fields_unverified");
+                    return RejectCandidate("candidate_fields_unverified", latestRoster?.Value, latestCandidate);
                 if (selectionReach is { } latestReach &&
                     PathRecordingBuffer.Distance(observed!.Position.Point, latestPoint) > (double)latestReach)
                 {
@@ -965,12 +976,14 @@ internal sealed partial class WowSkillSnapshotProvider(IWowSkillObservationSourc
         }
         finally { _gate.Release(); }
 
-        bool RejectCandidate(string reason)
+        bool RejectCandidate(string reason, HuntMonsters? published = null, NearbyMonster? unit = null)
         {
             // A failed device reply is ambiguous. Signal only a candidate veto
             // before either selection dispatch callback could run.
             if (reason != "session_changed" && selection != Guid.Empty &&
-                action is HuntInput.SelectEnemy or HuntInput.SelectEnemyTab) onSelectionBlocked?.Invoke();
+                action is HuntInput.SelectEnemy or HuntInput.SelectEnemyTab) onSelectionBlocked?.Invoke(new(
+                    reason == "candidate_fields_unverified" && published?.Session == expected.Session &&
+                    published.CarriedUnits.Contains(selection) ? unit : null));
             return RejectInput(reason);
         }
 
@@ -1734,7 +1747,7 @@ internal sealed partial class WowSkillSnapshotProvider(IWowSkillObservationSourc
                 Attack = observation.AttackMissed ? prior.Attack : current.Attack,
                 Keys = prior.Keys.SetItems(current.Keys),
                 RangedReadiness = prior.RangedReadiness.SetItems(current.RangedReadiness),
-                MeleeReadiness = current.MeleeDistance is { } distance && distance <= HunterCombatDistance.MeleeReach
+                MeleeReadiness = current.MeleeDistance is { } distance && distance <= current.MeleeReach
                     ? current.MeleeReadiness.SetItems(prior.MeleeReadiness.Where(entry =>
                         HunterHawkSummon.IsSpell(entry.Key) && !current.MeleeReadiness.ContainsKey(entry.Key)))
                     : current.MeleeReadiness,

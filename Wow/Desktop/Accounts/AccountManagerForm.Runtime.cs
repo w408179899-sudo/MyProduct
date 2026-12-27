@@ -156,7 +156,8 @@ internal sealed partial class AccountManagerForm
         var level = character?.Level?.ToString(CultureInfo.InvariantCulture) ?? "—";
         var name = character?.Name ?? account.CharacterName;
         SetValue("role", $"{level} | {CharacterClassName(character?.ClassId)} | {(string.IsNullOrWhiteSpace(name) ? "—" : name)}");
-        SetValue("state", FormatActivity(worker, DateTimeOffset.UtcNow));
+        var pendingSchedule = !worker.Active && _workspace.Schedules.HasPendingWork(account.Id);
+        SetValue("state", pendingSchedule ? UiText.Get("定时任务执行中或等待重试") : FormatActivity(worker, DateTimeOffset.UtcNow));
         SetValue(WalletColumn, character?.WalletCopper is { } copper
             ? UiText.Format("{0}金{1}银{2}铜", copper / 10000, copper / 100 % 100, copper % 100)
             : "—");
@@ -165,7 +166,7 @@ internal sealed partial class AccountManagerForm
             ? (count / running.TotalHours).ToString("0", CultureInfo.InvariantCulture) : "—");
         SetValue(RunDurationColumn, FormatRunDuration(elapsed));
         SetValue(DeathCountColumn, deaths?.ToString(CultureInfo.InvariantCulture) ?? "—");
-        SetValue(WorkerToggleColumn, worker.Active);
+        SetValue(WorkerToggleColumn, worker.Active || pendingSchedule);
 
         void SetValue(string name, object value)
         {

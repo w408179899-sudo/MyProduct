@@ -11,7 +11,7 @@ internal sealed partial class CombatLearningStore
     private const int PlaceFrameLimit=2048;
 
     internal async Task<PlaceEvent[]> RestorePlacesAsync(string scope,string roleKey,byte role,uint map,
-        DateTimeOffset before,CancellationToken token)
+        DateTimeOffset before,CancellationToken token,FightRateTraining? rates=null)
     {
         if (!ValidKey(scope) || !ValidKey(roleKey) || role==0 || token.IsCancellationRequested) return [];
         try
@@ -19,7 +19,7 @@ internal sealed partial class CombatLearningStore
             await PlaceReaders.WaitAsync(token).ConfigureAwait(false);
             try
             {
-                return await Task.Run(()=>ReadPlaces(scope,roleKey,role,map,before.ToUnixTimeMilliseconds(),token),
+                return await Task.Run(()=>ReadPlaces(scope,roleKey,role,map,before.ToUnixTimeMilliseconds(),token,rates),
                     token).ConfigureAwait(false);
             }
             finally { PlaceReaders.Release(); }
@@ -27,7 +27,7 @@ internal sealed partial class CombatLearningStore
         catch (OperationCanceledException) when (token.IsCancellationRequested) { return []; }
     }
 
-    private PlaceEvent[] ReadPlaces(string scope,string roleKey,byte role,uint map,long now,CancellationToken token)
+    private PlaceEvent[] ReadPlaces(string scope,string roleKey,byte role,uint map,long now,CancellationToken token,FightRateTraining? rates)
     {
         var timer=Stopwatch.StartNew();
         int read=0,rejected=0,bytes=0,visited=0;
@@ -90,6 +90,7 @@ internal sealed partial class CombatLearningStore
                     pending=null;
                     continue;
                 }
+                rates?.Observe(f);
                 if (pending?.Step(f) is { } reason)
                 {
                     if (now-f.At<HuntPlaceMemory.LifetimeMs && PlaceEvent.From(pending,f,reason) is { } item)

@@ -223,6 +223,9 @@ internal static class CombatTrainingValidation
         }
         void ValidateFrame(JsonElement frame)
         {
+            if(frame.TryGetProperty("TargetAspect",out var aspect) &&
+                (aspect.ValueKind!=JsonValueKind.Number || !aspect.TryGetSingle(out var degrees) || degrees is not (>=0 and <=180)))
+                throw new InvalidDataException("Invalid target angle.");
             CheckFields(frame,"PlayerHealth","MaxPlayerHealth","TargetHealth","MaxTargetHealth","Power","EffectsIndex");
             foreach(var field in new[]{"PlayerHealth","TargetHealth"})
             {

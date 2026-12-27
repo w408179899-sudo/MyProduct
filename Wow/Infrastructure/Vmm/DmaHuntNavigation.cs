@@ -502,7 +502,7 @@ internal sealed class DmaHuntNavigation(Func<string> readDirectory, INavigationR
                 expandDetailedArea, goalHeightTolerance, acceptLanding, detailedMargins, AllowSmooth(), travelLeg: operation == "travel");
         }
 
-        bool AllowSmooth() => SmoothNavigation && operation is "travel" or "start" or "near" or "loot";
+        bool AllowSmooth() => SmoothNavigation && operation is "travel" or "start" or "near" or "loot" or "corpse";
     }
 
     private CoordinateRoute? PlanCollisionGrid(RoutePosition start, HuntRoutePoint destination, double goalReach,
@@ -808,6 +808,15 @@ internal sealed class DmaHuntNavigation(Func<string> readDirectory, INavigationR
     public IReadOnlyList<CoordinateRoute?> PlanLocal(RoutePosition start, IReadOnlyList<HuntRoutePoint> destinations,
         bool projectGround, CancellationToken token, HuntMonsterObstacles? monsterObstacles = null)
     {
+        return PlanLocalCore(start,destinations,projectGround,token,monsterObstacles,SmoothNavigation);
+    }
+
+    public IReadOnlyList<CoordinateRoute?> PlanFlight(RoutePosition start,IReadOnlyList<HuntRoutePoint> goals,
+        CancellationToken token,HuntMonsterObstacles obstacles) => PlanLocalCore(start,goals,true,token,obstacles,true);
+
+    private IReadOnlyList<CoordinateRoute?> PlanLocalCore(RoutePosition start,IReadOnlyList<HuntRoutePoint> destinations,
+        bool projectGround,CancellationToken token,HuntMonsterObstacles? monsterObstacles,bool smooth)
+    {
         if (destinations.Count == 0) return [];
         try
         {
@@ -815,7 +824,7 @@ internal sealed class DmaHuntNavigation(Func<string> readDirectory, INavigationR
             var recoveryAttempted = false;
             monsterObstacles = IncludeWalls(start, destinations, monsterObstacles);
             return ClientGroundNavigation.PlanLocal(GetArchive(token), start, destinations, projectGround, map.Doors, cache, token, monsterObstacles,
-                    SmoothNavigation ? PassageCheck(map, _wallSettings) : null, Recover)
+                    smooth ? PassageCheck(map, _wallSettings) : null, Recover)
                 .Select(route => route is null ? null : RespectWalls(route, map)).ToArray();
 
             CoordinateRoute? Recover(HuntRoutePoint goal)

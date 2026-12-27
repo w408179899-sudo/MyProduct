@@ -19,9 +19,15 @@ public sealed class DailyScheduleRunner
     private SavedSchedule? _saved;
     private DateTimeOffset _observedAt;
     private DateTimeOffset _retryAt;
-    private DailyScheduleDecision? _retryDecision;
+    private volatile DailyScheduleDecision? _retryDecision;
+    private int _manualRequests;
     private DailyScheduleDecision? _pendingRestart;
     private ActiveDispatch? _active;
+
+    public bool HasPendingWork
+    {
+        get { lock (_activeSync) return _active is not null || _retryDecision is not null; }
+    }
 
     public DailyScheduleRunner(string stateFile, Func<DailyScheduleDecision, CancellationToken, Task> dispatch,
         IAppLogger logger, TimeProvider? timeProvider = null, TimeSpan? retryDelay = null, string? executionScope = null)
@@ -57,7 +63,12 @@ public sealed class DailyScheduleRunner
                 _pendingRestart = null;
             var paused = _saved.State.ManualResumeAt is { } until && until > now;
             var decision = current.Enabled && !paused ? _pendingRestart ?? due : null;
-            if (decision is null || decision == _retryDecision && now < _retryAt) return;
+            if (decision is null)
+            {
+                _retryDecision = null;
+                return;
+            }
+            if (decision == _retryDecision && now < _retryAt) return;
             await DispatchAsync(current, signature, decision, now, token).ConfigureAwait(false);
         }
         finally { _gate.Release(); }
@@ -66,8 +77,14 @@ public sealed class DailyScheduleRunner
     public async Task SetManualPauseAsync(DailyScheduleSettings settings, bool pause, CancellationToken token = default)
     {
         var current = settings.Normalize();
-        CancelActive(_ => true);
-        await _gate.WaitAsync(token).ConfigureAwait(false);
+        // A tick may hold the gate while loading settings, before it publishes its cancellation source.
+        Interlocked.Increment(ref _manualRequests);
+        try
+        {
+            CancelActive(_ => true);
+            await _gate.WaitAsync(token).ConfigureAwait(false);
+        }
+        finally { Interlocked.Decrement(ref _manualRequests); }
         try
         {
             var now = _time.GetUtcNow();
@@ -99,7 +116,11 @@ public sealed class DailyScheduleRunner
     {
         using var cancellation = CancellationTokenSource.CreateLinkedTokenSource(token);
         var active = new ActiveDispatch(signature, decision.Action, cancellation);
-        lock (_activeSync) _active = active;
+        lock (_activeSync)
+        {
+            if (Volatile.Read(ref _manualRequests) != 0) return;
+            _active = active;
+        }
         try
         {
             var state = Copy(_saved!.State);

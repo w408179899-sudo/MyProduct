@@ -56,7 +56,7 @@ internal sealed partial class HuntController
             game.CurrentPressure is { } pressure && (pressure.OnPet!=0 || pressure.OnPlayer!=1 ||
                 pressure.Elites!=0 || pressure.HighLevel!=0 || pressure.HealthLossPerSecond>0))
             return FinishPull("unsafe");
-        var arrived=distance<=HunterCombatDistance.MeleeReach;
+        var arrived=distance<=settings.MeleeReach;
         if (!waiting && arrived) return false;
         var now=_clock.GetTimestamp();
         if (waiting)

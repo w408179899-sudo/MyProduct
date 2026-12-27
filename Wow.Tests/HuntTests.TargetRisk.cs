@@ -7,14 +7,23 @@ namespace Wow.Tests;
 
 internal static partial class HuntTests
 {
+    // Stable identities let equal-distance direct shots exercise the model tie breakers.
+    private static NearbyMonster DirectPeer(bool first, int level = 15, decimal x = 20) =>
+        FreeMonster(first ? "first" : "second", level, x) with
+        {
+            Id = new Guid(first ? 1 : 2, 0, 0, new byte[8]),
+            // More than eight yards apart keeps the two place histories distinct.
+            Position = new(x, first ? 4.1m : -4.1m, 0)
+        };
+
     internal static async Task TargetRiskAsync(HuntLossModel model)
     {
         string[] modes=["collect","shadow","active","ranked","far","defense","partial","unknown"];
         if (model.Model==HuntLossModel.Adds) modes=[..modes,"combat","pet"];
         foreach (var mode in modes)
         {
-            var first = FreeMonster("first",15,20) with { Position=new(20,4,0) };
-            var other = FreeMonster("second",15,20) with { Position=new(mode=="far" ? 25 : 20.5m,-4,0) };
+            var first = DirectPeer(true);
+            var other = DirectPeer(false, x: mode=="far" ? 25 : 20);
             var threat = FreeMonster("danger",15,20,true) with { Position=new(20,21,0) };
             if (mode=="defense") first = first with { Target=Scope.Player };
             var game = FreeGame(first,other,threat);

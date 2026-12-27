@@ -30,7 +30,7 @@ internal sealed partial class WowSkillUnits(WowSkillMemory memory)
         uint ChannelEnd, float Distance, float Reach, RogueState? Rogue, CareResource? PlayerHealth,
         CareResource? EnemyHealth, CombatPower? Power, CombatEffects? Effects) Read(
         SkillGameSession session, CancellationToken token, bool contest = true, WowHuntLayout? hunt = null,
-        WowPetCombatLayout? petCombat = null, uint? rogueClock = null, uint[]? sliceIds = null, uint? detailTick = null, bool sampleEffects = false, bool watchTargetCast = false, bool verifyEffects = false)
+        WowPetCombatLayout? petCombat = null, uint? rogueClock = null, uint[]? sliceIds = null, uint? detailTick = null, bool sampleEffects = false, bool watchTargetCast = false, bool verifyEffects = false, bool watchFacing = false)
     {
         var selector = memory.Relative(memory.Layout.SelectedTarget, 20);
         var target = new Guid(selector.AsSpan(0, 16));
@@ -67,7 +67,12 @@ internal sealed partial class WowSkillUnits(WowSkillMemory memory)
         var castTimes = casting == 0 ? new byte[8] : memory.Read(player.Object + 0x418, 8);
         var channel = ReadUInt32LittleEndian(memory.Read(player.Object + memory.Layout.ChannelSpellOffset, 4));
         var channelTimes = channel == 0 ? new byte[8] : memory.Read(player.Object + 0x430, 8);
-        var distance = attackable ? Vector3.Distance(Position(player), Position(unit)) : 0;
+        // Refresh both positions together when checking rear-only actions. An
+        // unavailable facing sample must not prevent other attacks.
+        var self=attackable ? Position(player,watchFacing) : default;
+        var enemy=attackable ? Position(unit,watchFacing) : default;
+        var distance = Vector3.Distance(self,enemy);
+        float? aspect=null;
         RogueState? rogue = null;
         if (attackable && rogueClock is { } tick && ManaLayout.ReadRogue(player.Object, memory) is { } power)
         {
@@ -104,11 +109,18 @@ internal sealed partial class WowSkillUnits(WowSkillMemory memory)
             }
         }
         var reach = attackable ? CombatReach(player.Object) + CombatReach(unit.Object) : 0;
+        if (watchFacing && attackable && distance is >0 and <=5)
+            aspect=Observe<float?>(() =>
+            {
+                var descriptor=ReadInt32LittleEndian(memory.Read(unit.Archetype+0x30,4));
+                var component=Component(unit.Entity,unit.Archetype,descriptor);
+                return RelativeBearing(memory.ReadUncached(component+0x10,0x78),self,enemy);
+            },null);
         Require(Valid(player) && Valid(unit) &&
             memory.Relative(memory.Layout.SelectedTarget, selector.Length).AsSpan().SequenceEqual(selector) &&
             Pointer(memory.Relative(memory.Layout.World.ObjectManagerRva, 8)) == manager,
             "监测期间锁定目标发生变化。");
-        return (new(target, attackable, claimed, contest, targetOfTarget, pets), casting,
+        return (new(target, attackable, claimed, contest, targetOfTarget, pets) {TargetAspect=aspect}, casting,
             ReadUInt32LittleEndian(castTimes), ReadUInt32LittleEndian(castTimes.AsSpan(4)),
             channel, ReadUInt32LittleEndian(channelTimes), ReadUInt32LittleEndian(channelTimes.AsSpan(4)), distance, reach, rogue,
             new CareResource(playerHealth.Current, playerHealth.Maximum),new CareResource(hp.Current,hp.Maximum),
@@ -380,6 +392,25 @@ internal sealed partial class WowSkillUnits(WowSkillMemory memory)
         return (ReadUInt64LittleEndian(header) & ~1UL) == unit.Entity &&
             new Guid(header.AsSpan(8, 16)) == unit.Guid && memory.UInt64(unit.Slot) == unit.Object &&
             memory.UInt64(unit.Entity + 8) == unit.Archetype;
+    }
+
+    internal static float? RelativeBearing(ReadOnlySpan<byte> pose, Vector3 player, Vector3 target)
+    {
+        // Relative to Position+0x10. Only use ordinary, unattached transforms.
+        if (pose.Length!=0x78 || (ReadUInt64LittleEndian(pose)&~1UL)!=0 || ReadUInt64LittleEndian(pose[8..])!=0 ||
+            (ReadUInt32LittleEndian(pose[0x10..]) & 0x141)!=0) return null;
+        static Vector3 Point(ReadOnlySpan<byte> p) =>
+            new(ReadSingleLittleEndian(p),ReadSingleLittleEndian(p[4..]),ReadSingleLittleEndian(p[8..]));
+        var local=Point(pose[0x28..]);
+        var world=Point(pose[0x6c..]);
+        var yaw=ReadSingleLittleEndian(pose[0x38..]);
+        if (!(Vector3.DistanceSquared(local,world)<.0001f) || world!=target ||
+            !float.IsFinite(yaw) || MathF.Abs(yaw)>MathF.Tau+.001f) return null;
+        var delta=player-world;
+        var length=MathF.Sqrt(delta.X*delta.X+delta.Y*delta.Y);
+        if (!float.IsFinite(length) || length<.25f) return null;
+        var dot=(delta.X*MathF.Cos(yaw)+delta.Y*MathF.Sin(yaw))/length;
+        return MathF.Acos(Math.Clamp(dot,-1,1))*(180f/MathF.PI);
     }
 
     private Vector3 Position(UnitRef unit, bool uncached = false)

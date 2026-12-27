@@ -95,8 +95,13 @@ internal sealed record HuntWorld(SkillGameSession Session, RoutePosition Positio
 }
 // Identity and position are verified while the faction relationship is unresolved.
 internal sealed record HuntContact(Guid Id, HuntRoutePoint Position, Guid? Target);
+// A veto may apply to one immutable published monster instance only. A new
+// observation replaces that instance even if the position and health are identical.
+internal readonly record struct HuntSelectionVeto(NearbyMonster? RetryAfterUpdate);
 internal sealed record HuntMonsters(SkillGameSession Session, IReadOnlyList<NearbyMonster> Units)
 {
+    internal bool RetainsSelectionVeto(NearbyMonster prior) =>
+        CarriedUnits.Contains(prior.Id) && Units.Any(unit => ReferenceEquals(unit, prior));
     public bool Incomplete { get; init; }
     public IReadOnlyList<HuntContact> Contacts { get; init; } = [];
     internal ImmutableHashSet<Guid> InheritedFactions { get; init; } = ImmutableHashSet<Guid>.Empty;
@@ -138,6 +143,7 @@ internal interface IHuntSession : ISkillCombatSession
 {
     long LastWorldVersion => 0;
     Guid WorldGeneration => Guid.Empty;
+    HuntMonsters? CombatSurvey => null;
     CombatPressure? CurrentPressure => null;
     ClearanceChoice? CaptureClearance(HuntWorld world,long survey,long observed,TargetChoice pick,Guid[] candidates)=>null;
     PackSignal? CurrentPack => null;
@@ -157,14 +163,14 @@ internal interface IHuntSession : ISkillCombatSession
     Task<bool> TryLootAsync(HuntLoot expected, HuntLootAction action, CancellationToken token, Func<HuntLoot, bool>? canInteract = null);
     Task<bool> TryInputAsync(HuntWorld expected, HuntInput action, CancellationToken token, Guid petEnemy = default,
         Guid candidate = default, decimal? selectionReach = null, bool requireAttacker = false, ShotGuard? shotGuard = null,
-        Action? onSelectionOutOfRange = null, Action? onMouseMiss = null, Action? onSelectionBlocked = null);
+        Action? onSelectionOutOfRange = null, Action? onMouseMiss = null, Action<HuntSelectionVeto>? onSelectionBlocked = null);
     Task<bool> ToggleStealthAsync(string key, CancellationToken token);
     Task<bool> TrySummonPetAsync(HuntWorld expected, string key, CancellationToken token);
     Task<bool> TryRevivePetAsync(HuntWorld expected, string key, CancellationToken token);
     Task<HuntMove> MoveAsync(HuntWorld expected, RouteExecutionRequest request, Func<HuntWorld, CancellationToken, Task<bool>> keepMoving,
         CancellationToken token);
     Task<HuntMove> FaceAsync(HuntWorld expected, HuntRoutePoint target, Func<HuntWorld, CancellationToken, Task<bool>> keepFacing,
-        CancellationToken token, bool precise = false, double? combatYawTolerance = null);
+        CancellationToken token, bool precise = false, double? combatYawTolerance = null, Func<HuntRoutePoint>? currentAim = null);
     bool IsDirectMovementClear(RoutePosition position, HuntRoutePoint target) => true;
     Task ReleaseAsync(CancellationToken token);
 }
@@ -203,6 +209,8 @@ internal interface IHuntNavigation
     bool IsOutsideWalkableGround(RoutePosition position, CancellationToken token);
     EscapeStep? PlanEscape(RoutePosition start, HuntRoutePoint? goal, HuntEscape memory,
         HuntMonsterObstacles obstacles, CancellationToken token) => null;
+    IReadOnlyList<CoordinateRoute?> PlanFlight(RoutePosition start,IReadOnlyList<HuntRoutePoint> goals,
+        CancellationToken token,HuntMonsterObstacles obstacles) => PlanLocal(start,goals,true,token,obstacles);
     IReadOnlyList<CoordinateRoute?> PlanLocal(RoutePosition start, IReadOnlyList<HuntRoutePoint> destinations,
         bool projectGround, CancellationToken token, HuntMonsterObstacles? monsterObstacles = null);
 }

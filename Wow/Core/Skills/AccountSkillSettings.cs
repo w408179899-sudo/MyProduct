@@ -69,7 +69,9 @@ internal sealed record AccountSkillSettings
 
 internal static class HunterCombatDistance
 {
-    internal const double MeleeReach = 2.5;
+    internal const double DefaultMeleeReach = 3.5;
+    internal static double NormalizeReach(double yards) => double.IsFinite(yards)
+        ? Math.Round(Math.Clamp(yards, 1.5, 5), 1, MidpointRounding.AwayFromZero) : DefaultMeleeReach;
 }
 
 internal static class HunterHawkSummon

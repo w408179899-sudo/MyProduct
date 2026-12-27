@@ -35,6 +35,9 @@ internal sealed partial class HuntController
     private (SkillGameSession Session, Guid Id, long Started, long? LastVeto)? _blockedSelection;
     private readonly Dictionary<Guid, long> _selectionDeferred = [];
     private SkillGameSession? _selectionScope;
+    private (NearbyMonster Unit, long Started, int Count)? _pursuitVeto;
+    private readonly Dictionary<Guid, NearbyMonster> _pausedPursuits = [];
+    private (SkillGameSession Session, Guid Generation)? _pursuitScope;
     private DateTimeOffset _freeTargetStartedAt;
     private TimeSpan _freeApproachProgressTimeout;
     private (Guid Target, string Result)? _reportedPetCandidate;
@@ -358,7 +361,9 @@ internal sealed partial class HuntController
 
     private IEnumerable<NearbyMonster> SelectFreeHuntCandidates(HuntWorld frame, IReadOnlyList<NearbyMonster> nearby,
         HuntMonsterObstacles monsterObstacles) =>
-        nearby.Where(unit => !monsterObstacles.BlocksTarget(unit.Id, unit.Position) && IsSelectable(frame, unit));
+        nearby.Where(unit => !monsterObstacles.BlocksTarget(unit.Id, unit.Position) && IsSelectable(frame, unit) &&
+            (!ReferenceEquals(_pausedPursuits.GetValueOrDefault(unit.Id), unit) ||
+             frame.CombatPriority(unit) > 0 || _engaged == unit.Id || IsSelectedFreeCandidate(frame, unit.Id)));
 
     private async Task TickFreeTargetAsync(HuntWorld frame, IReadOnlyList<NearbyMonster> units, bool defense, CancellationToken token,
         HuntMonsterObstacles? monsterObstacles = null, IReadOnlyList<NearbyMonster>? allUnits = null, bool scoreTargets = false,
@@ -511,7 +516,8 @@ internal sealed partial class HuntController
         HuntMonsterObstacles monsterObstacles, MonsterView? view, bool excludeUnreachable = true, bool defense = false,
         IReadOnlyList<NearbyMonster>? environment = null)
     {
-        var groups = units.Where(unit => frame.IsDefenseTarget(unit) || !_skipped.ContainsKey(unit.Id))
+        var groups = units.Where(unit => frame.IsDefenseTarget(unit) || !_skipped.ContainsKey(unit.Id) &&
+                (defense || !escapeEnabled || !applyPressureModel || !_race.AvoidPull(frame,unit,targetClass,retreatModel)))
             .OrderBy(unit => PathRecordingBuffer.Distance(frame.Position.Point, unit.Position!.Value)).ThenBy(unit => unit.Id)
             .GroupBy(unit => (Priority: frame.CombatPriority(unit),
                 Rank: defense ? 0 : _monsterRanks.GetValueOrDefault(unit.Name, int.MaxValue),
@@ -586,6 +592,7 @@ internal sealed partial class HuntController
                 _targetChoiceId = choice.Monster.Id;
             }
             _blockedSelection = null;
+            _pursuitVeto = null;
             var position = choice.Monster.Position!.Value;
             var inStopRange = InAcquireRange(frame, position, choice.Monster.Id) &&
                 (defense || !_snap.Melee || AtMeleeRange(frame, position));
@@ -708,8 +715,8 @@ internal sealed partial class HuntController
         HuntMonsterObstacles monsterObstacles, CancellationToken token) =>
         !monsterObstacles.Blocks(frame.Position.Point, position) && FreeNavigation.FindDirect(frame.Position, [position], token) >= 0;
 
-    private static bool AtMeleeRange(HuntWorld world, HuntRoutePoint point) =>
-        PathRecordingBuffer.Distance(world.Position.Point, point) <= HunterCombatDistance.MeleeReach;
+    private bool AtMeleeRange(HuntWorld world, HuntRoutePoint point) =>
+        PathRecordingBuffer.Distance(world.Position.Point, point) <= settings.MeleeReach;
 
     private async Task ApproachOrSelectFreeAsync(HuntWorld frame, FreeCandidate choice,
         HuntMonsterObstacles monsterObstacles, CancellationToken token)
@@ -743,12 +750,14 @@ internal sealed partial class HuntController
         var latest = position;
         IReadOnlyList<NearbyMonster> nearby = [];
         var started = _clock.GetTimestamp();
+        var facingScan = started;
         string? stopReason = null;
         if (!melee && choice.DirectShot)
         {
             if (SkipExpiredFreeSelection(frame)) return;
             SetState(HuntState.Acquire);
-            var ready = await PrepareDirectSelectionAsync(frame, id, position, choice.MouseAvailable, token).ConfigureAwait(false);
+            var ready = await PrepareDirectSelectionAsync(frame, id, position, choice.MouseAvailable, token,
+                TrackCandidateAsync, () => latest).ConfigureAwait(false);
             if (ready is null) return;
             await TryRequestFreeSelectionAsync(ready, id, started, token, directShot: true).ConfigureAwait(false);
             return;
@@ -792,9 +801,7 @@ internal sealed partial class HuntController
 
         BeginSelection(id);
         SetState(HuntState.Acquire);
-        var faced = await FaceMonsterAsync(frame, position, async (current, cancellation) =>
-            _clock.GetUtcNow() < nextScan || await RefreshTargetAsync(current, cancellation).ConfigureAwait(false) &&
-            CheckTargetDrift(position, straight: true), token).ConfigureAwait(false);
+        var faced = await FaceMonsterAsync(frame, position, TrackCandidateAsync, token, () => latest).ConfigureAwait(false);
         if (faced != HuntMove.Arrived)
         {
             if (_nominatedDefense) LogFreeDefenseSelectionBlocked(frame, id, latest, "face",
@@ -901,6 +908,7 @@ internal sealed partial class HuntController
                             plan, cancellation, published?.SurveyIssue == null).ConfigureAwait(false) is { } better)
                         {
                             if (predict && TrySwitchMoving(current, better, comparing)) return true;
+                            _lastSmartChange = (current.Session, original.Id, better.Monster.Id, _clock.GetTimestamp());
                             stopReason = "faster_attack";
                             return false;
                         }
@@ -965,6 +973,11 @@ internal sealed partial class HuntController
                         {
                             nextTab = now + InputWait;
                             await TryRequestFreeSelectionAsync(current, id, started, cancellation).ConfigureAwait(false);
+                            if (_nominated != id && _pausedPursuits.ContainsKey(id))
+                            {
+                                stopReason = "selection_paused";
+                                return false;
+                            }
                         }
                     }
                 }
@@ -983,7 +996,7 @@ internal sealed partial class HuntController
                 if (melee)
                 {
                     if (current.TargetDistance is not { } distance) return false;
-                    if (distance > HunterCombatDistance.MeleeReach) return true;
+                    if (distance > settings.MeleeReach) return true;
                     stopReason = "melee_distance";
                     return false;
                 }
@@ -1045,7 +1058,7 @@ internal sealed partial class HuntController
                     !live.Blocks(current.Position.Point, latest) &&
                     !forecast.Intercepts(current.Position.Point, latest) &&
                     better.PreviousWalk is double remaining && better.DecisionCost is double cost &&
-                    better.AttackWalk is double alternative &&
+                    better.AttackWalk is double alternative && remaining - alternative <= SmartReverseGain &&
                     RetainedApproach.ShouldKeep(switchRiskModel!, targetClass, current.Position.MapId, remaining, cost))
                 {
                     if (_retainedApproach is { Costs.ModelVeto: true } earlier &&
@@ -1067,6 +1080,7 @@ internal sealed partial class HuntController
                     }
                 }
                 var previous = id;
+                _lastSmartChange = (current.Session, previous, better.Monster.Id, _clock.GetTimestamp());
                 choice = better;
                 id = better.Monster.Id;
                 aim = latest = goal;
@@ -1091,6 +1105,14 @@ internal sealed partial class HuntController
                 replacement = null;
                 return updated;
             }
+        }
+
+        async Task<bool> TrackCandidateAsync(HuntWorld current, CancellationToken cancellation)
+        {
+            if (_clock.GetUtcNow() < nextScan && _clock.GetElapsedTime(facingScan) < FacingScanInterval) return true;
+            if (!await RefreshTargetAsync(current, cancellation).ConfigureAwait(false)) return false;
+            facingScan = _clock.GetTimestamp();
+            return CheckTargetDrift(position, straight: true);
         }
 
         bool CheckTargetDrift(HuntRoutePoint aim, bool straight)
@@ -1177,19 +1199,26 @@ internal sealed partial class HuntController
         if (_blockedSelection is { LastVeto: { } last } pending && pending.Session == frame.Session &&
             pending.Id == target && CanDeferSelection(target) && _clock.GetElapsedTime(last) < BlockedSelectionRetry)
             return;
-        var blocked = false;
+        HuntSelectionVeto? blocked = null;
         if (!await SelectEnemyAsync(frame, token,
             selectionReach: _nominatedDefense && !requireAttacker ? null : settings.TargetAcquireDistance,
-            requireAttacker: requireAttacker, directShot: directShot, onSelectionBlocked: () => blocked = true).ConfigureAwait(false))
+            requireAttacker: requireAttacker, directShot: directShot, onSelectionBlocked: veto => blocked = veto).ConfigureAwait(false))
         {
-            if (blocked && CanDeferSelection(target))
+            if (blocked?.RetryAfterUpdate is { } unit && unit.Id == target && IsUncommittedPursuit(target))
+                NotePursuitVeto(unit);
+            else _pursuitVeto = null;
+            if (blocked.HasValue && CanDeferSelection(target))
                 NoteBlockedSelection(frame, target);
             else _blockedSelection = null;
             LogFreeSelection("input_rejected", frame.Target.Id, _clock.GetElapsedTime(started));
+            if (_pausedPursuits.ContainsKey(target) && IsUncommittedPursuit(target))
+                ResetEngagement();
             return;
         }
         _blockedSelection = null;
         _selectionDeferred.Remove(target);
+        _pursuitVeto = null;
+        _pausedPursuits.Remove(target);
 
         if (directShot) _straightShotTarget = target;
         _freeSelectAttempts++;
@@ -1200,9 +1229,56 @@ internal sealed partial class HuntController
     private bool CombatSelectionEnabled => settings.SmartTargeting &&
         actions?.Behavior.Current.Profile.Combat is { Enabled: true, Targeting: true };
 
-    private bool CanDeferSelection(Guid target) => _nominated == target && !_nominatedDefense &&
+    private bool IsUncommittedPursuit(Guid target) => _nominated == target && !_nominatedDefense &&
         _nominatedClearsFor == Guid.Empty && _engaged == Guid.Empty && _selectedAt is null &&
-        _freeSelectAttempts == 0 && CombatSelectionEnabled;
+        _freeSelectAttempts == 0;
+
+    private bool CanDeferSelection(Guid target) => IsUncommittedPursuit(target) && CombatSelectionEnabled;
+
+    private void NotePursuitVeto(NearbyMonster unit)
+    {
+        var now = _clock.GetTimestamp();
+        if (_pursuitVeto is not { } previous || !ReferenceEquals(previous.Unit, unit))
+        {
+            _pursuitVeto = (unit, now, 1);
+            return;
+        }
+        var count = previous.Count + 1;
+        var elapsed = _clock.GetElapsedTime(previous.Started, now);
+        if (count < 3 || elapsed < TimeSpan.FromSeconds(2))
+        {
+            _pursuitVeto = (unit, previous.Started, count);
+            return;
+        }
+        _pausedPursuits[unit.Id] = unit;
+        _pursuitVeto = null;
+        logger.Info("hunt.free.pursuit_paused", new Dictionary<string, object?>
+        {
+            ["targetId"] = unit.Id, ["attempt"] = count, ["elapsedMs"] = elapsed.TotalMilliseconds
+        });
+    }
+
+    private void ReconcilePursuits(HuntWorld frame, HuntMonsters survey)
+    {
+        var scope = (frame.Session, game.WorldGeneration);
+        if (_pursuitScope != scope)
+        {
+            _pursuitScope = scope;
+            _pausedPursuits.Clear();
+            _pursuitVeto = null;
+            _selectionDeferred.Clear();
+            _blockedSelection = null;
+        }
+        if (_pursuitVeto is { } pending && !survey.RetainsSelectionVeto(pending.Unit))
+            _pursuitVeto = null;
+        foreach (var (id, unit) in _pausedPursuits)
+        {
+            if (!IsSelectedFreeCandidate(frame, id) && survey.RetainsSelectionVeto(unit)) continue;
+            _pausedPursuits.Remove(id);
+            _selectionDeferred.Remove(id);
+            if (_blockedSelection?.Id == id) _blockedSelection = null;
+        }
+    }
 
     private bool HasDeferredSelections(HuntWorld frame)
     {
@@ -1268,13 +1344,14 @@ internal sealed partial class HuntController
     }
 
     private async Task<HuntWorld?> PrepareDirectSelectionAsync(HuntWorld frame, Guid id,
-        HuntRoutePoint position, bool mouseAvailable, CancellationToken token)
+        HuntRoutePoint position, bool mouseAvailable, CancellationToken token,
+        Func<HuntWorld, CancellationToken, Task<bool>> track, Func<HuntRoutePoint> currentAim)
     {
         BeginSelection(id);
         if (_snap.Hybrid && !mouseAvailable) _hybridTab = true;
         if ((_snap.UseLeftClick && !_hybridTab) || IsSelectedFreeCandidate(frame, id)) return frame;
         var faced = await FaceMonsterAsync(frame, position,
-            (current, _) => Task.FromResult(Valid(current)), token).ConfigureAwait(false);
+            (current, ct) => Valid(current) ? track(current, ct) : Task.FromResult(false), token, currentAim).ConfigureAwait(false);
         if (faced == HuntMove.Died) await BeginRecoveryAsync(token).ConfigureAwait(false);
         if (faced != HuntMove.Arrived) return null;
         var now = await game.ReadWorldAsync(token).ConfigureAwait(false);
@@ -1305,12 +1382,11 @@ internal sealed partial class HuntController
         return false;
     }
 
-    private static bool FacingFreeCandidate(HuntWorld frame, HuntRoutePoint point, double tolerance = RouteFollower.PreLockYawTolerance)
-    {
-        var from = frame.Position.Point;
-        var bearing = Math.Atan2((double)(point.Y - from.Y), (double)(point.X - from.X)) * 180 / Math.PI;
-        return frame.ForwardYaw is { } yaw && Math.Abs(RouteFollower.ShortestYaw(bearing - yaw)) <= tolerance;
-    }
+    private static double TargetBearing(HuntRoutePoint from, HuntRoutePoint point) =>
+        Math.Atan2((double)(point.Y - from.Y), (double)(point.X - from.X)) * 180 / Math.PI;
+
+    private static bool FacingFreeCandidate(HuntWorld frame, HuntRoutePoint point, double tolerance = RouteFollower.PreLockYawTolerance) =>
+        frame.ForwardYaw is { } yaw && Math.Abs(RouteFollower.ShortestYaw(TargetBearing(frame.Position.Point, point) - yaw)) <= tolerance;
 
     private static double Distance(HuntWorld frame, HuntRoutePoint point) => RouteFollower.Distance(frame.Position.Point, point);
 
@@ -1323,6 +1399,7 @@ internal sealed partial class HuntController
             : await game.ReadMonstersInSessionAsync(frame.Session, token).ConfigureAwait(false);
         if (snapshot?.Session == frame.Session)
         {
+            ReconcilePursuits(frame, snapshot);
             _trailMemory?.Observe(frame,snapshot,game.WorldGeneration,_clock.GetUtcNow(),_monsterAvoidance,false);
             learning?.Survey(frame, snapshot.Units);
             if (_clearedLowAggressor != Guid.Empty && !snapshot.Units.Any(unit => unit.Id == _clearedLowAggressor))
@@ -1452,7 +1529,24 @@ internal sealed partial class HuntController
                 _lastCombatHazards?.BlocksDanger(frame.Position.Point,position) == true))
         {
             SetState(HuntState.Fight);
+            // The exit hold prevents walking back into danger. Face the pursuer in place
+            // while it closes, using combat tolerance instead of a precision route turn.
+            if (_clock.GetUtcNow() < _holdExitUntil && CanFacePursuer(frame) &&
+                !FacingFreeCandidate(frame, position, (double)settings.CombatYawTolerance))
+            {
+                var result = await FaceLockedMonsterAsync(frame, position,
+                    (next, _) => Task.FromResult(CanFacePursuer(next)), token).ConfigureAwait(false);
+                if (result == HuntMove.Died) await BeginRecoveryAsync(token).ConfigureAwait(false);
+            }
             return;
+
+            bool CanFacePursuer(HuntWorld next) =>
+                next.Session == frame.Session && next.Life == HuntLife.Alive &&
+                !next.PlayerCastingOrChanneling && next.OnTaxi != true &&
+                next.Target.Id == frame.Target.Id && next.Target is
+                    { Eligible: true, Health: > 0, BlockedByClaim: false, Defending: true, Position: { } aim } &&
+                Math.Abs(RouteFollower.ShortestYaw(TargetBearing(next.Position.Point, aim) -
+                    TargetBearing(next.Position.Point, position))) <= (double)settings.CombatYawTolerance;
         }
         if (navigation is not { } planner) return;
         var target = frame.Target.Id;
@@ -1462,7 +1556,7 @@ internal sealed partial class HuntController
         var replans = 0;
         var straightShot = StraightShot;
         var direct = (straightShot || IsFreeHunt) && (!Limited || _lastAttackSight != AttackSight.Blocked)
-            ? await MoveStraightToLockedTargetAsync(frame, KeepApproachingAsync, token, requireDirectPath: !straightShot, trackTarget: true).ConfigureAwait(false)
+            ? await MoveStraightToLockedTargetAsync(frame, KeepApproachingAsync, token, requireDirectPath: !straightShot, predictHeading: true).ConfigureAwait(false)
             : null;
         if (direct is not (null or HuntMove.Blocked) || reason is not null)
         {
@@ -1510,7 +1604,7 @@ internal sealed partial class HuntController
             : HuntMove.Blocked;
         if (!straightShot && direct is null && _lastAttackSight is not (AttackSight.Blocked or AttackSight.Unavailable) &&
             moved is (HuntMove.Blocked or HuntMove.Arrived))
-            direct = await MoveStraightToLockedTargetAsync(frame, KeepApproachingAsync, token, trackTarget: true).ConfigureAwait(false);
+            direct = await MoveStraightToLockedTargetAsync(frame, KeepApproachingAsync, token, predictHeading: true).ConfigureAwait(false);
         LogApproach(moved, direct);
 
         void LogApproach(HuntMove result, HuntMove? directResult)
@@ -1595,6 +1689,7 @@ internal sealed partial class HuntController
             RouteFollower.Distance(current.Position.Point, route.Start) > 1.5)
             return HuntMove.Interrupted;
         var request = route.GroundWalk(navigationReach, settings.NavigationReach) with { RefreshRoute = refreshRoute, ChaseStartAngle = chaseStartAngle,
+            CombatApproach = chaseStartAngle is not null || refreshRoute is not null,
             SmoothPursuit = settings.SmoothNavigation && (chaseStartAngle is not null || refreshRoute is not null),
             MovementObstacles = settings.SmoothNavigation ? liveObstacles : null,
             CombatYawTolerance = (double)settings.CombatYawTolerance, PreciseProgressTimeout = preciseProgressTimeout };

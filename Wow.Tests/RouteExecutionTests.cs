@@ -354,7 +354,8 @@ internal static class RouteExecutionTests
         using var stop = new CancellationTokenSource(TimeSpan.FromSeconds(12));
         var options = RouteDragOptions.ForCamera(new() { PrecisionTurning = true });
         foreach (var (error, tolerance, turn) in new (double, double?, bool)[]
-            { (5, 5, false), (-4, 5, false), (5.1, 5, true), (4, 3.5, true), (3.5, 3.5, false), (4, null, true) })
+            { (5, 5, false), (-4, 5, false), (5.1, 5, true), (4, 3.5, true), (3.5, 3.5, false), (4, null, true),
+                (176, 15, true), (-176, 15, true) })
         {
             var device = new SimulatedInput(90 - error, turn ? 10 : 40) { YawDegreesPerCount = 1 / 4.6 };
             var follower = new RouteFollower(_ => Task.FromResult(Pose(Points[0], device)), device, dragOptions: options);
@@ -368,6 +369,58 @@ internal static class RouteExecutionTests
         Check(await face.FaceAsync(Points[1], stop.Token, combatYawTolerance: 5) &&
             Math.Abs(input.Yaw - 90) is > .5 and <= 5 && log.Entries.Count(e => e.EventName == "route.camera.turn") == 1,
             "一次转向进入容差后不再精调");
+    }
+
+    internal static async Task FastCombatTurnAsync()
+    {
+        using var stop = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+        var options = RouteDragOptions.ForCamera(new() { PrecisionTurning = true });
+        foreach (var yaw in new[] { 176, -176 })
+        foreach (var combat in new[] { false, true })
+        {
+            var input = new SimulatedInput(90 - yaw, 10) { YawDegreesPerCount = 1 / 4.9 };
+            var watch = System.Diagnostics.Stopwatch.StartNew();
+            var follower = new RouteFollower(_ => Task.FromResult(Pose(Points[0], input)), input, dragOptions: options);
+            var ok = await follower.FaceAsync(Points[1], stop.Token, combatYawTolerance: combat ? 15 : null);
+            var peak = input.Moves.Max(m => Math.Max(Math.Abs(m.X), Math.Abs(m.Y)));
+            Console.WriteLine($"turn yaw={yaw} combat={combat} ms={watch.ElapsedMilliseconds} reports={input.Moves.Count} peak={peak}");
+            Check(ok && Math.Abs(RouteFollower.ShortestYaw(input.Yaw - 90)) <= (combat ? 15 : .5) &&
+                !input.Walking && !input.Right && peak <= 8,
+                $"turn step limit combat={combat} yaw={input.Yaw} peak={peak}");
+        }
+    }
+
+    internal static async Task FastTurnInputAsync()
+    {
+        using var stop = new CancellationTokenSource(TimeSpan.FromSeconds(12));
+        var options = RouteDragOptions.ForCamera(new() { PrecisionTurning = true });
+        foreach (var gain in new[] { 3.8, 4.45, 5.8 })
+        {
+            var input = new SimulatedInput(266, 10) { YawDegreesPerCount = 1 / gain };
+            var camera = new RouteCameraInputState { RightDown = true, KeepRightDown = true };
+            await input.MouseDownAsync(InputMouseButton.Right, stop.Token);
+            var follower = new RouteFollower(_ => Task.FromResult(Pose(Points[0], input)), input,
+                dragOptions: options, cameraInput: camera);
+            Check(await follower.FaceAsync(Points[1], stop.Token, combatYawTolerance: 5) &&
+                Math.Abs(RouteFollower.ShortestYaw(input.Yaw - 90)) <= 5 &&
+                input.Moves.All(m => Math.Abs(m.X) <= 8 && Math.Abs(m.Y) <= 8) &&
+                input.Events.Count(e => e == "right-down") == 1 && input.Right && !input.Walking,
+                $"recheck actual yaw and preserve held button gain={gain}");
+            await input.MouseUpAsync(InputMouseButton.Right, stop.Token);
+        }
+        foreach (var escape in new[] { false, true })
+        {
+            using var cancel = CancellationTokenSource.CreateLinkedTokenSource(stop.Token);
+            var input = new SimulatedInput(265, 10) { YawDegreesPerCount = 1 / 4.45 };
+            var follower = new RouteFollower(_ => Task.FromResult(Pose(Points[0], input)), input,
+                dragOptions: options, onCameraInput: () => { if (input.Moves.Count == 3) cancel.Cancel(); });
+            var request = new CoordinateRoute(1, Points[0], [Points[1]], 30).ToWalkRequest() with { EscapeTurn = true };
+            await ThrowsAsync<OperationCanceledException>(() => escape
+                ? follower.ExecuteAsync(request, cancel.Token)
+                : follower.FaceAsync(Points[1], cancel.Token, combatYawTolerance: 15));
+            Check(input.Moves.Count == 3 && !input.Right && !input.Walking && input.Starts == 0,
+                "cancellation cuts off the current drag and releases the owned button");
+        }
     }
 
     internal static async Task ChaseStartAngleAsync()

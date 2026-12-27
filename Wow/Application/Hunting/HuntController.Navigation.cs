@@ -17,7 +17,7 @@ internal sealed partial class HuntController
     private async Task<HuntMove> MoveToPlannedPointAsync(HuntWorld frame, HuntRoutePoint point, decimal reach,
         Func<HuntWorld, CancellationToken, Task<bool>> keepMoving, CancellationToken token, Action<HuntWorld>? observeArrival = null,
         bool useStairNavigation = false, bool preciseEnd = true, bool ignoreDanger = false, decimal navigationReach = .85m,
-        bool recoverStationApproach = false, MaintenanceTrip? returningTrip = null)
+        bool recoverStationApproach = false, MaintenanceTrip? returningTrip = null, bool combatApproach = false)
     {
         if (navigation is null) return HuntMove.Blocked;
         var generation=game.WorldGeneration;
@@ -56,6 +56,7 @@ internal sealed partial class HuntController
 
         if (CreatePointWalk(route, point, reach, preciseEnd, navigationReach) is not { } request) return HuntMove.Blocked;
         LogPlannedPoint(route);
+        if (combatApproach) request = request with { CombatApproach = true };
         // Combat revalidates the target at every step. Never start an independent retreat
         // toward a stale position while the combat controller owns the approach.
         if (State == HuntState.Approach && settings.SmoothNavigation && request.SmoothGround is not null)
@@ -264,6 +265,24 @@ internal sealed partial class HuntController
         return await TryLeaveDangerCircleAsync(frame,hazards,token,_engaged,patrol).ConfigureAwait(false);
     }
 
+    // A rejected arc only disables rolling starts. The selected route and its
+    // normal safety checks still apply after stationary alignment.
+    private sealed class EscapeArc
+    {
+        private HuntMonsterCircle[]? _circles;
+
+        internal void Observe(HuntMonsters survey, IEnumerable<HuntMonsterCircle> hazards,
+            IEnumerable<HuntRoutePoint> pursuers)
+        {
+            _circles = survey.Incomplete || survey.Contacts.Count != 0 ||
+                survey.Units.Any(u => u.Position == null)
+                ? null : [.. hazards, .. pursuers.Select(p => new HuntMonsterCircle(p, 4, 3, false))];
+        }
+
+        internal bool Clear(HuntRoutePoint from, HuntRoutePoint to) =>
+            _circles != null && !_circles.Any(c => HuntMonsterObstacles.Intersects(from, to, c));
+    }
+
     private async Task<bool> TryLeaveDangerCircleAsync(HuntWorld frame, HuntMonsterObstacles obstacles,
         CancellationToken token, Guid following = default,PatrolObservation? patrol=null)
     {
@@ -301,7 +320,11 @@ internal sealed partial class HuntController
             if (current.Session != frame.Session || current.Life != HuntLife.Alive ||
                 PathRecordingBuffer.Distance(current.Position.Point, route.Start) > .6) return true;
             var progress = new HuntRouteProgress();
-            var request = progress.Track(route.ToWalkRequest(settings.NavigationReach));
+            var arc = new EscapeArc();
+            var request = progress.Track(route.ToWalkRequest(settings.NavigationReach) with
+            {
+                EscapeTurn = true, EscapeArcClear = route.AtFootOfSlope ? null : arc.Clear
+            });
             var nextScan = DateTimeOffset.MinValue;
             string? stopReason = null;
             bool StopExit(string reason)
@@ -324,6 +347,9 @@ internal sealed partial class HuntController
                     return StopExit("defense");
                 var observed = following == Guid.Empty ? MonsterObstacles(next, survey.Units) :
                     CombatHazards(next,survey,following);
+                var defending = survey.Units.Where(next.IsDefenseTarget).Select(u => u.Position!.Value);
+                if (next.Target is { Defending: true, Position: { } enemy }) defending = defending.Append(enemy);
+                arc.Observe(survey, observed.Circles.Concat(observed.ExitRisks), defending);
                 if (!DangerExit.SafeEnd(end, observed)) return StopExit("exit_buffer");
                 if (progress.Blocks(next, exit.Limits(observed))) return StopExit("route_blocked");
                 var remaining = progress.ExitRisk(next, observed);
@@ -400,7 +426,7 @@ internal sealed partial class HuntController
 
     private async Task<HuntMove?> MoveStraightToLockedTargetAsync(HuntWorld frame,
         Func<HuntWorld, CancellationToken, Task<bool>> keepApproaching, CancellationToken token, bool requireDirectPath = false,
-        bool trackTarget = false)
+        bool predictHeading = false)
     {
         var current = await ReadLockedApproachWorldAsync(frame, token).ConfigureAwait(false);
         if (current?.Target.Position is not { } aim) return null;
@@ -410,7 +436,7 @@ internal sealed partial class HuntController
         var monsterObstacles = await ReadMovementMonsterObstaclesAsync(current, token).ConfigureAwait(false);
         if (monsterObstacles is null || monsterObstacles.Blocks(current.Position.Point, aim)) return null;
         if (StraightShot && !game.IsDirectMovementClear(current.Position, aim)) return null;
-        var trace = settings.SmoothNavigation && trackTarget ? navigation?.OpenPursuitTrace(current.Position, aim, token) : null;
+        var trace = settings.SmoothNavigation && predictHeading ? navigation?.OpenPursuitTrace(current.Position, aim, token) : null;
         if (requireDirectPath && (monsterObstacles.CoversDanger(current.Position.Point) ||
             trace is null && FreeNavigation.FindDirect(current.Position, [aim], token) < 0)) return null;
 
@@ -424,7 +450,7 @@ internal sealed partial class HuntController
         var request = ChasePoint(current, aim, .85m) with
         {
             PreciseNavigation = true,
-            MovingTarget = trackTarget ? () => aim : null,
+            MovingTarget = () => aim,
             PursuitHeading = predict ? time => time >= sampled && time - sampled <= TimeSpan.FromMilliseconds(180) ? heading : null : null
         };
         var guard = GuardMovementAgainstMonsterGroups(current, ContinueAsync, (next, observed) =>
@@ -432,7 +458,7 @@ internal sealed partial class HuntController
             monsterObstacles = observed;
             if (heading is { } projected && observed.Blocks(next.Position.Point, projected)) heading = null;
             if (!observed.Blocks(next.Position.Point, aim)) return true;
-            if (trackTarget) LogBlocked(next, "monster_obstacle");
+            LogBlocked(next, "monster_obstacle");
             return false;
         });
         return await MoveAsync(current, request, guard, token).ConfigureAwait(false);
@@ -441,14 +467,13 @@ internal sealed partial class HuntController
         {
             if (next.Target.Position is not { } position) return false;
             var drift = PathRecordingBuffer.Distance(aim, position);
-            if (!trackTarget && drift >= TargetDriftLimit) return false;
             if (!await keepApproaching(next, cancellation).ConfigureAwait(false)) return false;
             if (!requireDirectPath && _lastAttackSight == AttackSight.Blocked)
             {
                 requireDirectPath = true;
                 if (!Direct(next.Position, position, cancellation)) return false;
             }
-            if (!trackTarget || drift < .5) return true;
+            if (drift < .5) return true;
 
             var blocked = monsterObstacles.Blocks(next.Position.Point, position) ? "monster_obstacle" :
                 !game.IsDirectMovementClear(next.Position, position) ? "map_obstacle" :
@@ -629,6 +654,9 @@ internal sealed partial class HuntController
 
         internal RouteExecutionRequest Track(RouteExecutionRequest request)
         {
+            _avoidance=null;
+            _motion=null;
+            _current=_preview=null;
             SetWaypoint(request.Route.Points, 0);
             if (includeBlocks is not null && request.SmoothGround is { } ground &&
                 request.RefreshRoute is null && request.MovementObstacles is null)
@@ -648,6 +676,11 @@ internal sealed partial class HuntController
                 }
             }
             return request with { WaypointChanged = SetWaypoint };
+        }
+
+        internal void SeedFlightLimits(HuntMonsterCircle[] hazards)
+        {
+            if(_current!=null && hazards.Length>0) _current=_current.WithForecasts([..hazards]);
         }
 
         internal bool Blocks(HuntWorld frame, HuntMonsterObstacles obstacles)

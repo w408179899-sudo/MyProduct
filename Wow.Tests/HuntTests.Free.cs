@@ -772,6 +772,28 @@ internal static partial class HuntTests
     internal static async Task FreeHuntRevalidatesTargetAsync()
     {
         var unit = FreeMonster("等级会变化", 15, 8);
+        foreach (var scenario in new[] { "shift", "changed", "far", "session" })
+        {
+            var clock = new Clock();
+            var tracking = FreeGame(unit);
+            var controller = FreeBot(tracking, clock, new FakeHuntNavigation());
+            var moving = unit with { Position = new(8, 2, 0) };
+            tracking.OnFace = () =>
+            {
+                clock.Advance(180);
+                tracking.Monsters = scenario switch
+                {
+                    "changed" => new(Scope, [moving with { Id = Guid.NewGuid() }]),
+                    "far" => new(Scope, [moving with { Position = new(8, 4, 0) }]),
+                    "session" => new(Scope with { Player = Guid.NewGuid() }, [moving]),
+                    _ => new(Scope, [moving])
+                };
+            };
+            await controller.TickAsync(default);
+            Check(tracking.Faces == 1 && tracking.Spells.Count == 0 && (scenario == "shift"
+                ? tracking.FacedPoints.Single() == moving.Position && tracking.Inputs.SequenceEqual([HuntInput.SelectEnemy])
+                : tracking.LastFaceAllowed == false && tracking.Inputs.Count == 0), "pre-lock tracking " + scenario);
+        }
         var game = FreeGame(unit);
         var bot = FreeBot(game, new Clock(), new FakeHuntNavigation());
         game.OnFace = () => game.Monsters = new(Scope, [unit with { Level = 18 }]);
@@ -1427,7 +1449,7 @@ internal static partial class HuntTests
             input.Events.Where(item => item is "w-down" or "w-up" or "cast-while-walking" or "cast-standing")
                 .SequenceEqual(["w-down", "cast-while-walking", "w-up"]) &&
             target.X - player.X == 30 && !input.Walking, "锁怪后只按住一次 W，进入 30 码发起手再松键。");
-        Check(game.Moves.Single().SmoothPursuit == smooth, "追击必须遵循账号移动设置。");
+        Check(game.Moves.Single().CombatApproach && game.Moves.Single().SmoothPursuit == smooth, "追击必须遵循账号移动设置。");
         if (moving)
             Check(nav.LocalCalls.Any(call => call.Destinations.Contains(target)), "用移动后的位置更新路线。");
     }

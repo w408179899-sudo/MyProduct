@@ -64,7 +64,7 @@ internal sealed partial class HuntController
     private async Task ContinueHunterMeleeAsync(HuntWorld frame, SkillCombatFrame combat, HuntRoutePoint position,
         double distance, bool outOfArrows, CancellationToken token)
     {
-        var meleeReach = distance <= HunterCombatDistance.MeleeReach;
+        var meleeReach = distance <= settings.MeleeReach;
         var casting = combat.CastingSpell != 0 || combat.ChannelSpell != 0;
         Task<bool>? facing = null;
         var handled = await _skills.TickAsync(combat, token, melee: true,
@@ -79,7 +79,7 @@ internal sealed partial class HuntController
         if (!_engagedDefense && !InsideHuntArea(frame, position)) return;
         SetState(HuntState.Approach);
         var lastObserved = frame;
-        const double stopDistance = HunterCombatDistance.MeleeReach;
+        var stopDistance = settings.MeleeReach;
         if (StraightShot)
         {
             var result = await MoveStraightToLockedTargetAsync(frame, KeepApproachingAsync, token).ConfigureAwait(false);
@@ -109,7 +109,7 @@ internal sealed partial class HuntController
 
         var movement = "planned";
         var moved = await MoveToPlannedPointAsync(frame, position, (decimal)stopDistance,
-            KeepApproachingAsync, token, observed => lastObserved = observed).ConfigureAwait(false);
+            KeepApproachingAsync, token, observed => lastObserved = observed, combatApproach: true).ConfigureAwait(false);
         if (straight is null && moved == HuntMove.Blocked &&
             await MoveStraightToLockedTargetAsync(frame, KeepApproachingAsync, token).ConfigureAwait(false) is { } direct)
         {
@@ -139,7 +139,7 @@ internal sealed partial class HuntController
         var sameTarget = TryGetCombatTarget(observed, combat, out var target);
         double? distance = sameTarget ? PathRecordingBuffer.Distance(observed.Position.Point, target) : null;
         var reason = !sameTarget ? "target_unavailable" :
-            distance <= HunterCombatDistance.MeleeReach ? "inside_melee_range" :
+            distance <= settings.MeleeReach ? "inside_melee_range" :
                 result == HuntMove.Arrived ? "arrival_outside_melee_range" : "outside_melee_range";
         var approach = (combat.Session, combat.Target, result, movement, reason, outOfArrows);
         if (_lastMeleeApproach == approach && _clock.GetElapsedTime(_lastMeleeApproachAt) < TimeSpan.FromSeconds(5)) return;
@@ -161,7 +161,7 @@ internal sealed partial class HuntController
         if (!TryGetCombatTarget(frame, combat, out var aim) || !WithinAttackDistance(frame) ||
             !AllowsRange(frame, aim)) return false;
 
-        var faced = await FaceMonsterAsync(frame, aim, (next, _) => Task.FromResult(StillFacingTarget(next)), token)
+        var faced = await FaceLockedMonsterAsync(frame, aim, (next, _) => Task.FromResult(StillFacingTarget(next)), token)
             .ConfigureAwait(false);
         if (faced == HuntMove.Died) await BeginRecoveryAsync(token).ConfigureAwait(false);
         if (faced != HuntMove.Arrived) return false;
@@ -175,7 +175,7 @@ internal sealed partial class HuntController
             (!melee || BearingStillValid(next.Position.Point, aim, target));
 
         bool AllowsRange(HuntWorld current, HuntRoutePoint target) => !melee ||
-            PathRecordingBuffer.Distance(current.Position.Point, target) <= HunterCombatDistance.MeleeReach;
+            PathRecordingBuffer.Distance(current.Position.Point, target) <= settings.MeleeReach;
     }
 
     private static bool BearingStillValid(HuntRoutePoint player, HuntRoutePoint aim, HuntRoutePoint target)

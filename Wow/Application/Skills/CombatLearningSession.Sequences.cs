@@ -106,6 +106,7 @@ internal sealed partial class CombatLearningSession
             _model?.Predict(new(state.Health,state.MaximumHealth,state.Energy,state.Points,baseline,other.SpellId))
                 is {Trusted:true} prediction && prediction.SpellId==baseline;
         var context=SequenceContext(state,prefix);
+        if(legal.Contains(53u)) context+=".rear";
         if (Label(baseline)==CombatStep.BuilderLabel && Label(other.SpellId)==CombatStep.FinisherLabel &&
             (baseline!=CombatStep.BuilderLabel || other.SpellId!=CombatStep.FinisherLabel))
             context += ".build-finish";

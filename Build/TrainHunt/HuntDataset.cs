@@ -161,18 +161,24 @@ internal static partial class HuntDataset
                     max(json_extract(event,'$.Pursuit.CutOff')) AS cutoff,
                     max(json_extract(event,'$.Pursuit.DamageStops')) AS damage,
                     max(json_extract(event,'$.Pursuit.RiskStops')) AS risk,
+                    max(json_extract(event,'$.FirstMotionMs')) AS firstMotion,
+                    max(json_extract(event,'$.MaxPauseMs')) AS longestPause,
+                    max(json_extract(event,'$.Decision.Battles')) AS support,
+                    max(json_extract(event,'$.Decision.Survival')-json_extract(event,'$.Decision.Escape')) AS margin,
+                    max(json_array_length(event,'$.Turns')) AS turns,
                     max(json_extract(event,'$.DurationMs')) AS duration,
                     max(json_extract(event,'$.Distinct')-json_extract(event,'$.Initial')) AS adds,
                     max(json_extract(event,'$.StartHealth')-json_extract(event,'$.MinimumHealth')) AS loss
                 FROM flight GROUP BY Source,id
             )
             SELECT Source,outcome,count(*),sum(adds>0),round(avg(duration)),round(avg(loss),2),triggerModel,sum(case when outcome='safe' and verified then 1 else 0 end),
-                count(pet),total(pet>0),total(redirected>0),total(cutoff>0),total(damage>0),total(risk>0),count(sent),total(sent),count(rise)
+                count(pet),total(pet>0),total(redirected>0),total(cutoff>0),total(damage>0),total(risk>0),count(sent),total(sent),count(rise),
+                count(margin),total(support>=20),total(margin<=0),count(firstMotion),round(avg(firstMotion)),max(longestPause),total(turns),total(turns>0)
             FROM episodes GROUP BY Source,outcome,triggerModel ORDER BY Source,outcome,triggerModel
             """;
         using var rows = cmd.ExecuteReader();
         while (rows.Read())
-            yield return FormattableString.Invariant($"{rows[0]} result={rows[1]} episodes={rows[2]} withAdds={rows[3]} meanMs={rows[4]} meanDropPoints={rows[5]} pressureTrigger={rows[6]} confirmedSafe={rows[7]} tracked={rows[8]} withPet={rows[9]} redirected={rows[10]} cutOff={rows[11]} damageStops={rows[12]} riskStops={rows[13]} potionAttempts={rows[14]} potionSent={rows[15]} hpRose={rows[16]}");
+            yield return FormattableString.Invariant($"{rows[0]} result={rows[1]} episodes={rows[2]} withAdds={rows[3]} meanMs={rows[4]} meanDropPoints={rows[5]} pressureTrigger={rows[6]} confirmedSafe={rows[7]} tracked={rows[8]} withPet={rows[9]} redirected={rows[10]} cutOff={rows[11]} damageStops={rows[12]} riskStops={rows[13]} potionAttempts={rows[14]} potionSent={rows[15]} hpRose={rows[16]} estimates={rows[17]} learned={rows[18]} shortReserve={rows[19]} moved={rows[20]} meanStartMs={rows[21]} maxPauseMs={rows[22]} turns={rows[23]} redirectedFlights={rows[24]}");
     }
 
     internal static IEnumerable<string> Summary(string dataset)
@@ -259,6 +265,7 @@ internal static partial class HuntDataset
         string owner = "";
         string? result = null;
         HuntTrainingFrame? segment=null;
+        FlightTurn[]? turns=null;
         RetreatEstimate? final=null;
         RetreatPlan? firstPlan=null;
         static bool? Failure(string? outcome) => outcome switch
@@ -273,14 +280,19 @@ internal static partial class HuntDataset
             {
                 if (first!=null) report?.Invoke(owner,first,firstPlan,result);
                 if (legs && segment!=null) yield return (owner,segment,segment.Retreat!.Leg!.Failure);
-                if (!legs && first!=null) yield return (owner,first with {FinalRetreatCost=final},Failure(result));
+                if (!legs && first!=null) yield return (owner,first with {FinalRetreatCost=final,FinalTurns=turns},Failure(result));
                 first = f;
                 segment=null;
                 final=null;
                 firstPlan=null;
+                turns=null;
                 owner = rows.GetString(0);
                 result = null;
             }
+            if (turns!=null && (current.Turns==null || !turns.SequenceEqual(current.Turns.Take(turns.Length))) ||
+                result!=null && current.Turns?.Length!=turns?.Length)
+                throw new InvalidDataException("Retreat turn history changed");
+            turns=current.Turns;
             if (firstPlan!=null && firstPlan!=current.FirstPlan)
                 throw new InvalidDataException("First retreat plan changed during the same flight");
             firstPlan??=current.FirstPlan;
@@ -321,7 +333,7 @@ internal static partial class HuntDataset
         }
         if (first!=null) report?.Invoke(owner,first,firstPlan,result);
         if (legs && segment!=null) yield return (owner,segment,segment.Retreat!.Leg!.Failure);
-        if (!legs && first!=null) yield return (owner,first with {FinalRetreatCost=final},Failure(result));
+        if (!legs && first!=null) yield return (owner,first with {FinalRetreatCost=final,FinalTurns=turns},Failure(result));
     }
 
     internal sealed record RetreatRoute(FieldKey Field,Guid Run,int Seq,Guid Retreat,double StartHealth,
@@ -482,7 +494,7 @@ internal static partial class HuntDataset
         var totals=new Dictionary<(FieldKey Key,string Decision),(int Cases,int Severe,int Unknown,double Life,double Escape)>();
         foreach(var (source,f,loss) in PressureWindows(dataset))
         {
-            if(f.Hp is not (>=45 and <65) || f.Combat!=true || f.Pressure is not
+            if(f.Hp is not (>0 and <=100) || f.Combat!=true || f.Pressure is not
                 {HealthLossPerSecond:>=4,SurveyMs:<=1000,OnPlayer:>0} p || p.OnPlayer<2 && p.Elites==0) continue;
             var hp=f.Hp.Value;
             var bucket=pressure.Buckets.GetValueOrDefault(Key(f,pressure.Model));
@@ -1468,13 +1480,41 @@ internal static partial class HuntDataset
         foreach (var legacyTrials in trialModes)
         {
             var reproduced=Train(dataset,validation,expected.Model,reserved,legacyOrder:legacy,legacyTrials:legacyTrials, distinguishPartial:expected.SurveyKeyVersion != null, healthBands:expected.SurveyKeyVersion == 2);
+            if (expected.FlightTurns==null) reproduced=reproduced with {FlightTurns=null};
+            if (expected.FightRates==null) reproduced=reproduced with { FightRates=null };
             if (JsonSerializer.SerializeToUtf8Bytes(reproduced).SequenceEqual(bytes)) return expected;
+            if(expected.FightRates!=null)
+            {
+                var original=reproduced with {FightRates=TrainFightRates(dataset,validation,reserved,null,true)};
+                if(JsonSerializer.SerializeToUtf8Bytes(original).SequenceEqual(bytes)) return expected;
+            }
         }
         throw new InvalidDataException("Cannot reproduce candidate. Check the data snapshot, customer split, trainer and model file.");
     }
 
     private static bool HasSwitchPair(IReadOnlySet<string> keys) =>
         keys.Any(key => key.EndsWith("/True", StringComparison.Ordinal) && keys.Contains(key[..^4] + "False"));
+
+    private static Dictionary<string,FightPace>? TrainFightRates(string dataset,string heldOut,string? reserved,
+        IReadOnlySet<Guid>? laterRuns,bool legacyOpening=false)
+    {
+        using var db=Open(dataset,SqliteOpenMode.ReadOnly);
+        using var cmd=db.CreateCommand();
+        cmd.CommandText="SELECT Source,Frame FROM Samples JOIN Runs USING(Run) ORDER BY Samples.Run,Seq";
+        using var reader=cmd.ExecuteReader();
+        var rates=new FightRateTraining(legacyOpening);
+        HuntTrainingFrame? previous=null;
+        while(reader.Read())
+        {
+            var source=reader.GetString(0);
+            if(source==reserved || laterRuns==null && source==heldOut) continue;
+            var f=HuntTrainingFrame.Parse((byte[])reader[1]);
+            if(laterRuns?.Contains(f.Run)==true) continue;
+            rates.Add(f,previous!=null && ContinuousWindow(previous,f));
+            previous=f;
+        }
+        return rates.Finish();
+    }
 
     internal static HuntLossModel Train(string dataset, string heldOut, string model = HuntLossModel.Basic,
         string? reserved = null,Action<int,int,int>? countsObserved = null, bool requireVariation = false,
@@ -1491,6 +1531,7 @@ internal static partial class HuntDataset
         if (string.Equals(reserved,heldOut,StringComparison.OrdinalIgnoreCase))
             throw new InvalidDataException("Validation and final test customers must differ");
         var trainCounts = new TrainingCounts(legacyOrder);
+        var turnCounts=new TrainingCounts(legacyOrder);
         var safeCounts=new TrainingCounts(legacyOrder);
         var aliases = new HashSet<string>(StringComparer.Ordinal);
         var test = new Dictionary<string,(int N, int Bad)>();
@@ -1515,6 +1556,10 @@ internal static partial class HuntDataset
             if (!validation)
             {
                 trainCounts.Add(bucket,source,loss.Value,model==HuntLossModel.Retreats?start.FinalRetreatCost:null);
+                // Repeated turns of the same kind in one escape share a single outcome.
+                if(model==HuntLossModel.Retreats && start.FinalTurns is { } changes)
+                    foreach(var key in changes.Select(t=>FlightTurn.Key(start.ClassId,t.Enemies,t.Degrees,t.Before)).Distinct())
+                        turnCounts.Add(key,source,loss.Value);
                 if(model==HuntLossModel.Retreats && loss==false && start.FinalRetreatCost is {Seconds:>0 and <=45} elapsed)
                 {
                     var flight=start.Retreat!;
@@ -1566,10 +1611,14 @@ internal static partial class HuntDataset
                 ? b.Probability : prior;
             return pair.Value.Bad * Math.Pow(1 - rate, 2) + (pair.Value.N - pair.Value.Bad) * rate * rate;
         }) / m;
+        var turns=turnCounts.Finish(null).Where(x=>x.Value.N>=20 && x.Value.N<=n)
+            .ToDictionary(x=>x.Key,x=>new HuntLossBucket(x.Value.N,x.Value.Bad,(x.Value.Bad+1d)/(x.Value.N+2d)));
         var safe=safeCounts.Finish(null);
         return new(model, n, m, unknown, prior, Score(false), Score(true), buckets)
         {
             SurveyKeyVersion = healthBands ? 2 : distinguishPartial && model is (HuntLossModel.Basic or HuntLossModel.EnvironmentModel) ? 1 : null,
+            FlightTurns=turns.Count>0 ? turns : null,
+            FightRates=model==HuntLossModel.Retreats ? TrainFightRates(dataset,heldOut,reserved,laterRuns) : null,
             SafeTimes=safeCounts.Estimates.Count==0?null:safeCounts.Estimates.ToDictionary(x=>x.Key,
                 x=>new SafePace(safe[x.Key].N,x.Value.Seconds))
         };

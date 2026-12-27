@@ -142,8 +142,9 @@ internal static partial class HuntTests
         HuntTrainingFrame? result=null;
         foreach(var scenario in new[]{"trial","shadow","low","disabled","recording"})
         {
-            var first=FreeMonster("first",15,23.5m,true) with {Rank=MonsterRank.Normal};
-            var approaching=FreeMonster("patrol",15,24,true) with {Position=new(0,24,0),Rank=MonsterRank.Normal};
+            // Equal direct-shot distances keep both options eligible for the trial.
+            var first=FreeMonster("first",15,24,true) with {Rank=MonsterRank.Normal,Id=new("00000001-0000-0000-0000-000000000000")};
+            var approaching=FreeMonster("patrol",15,24,true) with {Position=new(0,24,0),Rank=MonsterRank.Normal,Id=new("00000002-0000-0000-0000-000000000000")};
             var game=FreeGame(first,approaching);
             game.WorldGeneration=Guid.NewGuid();
             game.LastWorldVersion=1;

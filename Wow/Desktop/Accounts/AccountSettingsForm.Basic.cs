@@ -1,4 +1,5 @@
 using Wow.Core.Accounts;
+using Wow.Core.Skills;
 using Wow.Core.Localization;
 using Wow.Desktop.Shared;
 
@@ -62,6 +63,7 @@ internal sealed partial class AccountSettingsForm
     private readonly NumericUpDown _deathStopMinutes = Number("deathStopMinutes", 1, DeathStopSettings.MaxMinutes);
     private readonly NumericUpDown _deathStopCount = Number("deathStopCount", 1, DeathStopSettings.MaxCount);
     private readonly TrackBar _chaseAngle = ChaseSlider("chaseStartAngle", 0, 45, AccountAutomationSettings.DefaultChaseStartAngle);
+    private readonly TrackBar _meleeReach = ChaseSlider("meleeReach", 15, 50, 35);
     private readonly TrackBar _attackDistance = ChaseSlider("attackDistance", 5, 35, 30);
     private readonly TrackBar _attackBuffer = ChaseSlider("attackBuffer", 0, 10, 5);
 
@@ -113,7 +115,7 @@ internal sealed partial class AccountSettingsForm
                 "原地打怪只找指定半径内的怪。未选坐标点时，以启动位置为中心。",
                 "多点打怪按顺序循环。当前点没怪时自动寻路去下一点，途中只自卫。",
                 "打怪半径管找怪范围，锁怪距离管靠多近才尝试选中。比如半径 40 米、锁怪距离 15 米，范围内的怪离角色 30 米时，会先靠近再尝试选中。",
-                "原地、多点和自由打怪共用选怪方式。智能选怪遵守当前打怪范围。同等优先级下，比较走到射程内且视线畅通还要走多远。追击时可换到能立即攻击或少走至少 3 码的怪。",
+                "原地、多点和自由打怪共用选怪方式。智能选怪遵守当前打怪范围。同等优先级下，比较走到射程内且视线畅通还要走多远。能直接攻击时优先最近的怪。追击时可换到能立即攻击或少走至少 2 码的怪，1 秒内切回原目标需少走至少 4 码。",
                 "自由打怪时，角色 30 级，填低 3 级、高 2 级，平时会找 27 到 32 级的怪。没选起点时，就从当前位置开始找怪。"
             ], Row(_autoHunt, _petLevelLimitEnabled, _petLevelLimit, Caption(UiText.Get("级时跳过宠物治疗、复活和召唤"))), modeRow, targeting, radius, _areaRows, levelRange, start, coordinates, profession);
 
@@ -138,7 +140,8 @@ internal sealed partial class AccountSettingsForm
             var value = Caption("");
             void RefreshValue()
             {
-                value.Text = slider == _combatYaw ? $"{slider.Value / 2m:0.#}°" : $"{slider.Value}{unit}";
+                value.Text = slider == _combatYaw ? $"{slider.Value / 2m:0.#}°" :
+                    slider == _meleeReach ? $"{slider.Value / 10m:0.0}{unit}" : $"{slider.Value}{unit}";
                 if (slider == _attackBuffer)
                     value.Text += en ? $" (to {_attackDistance.Value + slider.Value} yd)" :
                         $"（续打至 {_attackDistance.Value + slider.Value} 码）";
@@ -167,6 +170,7 @@ internal sealed partial class AccountSettingsForm
             Row(_contest), stationary, returnAfterCombat, stalled, movement, precision,
             ChaseRow(_chaseAngle, en ? "Chase start angle" : "转向吸附角度", "°"),
             ChaseRow(_combatYaw, en ? "Combat tolerance" : "战斗朝向容差", "°"),
+            ChaseRow(_meleeReach, en ? "Melee distance" : "近战距离", en ? " yd" : " 码"),
             ChaseRow(_attackDistance, en ? "Attack distance" : "攻击距离", en ? " yd" : " 码"),
             ChaseRow(_attackBuffer, en ? "Attack buffer" : "攻击缓冲", en ? " yd" : " 码"));
         rightButtonRow.WrapContents = true;
@@ -306,6 +310,7 @@ internal sealed partial class AccountSettingsForm
         _deathStopMinutes.Value = settings.DeathStop.Minutes;
         _deathStopCount.Value = settings.DeathStop.Count;
         _chaseAngle.Value = Math.Clamp(settings.ChaseStartAngle, 0, 45);
+        _meleeReach.Value = (int)Math.Round(HunterCombatDistance.NormalizeReach(settings.MeleeReach) * 10);
         _attackDistance.Value = Math.Clamp(settings.AttackDistance, 5, 35);
         _attackBuffer.Value = Math.Clamp(settings.AttackBuffer, 0, 10);
         _preciseNavigation.Checked = !settings.SmoothNavigation;
@@ -359,6 +364,7 @@ internal sealed partial class AccountSettingsForm
             Count = (int)_deathStopCount.Value
         },
         ChaseStartAngle = _chaseAngle.Value,
+        MeleeReach = _meleeReach.Value / 10d,
         AttackDistance = _attackDistance.Value,
         AttackBuffer = _attackBuffer.Value,
         SmoothNavigation = _smoothNavigation.Checked,

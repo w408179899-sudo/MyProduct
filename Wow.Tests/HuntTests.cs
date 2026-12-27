@@ -439,6 +439,25 @@ internal static partial class HuntTests
         interrupted.FaceOutcome = HuntMove.Interrupted;
         await NewBot(interrupted, new Clock(), settings).TickAsync(default);
         Check(interrupted.Faces == 1 && interrupted.Inputs.Count == 0, "转向未完成时不发送选敌键");
+
+        var candidate = FreeMonster("横移", 15, 24);
+        var closing = FreeGame(candidate);
+        var clock = new Clock();
+        var latest = new HuntRoutePoint(24, 1, 0);
+        bool? followed = null;
+        closing.FollowMovement = async (request, keep, ct) =>
+        {
+            clock.Advance(180);
+            closing.Monsters = new(Scope, [candidate with { Position = latest }]);
+            followed = await keep(closing.World, ct);
+            return HuntMove.Interrupted;
+        };
+        var directBot = new HuntController(settings with { TargetAcquireDistance = 10 }, closing,
+            NoOpAppLogger.Instance, [], [], clock);
+        await directBot.TickAsync(default);
+        var chase = closing.Moves.Single();
+        Check(followed == true && closing.Inputs.Count == 0 && chase.CombatApproach && chase.MovingTarget?.Invoke() == latest,
+            $"prelock combat={chase.CombatApproach} valid={followed} point={chase.MovingTarget?.Invoke()}");
     }
 
     internal static async Task DeathAndGhostAsync()
@@ -1126,6 +1145,8 @@ internal static partial class HuntTests
         internal Func<SpiritHealerProgress, SpiritHealerProgress>? AdvanceHealer;
         internal int HealerInteractions;
         internal HuntMonsters Monsters = new(Scope, []);
+        internal bool PairSurvey=true;
+        public HuntMonsters? CombatSurvey => PairSurvey?Monsters:null;
         public CombatPressure? CurrentPressure { get; set; }
         internal HuntTrainingRecorder? ClearanceRecorder;
         public ClearanceChoice? CaptureClearance(HuntWorld world,long survey,long observed,TargetChoice pick,Guid[] candidates)=>
@@ -1160,6 +1181,7 @@ internal static partial class HuntTests
         }
         internal HuntMove MoveOutcome = HuntMove.Arrived;
         internal HuntMove FaceOutcome = HuntMove.Arrived;
+        internal bool? LastFaceAllowed;
         internal bool DirectMovementClear = true;
         internal Func<RouteExecutionRequest, Func<HuntWorld, CancellationToken, Task<bool>>, CancellationToken, Task<HuntMove>>? FollowMovement;
         internal Action? OnMove;
@@ -1249,7 +1271,7 @@ internal static partial class HuntTests
         internal decimal? LastSelectionReach;
         public async Task<bool> TryInputAsync(HuntWorld expected, HuntInput action, CancellationToken token, Guid petEnemy = default,
             Guid candidate = default, decimal? selectionReach = null, bool requireAttacker = false, ShotGuard? shotGuard = null,
-            Action? onSelectionOutOfRange = null, Action? onMouseMiss = null, Action? onSelectionBlocked = null)
+            Action? onSelectionOutOfRange = null, Action? onMouseMiss = null, Action<HuntSelectionVeto>? onSelectionBlocked = null)
         {
             LastSelectionReach = selectionReach;
             if (EnforceShotGuard && shotGuard!=null &&
@@ -1265,7 +1287,8 @@ internal static partial class HuntTests
             if (candidate != Guid.Empty && AuthorizeCandidate is { } authorize &&
                 !await authorize(candidate, token).ConfigureAwait(false))
             {
-                if (!AmbiguousSelection) onSelectionBlocked?.Invoke();
+                if (!AmbiguousSelection) onSelectionBlocked?.Invoke(new(
+                    Monsters.CarriedUnits.Contains(candidate) ? Monsters.Units.FirstOrDefault(u => u.Id == candidate) : null));
                 return false;
             }
             Inputs.Add(action);
@@ -1297,14 +1320,17 @@ internal static partial class HuntTests
         }
         internal double? LastCombatYawTolerance;
         public async Task<HuntMove> FaceAsync(HuntWorld expected, HuntRoutePoint target,
-            Func<HuntWorld, CancellationToken, Task<bool>> keepFacing, CancellationToken token, bool precise = false, double? combatYawTolerance = null)
+            Func<HuntWorld, CancellationToken, Task<bool>> keepFacing, CancellationToken token, bool precise = false,
+            double? combatYawTolerance = null, Func<HuntRoutePoint>? currentAim = null)
         {
             Faces++;
             LastCombatYawTolerance = combatYawTolerance;
             FacedPoints.Add(target);
             if (precise) PreciselyFacedPoints.Add(target);
             OnFace?.Invoke();
-            return await keepFacing(World, token) ? FaceOutcome : HuntMove.Interrupted;
+            LastFaceAllowed = await keepFacing(World, token);
+            if (LastFaceAllowed.Value && currentAim != null) FacedPoints[^1] = currentAim();
+            return LastFaceAllowed.Value ? FaceOutcome : HuntMove.Interrupted;
         }
         public Task ReleaseAsync(CancellationToken token)
         {
@@ -1406,8 +1432,9 @@ internal static partial class HuntTests
         private T Observe<T>(T value) => !Fail ? value : throw new IOException("simulated DMA short read");
     }
 
-    internal sealed class RecordingInput : IKeyboardInput, IInputStateReset, ITextInput
+    internal sealed class RecordingInput : IKeyboardInput, IInputStateReset, ITextInput, Wow.Core.Input.IMouseMotionSource
     {
+        public Wow.Core.Input.MouseMotionSettings Motion { get; set; } = Wow.Core.Input.MouseMotionSettings.Default;
         internal readonly List<string> Keys = [];
         internal readonly List<string> CameraButtons = [];
         internal readonly List<string> LeftButtons = [];

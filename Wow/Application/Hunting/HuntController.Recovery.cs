@@ -162,17 +162,20 @@ internal sealed partial class HuntController
         var current = await game.ReadWorldAsync(token).ConfigureAwait(false);
         if (!current.MatchesGhostCorpse(frame) ||
             PathRecordingBuffer.Distance(current.Position.Point, route.Start) > 1.5) return;
+        var walk = route.ToWalkRequest(settings.NavigationReach);
         var landing = route.Waypoints[^1];
         var landingDistance = PathRecordingBuffer.Distance(corpse.Point, landing);
         logger.Info("hunt.corpse.path_planned", new Dictionary<string, object?>
         {
             ["mapId"] = route.MapId,
             ["waypointCount"] = route.Waypoints.Count,
+            ["smooth"] = walk.SmoothGround is not null,
+            ["firstSmoothLeg"] = walk.SmoothGround?.FirstSmoothLeg,
             ["length"] = route.Length,
             ["landingX"] = landing.X, ["landingY"] = landing.Y, ["landingZ"] = landing.Z,
             ["corpseDistance"] = landingDistance
         });
-        var moved = await MoveAsync(current, route.ToWalkRequest(settings.NavigationReach), KeepRecoveringAsync, token).ConfigureAwait(false);
+        var moved = await MoveAsync(current, walk, KeepRecoveringAsync, token).ConfigureAwait(false);
         if (moved == HuntMove.Blocked)
         {
             if (hazards is null)

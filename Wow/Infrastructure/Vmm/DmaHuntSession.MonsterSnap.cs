@@ -23,7 +23,7 @@ internal sealed partial class DmaHuntSession
 
     private async Task<bool> SelectWithMouseAsync(HuntWorld expected, Guid candidate, Guid petEnemy,
         decimal? reach, bool requireAttacker, MonsterSnapSettings settings, ShotGuard? shotGuard, Action? onSelectionOutOfRange,
-        Action? onMouseMiss, Action? onSelectionBlocked, CancellationToken token)
+        Action? onMouseMiss, Action<HuntSelectionVeto>? onSelectionBlocked, CancellationToken token)
     {
         if (candidate == Guid.Empty) return false;
         if (_mouseResponseSession != expected.Session)

@@ -502,11 +502,15 @@ internal static partial class HuntTrainingTests
             HuntDataset.TargetSummary(targetReview).Single().Contains("suggested=1 applied=1"),"verify target prediction and selection");
         var start = new RetreatEvent(Guid.NewGuid(),"running",1,2,2,2,0,0,30,30,false,-18,0,0);
         var finish = start with { Result="safe", Pursuers=0, DurationMs=5200, MinimumHealth=16, Distinct=3 };
-        Write(frames[0] with { Retreat=start },frames[1] with { Retreat=finish },
+        var turn=new FlightTurn(900,2,30,21,0,1,2,40,32,0,null);
+        var observed=finish with {Turns=[turn],FirstMotionMs=300,MaxPauseMs=120,Decision=new("leave",5,17,7,30,2)};
+        Write(frames[0] with { Retreat=start },frames[1] with { Retreat=observed },
             frames[2] with { Retreat=start with { Id=Guid.NewGuid() } });
         HuntDataset.Import(flights,"A",second);
         HuntDataset.Import(flights,"A",second);
         var report = HuntDataset.Retreats(flights).ToArray();
+        Check(report[0].Contains("estimates=1 learned=1 shortReserve=1 moved=1 meanStartMs=300 maxPauseMs=120 turns=1 redirectedFlights=1"),
+            "separate startup delay, pauses and predicted reserve");
         Check(report.Length == 2 && report[0].Contains("result=safe episodes=1 withAdds=1 meanMs=5200 meanDropPoints=14")
             && report[1].Contains("result=unknown episodes=1"),"count unique escapes, censor incomplete data");
         foreach (var source in new[]{"A","B"})
@@ -515,7 +519,7 @@ internal static partial class HuntTrainingTests
             Write(Enumerable.Range(1,40).Select(i => frames[0] with
             {
                 Run=flightRun, Seq=i, Publication=i,
-                Retreat=i <= 20 ? finish with { Id=Guid.NewGuid() } :
+                Retreat=i <= 20 ? finish with { Id=Guid.NewGuid(), Turns=[turn,turn with {Ms=3000}] } :
                     finish with { Id=Guid.NewGuid(), StartHealth=12, MinimumHealth=0, Result="died" }
             }).ToArray());
             HuntDataset.Import(flights,source,second);
@@ -526,9 +530,51 @@ internal static partial class HuntTrainingTests
         HuntDataset.Import(verified,"confirmed",second);
         Check(HuntDataset.Performance(verified).Single() is {Safe:2,ConfirmedSafe:1} &&
             HuntDataset.Retreats(verified).Single().Contains("confirmedSafe=1 tracked=1 withPet=1 redirected=1 cutOff=1 damageStops=1 riskStops=0 potionAttempts=1 potionSent=1 hpRose=1"),"separate verified and legacy escapes");
+        foreach(var source in new[]{"A","B"})
+        {
+            var examples=new List<HuntTrainingFrame>();
+            for(int i=0;i<20;i++)
+            {
+                var f=frames[1] with {Run=Guid.NewGuid(),Battle=Guid.NewGuid(),Seq=1,Publication=2,
+                    TargetMaximum=50,Units=[frames[1].Units![0] with {Level=14}]};
+                examples.Add(f);
+                examples.Add(f with {Seq=2,Publication=3,At=f.At+4000,Health=source=="A"?80:40,TargetHealth=48});
+                examples.Add(f with {Seq=3,Publication=4,At=f.At+8000,Health=source=="A"?60:30,TargetHealth=10});
+            }
+            var learning=new FightRateTraining();
+            foreach(var f in examples) learning.Observe(f);
+            var rateKey=FightPace.Key(4,77,14,14,1,false);
+            Check(learning.Lookup(rateKey)==null && learning.Finish()?[rateKey] is {Battles:20,Outgoing:10},
+                "hold out active fight and measure multiple attacks");
+            learning.Observe(examples[^1] with {Seq=4,Publication=5,At=examples[^1].At+500,Escaping=true});
+            Check(learning.Finish()==null,"censor the escaped encounter");
+            var quick=new FightRateTraining();
+            var interrupted=new FightRateTraining();
+            foreach(var group in examples.Chunk(3))
+            {
+                var first=group[0];
+                var last=group[1] with {TargetHealth=10};
+                quick.Observe(first);
+                quick.Observe(last);
+                interrupted.Observe(first);
+                interrupted.Observe(last);
+                var end=last with {Seq=3,Publication=4,At=last.At+500,Battle=null,TargetHealth=0,
+                    ConfirmedKills=last.ConfirmedKills+1,LastKill=last.Target};
+                quick.Observe(end);
+                interrupted.Observe(end with {LastKill=last.Target+1});
+            }
+            Check(quick.Finish()?[rateKey] is {Battles:20,Outgoing:20} && interrupted.Finish()==null,
+                "short windows require confirmed kill of the same target");
+            Write(examples.ToArray());
+            HuntDataset.Import(flights,source,second);
+        }
         var prediction = HuntDataset.Train(flights,"B",HuntLossModel.Retreats);
         var bytesFlight = JsonSerializer.SerializeToUtf8Bytes(prediction);
         var predictor = HuntLossModel.Load(new MemoryStream(bytesFlight),expected:HuntLossModel.Retreats)!;
+        Check(predictor.FlightTurns?[FlightTurn.Key(4,2,30,21)] is {Samples:21,Losses:0},
+            "turn history counts each escape once and excludes validation");
+        Check(predictor.FightRates?[FightPace.Key(4,77,14,14,1,false)] is
+            { Battles:20,Incoming:5,Outgoing:10 },"train and load combat rates without validation leakage");
         Check(predictor is { Train:41,Validation:40,Unknown:1 } &&
             predictor.RetreatRisk(12,2) > predictor.RetreatRisk(30,2) &&
             HuntLossModel.Load(new MemoryStream(bytesFlight)) == null &&

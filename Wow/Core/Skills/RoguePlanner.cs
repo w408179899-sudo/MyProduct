@@ -28,7 +28,7 @@ internal sealed record RogueState(int Energy, int Maximum, int Points, long Heal
     internal bool Stealthed { get; init; }
     internal uint? TargetCast { get; init; } = 0;
 }
-internal enum RogueAction { Unknown, Kick, Evade, Escape, Sprint, Gouge, Riposte, Shank, Slice, Expose, Finish, Build, Attack }
+internal enum RogueAction { Unknown, Kick, Evade, Escape, Sprint, Gouge, Riposte, Shank, Slice, Expose, Finish, Backstab, Build, Attack }
 internal readonly record struct RogueDecision(uint SpellId, RogueAction Action, string Reason, string Skipped,
     string? Preference = null);
 internal sealed record RogueAdvice(SkillGameSession Session, Guid Target, RogueState State, uint SpellId)
@@ -58,8 +58,10 @@ internal static class RoguePlanner
         "还击" or "Riposte" => RogueAction.Riposte,
         "刺击" or "Shank" => RogueAction.Shank,
         "切割" or "Slice and Dice" => RogueAction.Slice,
+        "背刺" or "Backstab" => RogueAction.Backstab,
         _ => skill.SpellId switch
         {
+            53 => RogueAction.Backstab,
             1776 or 1777 or 8629 or 11285 or 11286 => RogueAction.Gouge,
             1766 or 1767 or 1768 or 1769 => RogueAction.Kick,
             5277 => RogueAction.Evade,
@@ -83,7 +85,7 @@ internal static class RoguePlanner
         {
             if (trial.Session != frame.Session || trial.Target != frame.Target || trial.State != frame.Rogue ||
                 trial.Tick == 0 || unchecked(frame.GameTick - trial.Tick) > 500 ||
-                original.Action != RogueAction.Build || !style.Enabled ||
+                !style.Enabled ||
                 !priority.Any(skill => skill.SpellId == trial.SpellId && CanTrial(frame, skill, rules, style)))
                 return original;
             return new(trial.SpellId, RogueAction.Unknown, "Unknown", "", "utility_trial");
@@ -109,13 +111,10 @@ internal static class RoguePlanner
         rules.Enabled && Identify(skill) == RogueAction.Unknown && style.SpentUtility?.Contains(skill.SpellId) != true &&
         frame.GameTick != 0 && frame.CanFight && frame.Target != Guid.Empty && !frame.GlobalCooldown &&
         frame.PlayerLife is not (HuntLife.Dead or HuntLife.Ghost) &&
-        frame.PlayerHealth is { Maximum: > 0 } hp && hp.Current <= hp.Maximum && !hp.Below(75) &&
-        frame.Rogue is { Points: 0, Health: > 0 } state && state.Health <= state.MaximumHealth &&
-        state.Health > state.MaximumHealth / 2 && state.Energy >= rules.BuilderCost &&
-        frame.TargetDistance is >= 0 and <= MeleeStart.Reach &&
-        frame.RangedStatus(skill.SpellId) is { TargetedRange: true, BlockingCooldown: null } &&
+        frame.Rogue is { Points: >= 0 and <= 5, Health: > 0 } &&
+        frame.RangedStatus(skill.SpellId) is { Reason: SkillReadiness.Ready, BlockingCooldown: null } &&
         !frame.Cooldowns.IsDefault && !frame.Cooldowns.Any(c => c.Blocks(frame.GameTick, skill.SpellId, 0)) &&
-        Available(frame, skill, rules);
+        Available(frame, skill, rules, utilityTrial: true);
 
     private static bool MatchesSequence(SkillCombatFrame frame, RogueAdvice proposal) =>
         frame.Session == proposal.Session && frame.Target == proposal.Target &&
@@ -134,6 +133,7 @@ internal static class RoguePlanner
     // recognize a custom rank by name without automatically authorizing a trial with it.
     private static RogueAction SequenceAction(uint spell) => spell switch
     {
+        53 => RogueAction.Backstab,
         1752 or 1757 => RogueAction.Build,
         2098 or 6760 => RogueAction.Finish,
         14251 => RogueAction.Riposte,
@@ -143,7 +143,7 @@ internal static class RoguePlanner
     internal static bool CanThrowAcrossGap(SkillCombatFrame frame)
     {
         if (!frame.CanFight || frame.Busy || frame.BlockedByClaim || frame.PlayerLife is HuntLife.Dead or HuntLife.Ghost ||
-            frame.TargetDistance is not { } range || !float.IsFinite(range) || range <= HunterCombatDistance.MeleeReach ||
+            frame.TargetDistance is not { } range || !float.IsFinite(range) || range <= frame.MeleeReach ||
             frame.OpeningSkills?.GetValueOrDefault(2764u) is not { Reason: SkillReadiness.Ready, Key: { } key } ||
             string.IsNullOrWhiteSpace(key)) return false;
         // A published, usable melee action takes precedence over a geometric inference.
@@ -159,16 +159,15 @@ internal static class RoguePlanner
     private static uint[] SequenceCandidates(SkillCombatFrame frame, IReadOnlyList<ConfiguredSkill> priority,
         RogueSettings rules, CombatPreferences style, RogueDecision baseline)
     {
-        const float reach = (float)HunterCombatDistance.MeleeReach;
         if (!rules.Enabled || !style.Enabled || style.Finisher <= 0 || rules.DamagePerPoint <= 0 ||
             rules.BuilderCost <= 0 || rules.FinisherCost <= 0 || rules.FinishAt is < 1 or > 5 ||
             !frame.CanFight || frame.Busy || frame.BlockedByClaim || frame.Session.Player == Guid.Empty ||
             frame.Target == Guid.Empty || frame.PlayerLife is HuntLife.Dead or HuntLife.Ghost ||
             frame.PlayerHealth is not { Maximum: > 0 } hp || hp.Current > hp.Maximum || hp.Below(75) ||
-            frame.GameTick == 0 || frame.Cooldowns.IsDefault || frame.TargetDistance is not (>= 0 and <= reach) ||
+            frame.GameTick == 0 || frame.Cooldowns.IsDefault || frame.TargetDistance is not (>= 0) || frame.TargetDistance > frame.MeleeReach ||
             frame.Rogue is not { Points: >= 1 and <= 4, Health: > 0 } s || s.Energy > s.Maximum ||
             s.Health > s.MaximumHealth || s.Health <= (long)rules.DamagePerPoint * s.Points ||
-            baseline.Action is not (RogueAction.Build or RogueAction.Finish)) return [];
+            baseline.Action is not (RogueAction.Build or RogueAction.Finish or RogueAction.Backstab)) return [];
 
         var candidates = new List<uint>(4);
         bool build = false, finish = false;
@@ -176,10 +175,10 @@ internal static class RoguePlanner
         {
             var id = skill.SpellId;
             var action = Identify(skill);
-            if (action is not (RogueAction.Build or RogueAction.Finish) && id != 14251 || candidates.Contains(id) ||
+            if (action is not (RogueAction.Build or RogueAction.Finish) && id is not (14251 or 53) || candidates.Contains(id) ||
                 !Available(frame, skill, rules) || string.IsNullOrWhiteSpace(frame.ReadyKey(id)) ||
-                frame.RangedStatus(id) is not { Reason: SkillReadiness.Ready, Distance: >= 0 and <= reach,
-                    BlockingCooldown: null } || frame.Cooldowns.Any(row => row.Blocks(frame.GameTick, id, 0))) continue;
+                frame.RangedStatus(id) is not { Reason: SkillReadiness.Ready, Distance: >= 0,
+                    BlockingCooldown: null } status || status.Distance > frame.MeleeReach || frame.Cooldowns.Any(row => row.Blocks(frame.GameTick, id, 0))) continue;
             foreach (var other in candidates)
                 if (string.Equals(frame.ReadyKey(id), frame.ReadyKey(other), StringComparison.OrdinalIgnoreCase)) return [];
             if (id == baseline.SpellId) candidates.Insert(0, id);
@@ -192,6 +191,13 @@ internal static class RoguePlanner
         if (baseline.Action == RogueAction.Build && candidates.Contains(14251u))
             return [baseline.SpellId, 14251u];
         candidates.Remove(14251u);
+        // Keep rear-only comparisons separate from ordinary builder vs finisher trials.
+        if (candidates.Contains(53u) && baseline.Action is RogueAction.Build or RogueAction.Backstab)
+        {
+            var builder=candidates.FirstOrDefault(id=>SequenceAction(id)==RogueAction.Build);
+            if(builder!=0) return baseline.SpellId==53 ? [53u,builder] : [baseline.SpellId,53u];
+        }
+        candidates.Remove(53u);
         return build && finish ? candidates.ToArray() : [];
     }
 
@@ -267,6 +273,8 @@ internal static class RoguePlanner
         var hurt = frame.PlayerHealth is { Current: > 0 } hp && hp.Below(60);
         return action switch
         {
+            RogueAction.Backstab => state.Points < 5 && frame.CanBackstab &&
+                frame.RangedStatus(id) is { Reason: SkillReadiness.Ready, TargetedRange: true },
             RogueAction.Kick => state.TargetCast is > 0,
             RogueAction.Gouge => state.Points < 5 && state.Health > (long)rules.DamagePerPoint * (state.Points + 1) &&
                 (state.TargetCast is > 0 || hurt || state.Energy < rules.RecoverBelow),
@@ -284,12 +292,12 @@ internal static class RoguePlanner
     }
 
     // Record choices before applying the configured saving and priority rules.
-    internal static bool Available(SkillCombatFrame frame, ConfiguredSkill skill, RogueSettings rules)
+    internal static bool Available(SkillCombatFrame frame, ConfiguredSkill skill, RogueSettings rules, bool utilityTrial = false)
     {
         var action = Identify(skill);
         return frame.Rogue is { } state && !frame.BlockedByClaim && !frame.Busy &&
             (action == RogueAction.Attack || frame.ReadyKey(skill.SpellId) is not null) &&
-            Situation(frame, skill.SpellId, action, state, rules) &&
+            ((utilityTrial && action == RogueAction.Unknown) || Situation(frame, skill.SpellId, action, state, rules)) &&
             frame.RangedStatus(skill.SpellId) is null or { Reason: SkillReadiness.Ready } &&
             state.Energy >= EnergyCost(action, rules) && action switch
             {
@@ -325,6 +333,7 @@ internal static class RoguePlanner
             {
                 _ when style.SpentUtility?.Contains(skill.SpellId) == true => "already_attempted",
                 _ when execute && action is not (RogueAction.Finish or RogueAction.Shank) => "reserve_execute",
+                RogueAction.Backstab when !frame.CanBackstab => frame.TargetAspect is null ? "facing_unknown" : "not_behind",
                 RogueAction.Unknown when frame.RangedStatus(skill.SpellId) is not { Reason: SkillReadiness.Ready }
                     => frame.RangedStatus(skill.SpellId)?.Reason.ToString() ?? "readiness_missing",
                 RogueAction.Unknown when frame.RangedStatus(skill.SpellId) is { TargetedRange: false }

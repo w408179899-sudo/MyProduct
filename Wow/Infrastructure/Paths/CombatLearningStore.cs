@@ -181,12 +181,12 @@ internal sealed partial class CombatLearningStore : ICombatSink, IAsyncDisposabl
         catch (Exception) { /* A failed log destination must not terminate the hunt. */ }
     }
 
-    private SqliteConnection Open()
+    private SqliteConnection Open(int timeoutSeconds=1)
     {
         Directory.CreateDirectory(_directory);
         var connection = new SqliteConnection(new SqliteConnectionStringBuilder
         {
-            DataSource = Path.Combine(_directory, "combat-learning.db"), Pooling = false, DefaultTimeout = 1
+            DataSource = Path.Combine(_directory, "combat-learning.db"), Pooling = false, DefaultTimeout = timeoutSeconds
         }.ToString());
         try
         {

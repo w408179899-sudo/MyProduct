@@ -17,6 +17,14 @@ internal sealed record RouteExecutionRequest(HuntRouteSettings Route, decimal Re
     // A detour can switch to direct pursuit during the same walk. Null keeps normal route precision.
     internal Func<int?>? ChaseStartAngle { get; init; }
     internal bool SmoothPursuit { get; init; }
+    // Smooth pursuit is also used to approach corpses. Only monster approaches
+    // opt into fast turns, independently of the smooth navigation setting.
+    internal bool CombatApproach { get; init; }
+    // Escape turns may be fast on any surface. Starting before full alignment
+    // additionally requires a traced arc and a current threat check on each chord.
+    internal bool EscapeTurn { get; init; }
+    internal Func<RoutePosition, bool, RouteExecutionRequest?>? UpdateFlight { get; init; }
+    internal Func<HuntRoutePoint, HuntRoutePoint, bool>? EscapeArcClear { get; init; }
     internal Func<DateTimeOffset, HuntRoutePoint?>? PursuitHeading { get; init; }
     internal double CombatYawTolerance { get; init; } = AccountAutomationSettings.DefaultCombatYawTolerance;
     // Update a single pursuit point without restarting the walk or its progress timers.

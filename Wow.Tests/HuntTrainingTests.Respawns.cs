@@ -124,8 +124,8 @@ internal static partial class HuntTests
     {
         foreach (var scenario in new[]{"active","shadow","expired","changed","far","busy"})
         {
-            var first=FreeMonster("first",15,20) with {Position=new(20,4,0)};
-            var other=FreeMonster("second",15,20) with {Position=new(20.5m,-4,0)};
+            var first=DirectPeer(true);
+            var other=DirectPeer(false);
             var game=FreeGame();
             game.WorldGeneration=Guid.NewGuid();
             game.World=game.World with {ForwardYaw=0,PlayerHealth=new(100,100),PlayerInCombat=false,PeaceConfirmed=true};

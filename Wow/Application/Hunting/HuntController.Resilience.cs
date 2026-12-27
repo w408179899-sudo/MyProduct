@@ -297,8 +297,8 @@ internal sealed partial class HuntController
     private async Task TryReacquireEngagedTargetAsync(HuntWorld frame, NearbyMonster target, CancellationToken token)
     {
         if (!CanReacquire(frame, target) || target.Position is not { } aim) return;
-        var faced = await FaceMonsterAsync(frame, aim, (next, _) => Task.FromResult(CanReacquire(next, target)), token)
-            .ConfigureAwait(false);
+        var lastScan = _clock.GetTimestamp();
+        var faced = await FaceMonsterAsync(frame, aim, TrackAsync, token, () => target.Position!.Value).ConfigureAwait(false);
         if (faced == HuntMove.Died) await BeginRecoveryAsync(token).ConfigureAwait(false);
         if (faced != HuntMove.Arrived) return;
 
@@ -308,6 +308,18 @@ internal sealed partial class HuntController
             CanReacquire(current, latest) && PathRecordingBuffer.Distance(aim, latest.Position!.Value) < 3 &&
             await SelectEnemyAsync(current, token, candidate: _engaged).ConfigureAwait(false))
             logger.Info("hunt.combat.reacquire_requested", new Dictionary<string, object?> { ["targetId"] = _engaged });
+
+        async Task<bool> TrackAsync(HuntWorld next, CancellationToken ct)
+        {
+            if (!CanReacquire(next, target)) return false;
+            if (_clock.GetElapsedTime(lastScan) < FacingScanInterval) return true;
+            var survey = await game.ReadMonstersInSessionAsync(frame.Session, ct).ConfigureAwait(false);
+            if (survey?.Session != frame.Session || GetEngagedTarget(survey) is not { } updated ||
+                !CanReacquire(next, updated) || PathRecordingBuffer.Distance(aim, updated.Position!.Value) >= 3) return false;
+            target = updated;
+            lastScan = _clock.GetTimestamp();
+            return true;
+        }
 
         bool CanReacquire(HuntWorld current, NearbyMonster unit) => current.Session == frame.Session && current.Life == HuntLife.Alive &&
             current.Target.Id != _engaged && !current.Target.Defending && IsSelectable(current, unit, allowBelowLevel: _engagedClearingAggressor) &&

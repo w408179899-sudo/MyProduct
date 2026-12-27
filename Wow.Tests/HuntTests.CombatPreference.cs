@@ -13,6 +13,9 @@ internal static partial class HuntTests
 {
     internal static async Task CombatPreferenceAsync()
     {
+        await CarriedPursuitAsync();
+        await CarriedMeleeAsync();
+        await CarriedBoarRouteAsync();
         await BlockedNominationAsync();
         await DeferredTargetDuringLongApproachAsync();
         await SelectionDispatchOutcomeAsync();
@@ -22,22 +25,19 @@ internal static partial class HuntTests
         Check(baseline.Id == near.Id && baseline.Decision is null, "行为关闭时保留原选怪结果");
         Check((await Choose(near, forward, onlyRogue: true)).Id == near.Id, "只调终结技不应影响选怪");
         var direction = await Choose(near, forward);
-        Check(direction.Id == forward.Id && direction.Decision?.Fields["baselineId"] is Guid original &&
-            original == near.Id && direction.Decision.Fields["candidates"] is 2,
-            "方向偏好在同层、可立即攻击的近似目标之间选正前，并保留原提名供复核");
-        Check(direction.Reads == baseline.Reads, "偏好比较不增加怪物和角色快照请求");
-        Check((await Choose(near, forward, direction: 0, distance: 100)).Id == near.Id,
-            "距离偏好保留最近目标");
-        Check((await Choose(near, forward, direction: 0, center: 100)).Id == forward.Id,
-            "同地图有中心时可偏向中心");
-        Check((await Choose(near with { Position = new(20, 8, 0) }, forward with { Position = new(22, 0, 0) },
-            selectionView: true)).Id == forward.Id, "站立搜怪时使用本次选怪已有的镜头方向");
+        Check(direction.Id == near.Id && direction.Reads == baseline.Reads,
+            "两只都能立即攻击时优先最近目标，不增加读数");
+        Check((await Choose(near, forward, direction: 0, center: 100)).Id == near.Id,
+            "靠近中心的偏好不能覆盖直攻距离");
+        var left = near with { Id = new("00000001-0000-0000-0000-000000000000"), Position = new(20, 0, 0) };
+        var right = forward with { Id = new("00000002-0000-0000-0000-000000000000"), Position = new(20, 0, 0) };
+        Check((await Choose(left, right)).Decision?.Fields["candidates"] is 2, "等距候选保留偏好比较");
         Check((await Choose(near, forward, selectionView: true)).Id == near.Id,
             "混合选怪的可用输入方式不同，不作为等价候选");
         Check((await Choose(near, forward, center: 100, noHeading: true)).Id == near.Id,
             "无朝向的键盘选怪不为靠近中心而承担大角度折返");
-        Check((await Choose(near with { Position = new(20, 0, 0) }, forward, center: 100, noHeading: true)).Id == forward.Id,
-            "无朝向时同向的两个等价目标仍可参与偏好选择");
+        Check((await Choose(near with { Position = new(20, 0, 0) }, forward, center: 100, noHeading: true)).Id == near.Id,
+            "无朝向时同向直攻目标仍取最近");
         Check((await Choose(near, forward with { Position = new(23, 0, 0) })).Id == near.Id,
             "优势有限时不选择过远目标");
         Check((await Choose(near, forward, ranked: true)).Id == near.Id, "保留显式优先级");
@@ -85,6 +85,142 @@ internal static partial class HuntTests
             Check(nav.LocalCalls.Count == (detour ? 1 : 0), "不为其他候选新增绕行规划");
             return ((Guid)log.Entries.Single(e => e.EventName == "hunt.free.target").Fields["targetId"]!,
                 log.Entries.SingleOrDefault(e => e.EventName == "hunt.smart.preference"), reads);
+        }
+    }
+
+    private static async Task CarriedPursuitAsync()
+    {
+        var first = FreeMonster("A", 15, 15);
+        var second = FreeMonster("B", 15, 16);
+        var game = FreeGame(first);
+        var clock = new Clock();
+        var actions = new HuntActionEngine(new RandomHuntPolicy(new Random(1)), clock);
+        actions.Behavior.TryApply((BehaviorSocket.CombatDistance, 100));
+        var bot = new HuntController(SmartSettings with { FreeHunt = new() { Start = new(Scope.Map, Start) } },
+            game, NoOpAppLogger.Instance, [], [], clock, new FakeHuntNavigation { ClearShot = true }, actions: actions)
+            { ApproachTimeoutRandom = new Random(42) };
+        var attempts = new List<Guid>();
+        game.AuthorizeCandidate = (id, _) => { attempts.Add(id); return Task.FromResult(false); };
+        async Task Tick(int ms)
+        {
+            clock.Advance(ms);
+            await bot.TickAsync(default);
+        }
+        foreach (var unit in new[] { first, second })
+        {
+            game.Monsters = new(Scope, unit == first ? [first] : [first, second])
+                { Incomplete = true, CarriedUnits = unit == first ? [first.Id] : [first.Id, second.Id] };
+            attempts.Clear();
+            await Tick(0);
+            await Tick(1050);
+            await Tick(1100);
+            Check(attempts.SequenceEqual([unit.Id, unit.Id, unit.Id]), "短暂漏扫仍允许尝试，持续失败后才让位");
+            attempts.Clear();
+            await Tick(125);
+            await Tick(16000);
+            Check(attempts.Count == 0 && game.Moves.Count == 0, "让位期满不能重新追逐未更新的旧目标");
+        }
+        game.Monsters = new(Scope, [first, second]) { Incomplete = true, CarriedUnits = [second.Id] };
+        await Tick(1);
+        Check(attempts.SequenceEqual([first.Id]), "同一位置重新确认的活怪立即恢复");
+    }
+
+    private static async Task CarriedBoarRouteAsync()
+    {
+        var a = FreeMonster("峭壁野猪", 15, 30);
+        var b = FreeMonster("峭壁野猪", 15, 118);
+        var game = FreeGame(a, b);
+        var clock = new Clock();
+        var actions = new HuntActionEngine(new RandomHuntPolicy(new Random(1)), clock);
+        actions.Behavior.TryApply((BehaviorSocket.CombatDistance, 100));
+        game.Monsters = new(Scope, [a, b]) { Incomplete = true, CarriedUnits = [a.Id, b.Id] };
+        var bot = new HuntController(SmartSettings with
+        {
+            AttackDistance = 5, MonsterSnap = new() { Melee = true },
+            FreeHunt = new() { Start = new(Scope.Map, Start) }
+        }, game, NoOpAppLogger.Instance, [], [], clock, new FakeHuntNavigation { ClearShot = true }, actions: actions)
+            { ApproachTimeoutRandom = new Random(42) };
+        var attempts = new List<Guid>();
+        game.AuthorizeCandidate = (id, _) => { attempts.Add(id); return Task.FromResult(false); };
+        game.FollowMovement = async (request, keepMoving, token) =>
+        {
+            var goal = request.Route.Points[^1];
+            var x = game.World.Position.Point.X;
+            while (x < goal.X)
+            {
+                clock.Advance(500);
+                x = Math.Min(x + 3.5m, goal.X);
+                game.World = game.World with { Position = Position(new(x, 0, 0)), ForwardYaw = 0 };
+                if (!await keepMoving(game.World, token)) return HuntMove.Interrupted;
+            }
+            return HuntMove.Arrived;
+        };
+        await bot.TickAsync(default);
+        await bot.TickAsync(default);
+        Check(game.Moves.Select(m => m.Route.Points[^1]).SequenceEqual([a.Position!.Value, b.Position!.Value]) &&
+            attempts.Count(id => id == a.Id) >= 3 && attempts.Count(id => id == b.Id) >= 3 &&
+            game.World.Position.Point.X < b.Position.Value.X, "相隔88码的旧野猪各追一次，在抵达旧坐标前停止");
+        game.FollowMovement = null;
+        for (var scan = 0; scan < 5; scan++)
+        {
+            clock.Advance(16000);
+            await bot.TickAsync(default);
+        }
+        Check(game.Moves.Count == 3 && game.World.Position.Point == Start && game.Inputs.Count == 0,
+            "两只旧目标均暂停后只返回挂机中心，不向旧目标折返");
+    }
+
+    private static async Task CarriedMeleeAsync()
+    {
+        foreach (var scenario in new[] { "pause", "fresh", "pet", "player", "generation", "ambiguous", "sparse" })
+        {
+            var unit = FreeMonster("野猪", 15, 30, aggressive: true);
+            var game = FreeGame(unit);
+            var clock = new Clock();
+            game.Monsters = new(Scope, [unit]) { Incomplete = true, CarriedUnits = [unit.Id] };
+            game.WorldGeneration = Guid.NewGuid();
+            var bot = FreeBot(game, clock, new FakeHuntNavigation { ClearShot = true }, SmartSettings with
+            {
+                SmartTargeting = false, AttackDistance = 5, MonsterSnap = new() { Melee = true },
+                FreeHunt = new() { Start = new(Scope.Map, Start) }
+            });
+            var attempts = 0;
+            game.AuthorizeCandidate = (_, _) => { attempts++; return Task.FromResult(false); };
+            game.FollowMovement = async (_, keepMoving, token) =>
+            {
+                async Task<bool> Step(int x, int elapsed)
+                {
+                    clock.Advance(elapsed);
+                    game.World = game.World with { Position = Position(new(x, 0, 0)), ForwardYaw = 0 };
+                    return await keepMoving(game.World, token);
+                }
+                if (scenario == "sparse")
+                {
+                    Check(await Step(1, 50) && await Step(6, 2050) && attempts == 2, "仅两次拦截不暂停");
+                    Check(!await Step(12, 1000), "第三次持续拦截才停止追击");
+                    return HuntMove.Interrupted;
+                }
+                Check(await Step(1, 50) && await Step(6, 1050), "偶发拒绝继续追击");
+                if (scenario == "fresh") game.Monsters = new(Scope, [unit with { }]);
+                if (scenario == "ambiguous") game.AmbiguousSelection = true;
+                var moving = await Step(12, 1050);
+                Check(attempts == 3 && moving == (scenario is "fresh" or "ambiguous"),
+                    $"{scenario} 仅连续拒绝旧目标时中断近战移动，尝试 {attempts}");
+                return HuntMove.Interrupted;
+            };
+            await bot.TickAsync(default);
+            Check(game.Moves.Count == 1 && attempts == 3 && game.Inputs.Count == 0, "未提交选怪");
+            if (scenario is "fresh" or "ambiguous" or "sparse") continue;
+            game.AuthorizeCandidate = (_, _) => Task.FromResult(true);
+            game.World = game.World with { Position = Position(Start) };
+            if (scenario == "player") game.Monsters = new(Scope, [unit with { Target = Scope.Player }]);
+            if (scenario == "pet") game.World = game.World with { LocalPets = [new(Guid.NewGuid(), unit.Id)] };
+            if (scenario == "generation") game.WorldGeneration = Guid.NewGuid();
+            game.FollowMovement = (_, _, _) => Task.FromResult(HuntMove.Interrupted);
+            clock.Advance(20000);
+            await bot.TickAsync(default);
+            var resumed = game.Moves.Count > 1 || game.Inputs.Count > 0;
+            Check(resumed == (scenario != "pause"), $"{scenario} 暂停仅限本会话主动追击");
         }
     }
 
@@ -163,7 +299,8 @@ internal static partial class HuntTests
         var actions = new HuntActionEngine(new RandomHuntPolicy(new Random(1)), clock);
         actions.Behavior.TryApply((BehaviorSocket.CombatDistance, 100));
         var bot = new HuntController(SmartSettings, game, NoOpAppLogger.Instance, [], [], clock,
-            new FakeHuntNavigation { ClearShot = true }, actions: actions);
+            new FakeHuntNavigation { ClearShot = true }, actions: actions)
+            { ApproachTimeoutRandom = new Random(42) };
         var attempts = new List<Guid>();
         game.AuthorizeCandidate = (id, _) =>
         {
@@ -218,7 +355,7 @@ internal static partial class HuntTests
         var frame = await game.ReadWorldAsync(default);
         var blocked = 0;
         Task<bool> Select(decimal reach) => game.TryInputAsync(frame, HuntInput.SelectEnemy, default,
-            candidate: unit.Id, selectionReach: reach, onSelectionBlocked: () => blocked++);
+            candidate: unit.Id, selectionReach: reach, onSelectionBlocked: _ => blocked++);
         Check(!await Select(45) && blocked == 1 && input.Keys.Count == 0, "目标消失时报告未发送");
         reader.Monsters = new(new(Scope, [unit]), true);
         Check(!await Select(10) && blocked == 2 && input.Keys.Count == 0, "超出可选范围时报告未发送");
@@ -226,6 +363,24 @@ internal static partial class HuntTests
         Check(!await Select(45) && blocked == 2 && input.Keys.Count == 1, "回执丢失不能算作未提交");
         input.FailKeyPress = false;
         Check(await Select(45) && blocked == 2 && input.Keys.Count == 2, "正常按键不标记为预检拒绝");
+
+        var prior = (await game.ReadMonstersAsync(default)).Units.Single();
+        reader.Monsters = new(new(Scope, []), false);
+        HuntSelectionVeto? veto = null;
+        async Task CheckVeto()
+        {
+            veto = null;
+            Check(!await game.TryInputAsync(frame, HuntInput.SelectEnemy, default, candidate: unit.Id,
+                selectionReach: 45, onSelectionBlocked: reason => veto = reason), "预检拒绝不得提交");
+        }
+        await CheckVeto();
+        Check(veto.HasValue && veto.Value.RetryAfterUpdate == null, "无新发布时不能认定为沿用目标的核验失败");
+        reader.Monsters = new(new(Scope, [FreeMonster("其他", 15, 12)]), false);
+        await CheckVeto();
+        Check(ReferenceEquals(prior, veto?.RetryAfterUpdate), "只绑定沿用的正式快照对象");
+        reader.Monsters = new(new(Scope, [unit with { }]), false) { UnobservedMonsterTargets = [unit.Id] };
+        await CheckVeto();
+        Check(veto.HasValue && veto.Value.RetryAfterUpdate == null, "本次已见的目标不暂停追击");
 
         var camera = new CameraProjection(Vector3.Zero, Vector3.UnitX, Vector3.UnitY, Vector3.UnitZ, 1.22f);
         reader.Pose = new(new(Scope, new(Position(Start), new RouteCamera(0, 0, Now) { Projection = camera }, false)), true);
@@ -236,7 +391,7 @@ internal static partial class HuntTests
                 pointMouseMovement: mode);
             var rejected = 0;
             Task<bool> Aim(HuntInput action) => mouse.TryInputAsync(frame, action, default,
-                candidate: unit.Id, selectionReach: 45, onSelectionBlocked: () => rejected++);
+                candidate: unit.Id, selectionReach: 45, onSelectionBlocked: _ => rejected++);
             input.LeftButtons.Clear();
             reader.Monsters = new(new(Scope, [unit]), false) { UnobservedMonsterTargets = [unit.Id] };
             Check(!await Aim(HuntInput.SelectEnemy) && !await Aim(HuntInput.SelectEnemyTab) &&

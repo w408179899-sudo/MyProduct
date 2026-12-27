@@ -38,6 +38,7 @@ internal sealed partial class DmaHuntSession(WowSkillSnapshotProvider snapshots,
     public Guid WorldGeneration { get; private set; }
     internal HuntTrainingRecorder? Training { get; set; }
     internal HuntPressureMonitor? PressureMonitor { get; set; }
+    public HuntMonsters? CombatSurvey { get; private set; }
     public CombatPressure? CurrentPressure { get; private set; }
     public ClearanceChoice? CaptureClearance(HuntWorld world,long survey,long observed,TargetChoice pick,Guid[] candidates)=>
         Training?.CaptureClearance(world,WorldGeneration,survey,observed,pick,candidates);
@@ -72,9 +73,11 @@ internal sealed partial class DmaHuntSession(WowSkillSnapshotProvider snapshots,
         WorldGeneration = publication.Stamp.Generation;
         LastWorldVersion = publication.Stamp.Version;
         CurrentPressure = null;
+        CombatSurvey = null;
         try
         {
-            var (survey,age) = PressureMonitor == null && Training == null ? (null,-1) : snapshots.SurveyFor(publication);
+            var (survey,age) = snapshots.SurveyFor(publication);
+            CombatSurvey = survey;
             var (care,careAge) = PressureMonitor == null ? (null,-1) : snapshots.CareFor(publication);
             CurrentPressure = PressureMonitor?.Observe(world,publication.Stamp.Generation,publication.Stamp.Version,
                 survey,age,care,careAge);
@@ -158,7 +161,7 @@ internal sealed partial class DmaHuntSession(WowSkillSnapshotProvider snapshots,
 
     public async Task<bool> TryInputAsync(HuntWorld expected, HuntInput action, CancellationToken token, Guid petEnemy = default,
         Guid candidate = default, decimal? selectionReach = null, bool requireAttacker = false, ShotGuard? shotGuard = null,
-        Action? onSelectionOutOfRange = null, Action? onMouseMiss = null, Action? onSelectionBlocked = null)
+        Action? onSelectionOutOfRange = null, Action? onMouseMiss = null, Action<HuntSelectionVeto>? onSelectionBlocked = null)
     {
         if (action is HuntInput.ReleaseSpirit or HuntInput.ReclaimCorpse)
             return await ClickResurrectionPopupAsync(expected, action, token).ConfigureAwait(false);
@@ -331,9 +334,10 @@ internal sealed partial class DmaHuntSession(WowSkillSnapshotProvider snapshots,
     }
 
     public Task<HuntMove> FaceAsync(HuntWorld expected, HuntRoutePoint target,
-        Func<HuntWorld, CancellationToken, Task<bool>> keepFacing, CancellationToken token, bool precise = false, double? combatYawTolerance = null) =>
+        Func<HuntWorld, CancellationToken, Task<bool>> keepFacing, CancellationToken token, bool precise = false,
+        double? combatYawTolerance = null, Func<HuntRoutePoint>? currentAim = null) =>
         RunMovementAsync("face", expected, keepFacing,
-            async (follower, cancellation) => await follower.FaceAsync(target, cancellation, precise, combatYawTolerance).ConfigureAwait(false)
+            async (follower, cancellation) => await follower.FaceAsync(target, cancellation, precise, combatYawTolerance, currentAim).ConfigureAwait(false)
                 ? HuntMove.Arrived : HuntMove.Interrupted, token);
 
     private async Task<HuntMove> RunMovementAsync(string action, HuntWorld expected, Func<HuntWorld, CancellationToken, Task<bool>> keepMoving,

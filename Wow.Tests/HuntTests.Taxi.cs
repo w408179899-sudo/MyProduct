@@ -7,6 +7,7 @@ using Wow.Core.Accounts;
 using Wow.Core.Diagnostics;
 using Wow.Core.Hunting;
 using Wow.Core.Inventory;
+using Wow.Core.Input;
 using Wow.Core.Paths;
 using Wow.Core.Skills;
 using Wow.Infrastructure.Diagnostics;
@@ -1003,15 +1004,25 @@ internal static partial class HuntTests
             "光标命中已核对的航点后应停止定位，避免继续向按钮中心微调，并只购票一次。" + fixture.Failures);
     }
 
+    internal static async Task TaxiNaturalBoardAsync()
+    {
+        var fixture = new TaxiBoardingFixture { Natural = true, BudgetMs = 7800 };
+        await fixture.BoardAsync();
+        var motions = fixture.Logs.Where(entry => entry.EventName == "mouse.move").ToArray();
+        Check(fixture.ServiceClicks == 1 && fixture.TicketClicks == 1 && fixture.Submissions == 1 &&
+            motions.Length >= 2 && motions.All(m => Convert.ToInt32(m.Fields["timeoutMs"]) == 7800),
+            "对话和航点使用账号时限，复核后只提交一次。" + fixture.Failures);
+    }
+
     internal static async Task TaxiStopsWaitingForUnresponsiveCursorAsync()
     {
-        var fixture = new TaxiBoardingFixture { MoveOnMap = (position, _) => position };
+        var fixture = new TaxiBoardingFixture { MoveOnMap = (position, _) => position, BudgetMs = 900 };
 
         await fixture.BoardAsync();
 
         Check(fixture.ServiceClicks == 1 && fixture.MapMoves == 1 && fixture.TicketClicks == 0 && fixture.Submissions == 0 &&
-            fixture.ServiceClick.Elapsed >= TimeSpan.FromMilliseconds(5900) && fixture.ServiceClick.Elapsed < TimeSpan.FromSeconds(7),
-            "鼠标持续不响应时，应在约 6 秒后退出，避免连续发送位移或购票。" + fixture.Failures);
+            fixture.ServiceClick.Elapsed >= TimeSpan.FromMilliseconds(850) && fixture.ServiceClick.Elapsed < TimeSpan.FromSeconds(3),
+            "鼠标持续不响应时，应按账号 900 毫秒移动时限退出，避免连续发送位移或购票。" + fixture.Failures);
     }
 
     internal static async Task TaxiPurchaseChecksCurrentOfferAsync(string scenario)
@@ -1252,6 +1263,8 @@ internal static partial class HuntTests
         private readonly InMemoryAppLogger _log = new();
         private readonly RecordingInput _input = new();
         private Point _cursor = new(164, 220);
+        internal bool Natural { get; init; }
+        internal int BudgetMs { get; init; } = MouseMotionSettings.Default.BudgetMs;
 
         internal TaxiButton Destination { get; } = new(3, new(314, 349, 15, 15));
         internal Stopwatch ServiceClick { get; } = new();
@@ -1357,7 +1370,10 @@ internal static partial class HuntTests
             };
             IAppLogger logger = additionalLogger is null ? _log : new CompositeAppLogger(_log, additionalLogger);
             using var provider = new WowSkillSnapshotProvider(reader, logger);
-            var game = new DmaHuntSession(provider, _input, _input, logger: logger);
+            _input.Motion = MouseMotionSettings.Default with { BudgetMs = BudgetMs };
+            if (Natural) _cursor = new(765, 383);
+            var game = new DmaHuntSession(provider, _input, _input, logger: logger,
+                pointMouseMovement: Natural ? PointMouseMovementMode.Natural : PointMouseMovementMode.Standard);
             using var limit = CancellationTokenSource.CreateLinkedTokenSource(token);
             limit.CancelAfter(TimeSpan.FromSeconds(45));
             if (PendingRepair)

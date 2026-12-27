@@ -228,6 +228,7 @@ internal sealed record CombatSkillFacts(string Family, string Target, string? Po
     public string Revision { get; init; } = "1.60.1.71619/v1";
     public static CombatSkillFacts? For(byte classId, uint spell) => classId != 4 ? null : spell switch
     {
+        53 => new("builder","hostile","increase","rear",null,null,"RoguePlanner/feedback"),
         1752 or 1757 => new("builder","hostile","increase","action",null,null,"RoguePlanner/feedback"),
         2098 or 6760 => new("finisher","hostile","consume","action",null,null,"RoguePlanner/feedback"),
         14251 => new("riposte","hostile",null,"action",null,null,"RoguePlanner/feedback"),

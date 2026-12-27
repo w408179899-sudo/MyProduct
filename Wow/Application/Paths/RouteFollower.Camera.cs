@@ -39,10 +39,13 @@ internal sealed partial class RouteFollower
         Check(await input.MouseDownAsync(InputMouseButton.Right, token).ConfigureAwait(false), "按下鼠标右键");
     }
 
-    internal Task<bool> FaceAsync(HuntRoutePoint target, CancellationToken token, bool precise = false, double? combatYawTolerance = null) =>
-        TraceTurnAsync(precise ? "interaction" : "face", target, () => FaceCoreAsync(target, token, precise, combatYawTolerance), aligned => aligned);
+    internal Task<bool> FaceAsync(HuntRoutePoint target, CancellationToken token, bool precise = false,
+        double? combatYawTolerance = null, Func<HuntRoutePoint>? currentAim = null) =>
+        TraceTurnAsync(precise ? "interaction" : "face", target,
+            () => FaceCoreAsync(target, token, precise, combatYawTolerance, currentAim), aligned => aligned);
 
-    private async Task<bool> FaceCoreAsync(HuntRoutePoint target, CancellationToken token, bool precise, double? combatYawTolerance)
+    private async Task<bool> FaceCoreAsync(HuntRoutePoint target, CancellationToken token, bool precise,
+        double? combatYawTolerance, Func<HuntRoutePoint>? currentAim)
     {
         var tolerance = combatYawTolerance ?? (_drag.PrecisionTurning ? PrecisionYawTolerance : precise ? InteractionYawTolerance : PreLockYawTolerance);
         var attempts = precise ? 2 : 1;
@@ -58,11 +61,15 @@ internal sealed partial class RouteFollower
                 ValidatePose(pose, map);
                 _turn?.Observe(pose);
                 if (_turn != null) _turn.Stats.Stage = "right_button";
-                var aligned = WithinTurnTolerance(AngleErrors(pose, target, routeMovement: false), tolerance, combatYawTolerance.HasValue);
+                var aligned = WithinTurnTolerance(AngleErrors(pose, currentAim?.Invoke() ?? target, routeMovement: false),
+                    tolerance, combatYawTolerance.HasValue);
+                var capture = !_cameraInput.RightDown;
                 if (!aligned || (!precise && _cameraInput.KeepRightDown))
                     await EnsureRightMouseDownAsync(token).ConfigureAwait(false);
                 if (!aligned)
-                    (pose, aligned) = await AlignAsync(target, map, tolerance, fixedMove: false, token, routeMovement: false, combatYawTolerance: combatYawTolerance)
+                    (pose, aligned) = await AlignAsync(target, map, tolerance, fixedMove: false, token, routeMovement: false,
+                        combatYawTolerance: combatYawTolerance, pace: combatYawTolerance.HasValue ? TurnPace.Combat : TurnPace.Normal, capture: capture,
+                        currentAim: currentAim)
                         .ConfigureAwait(false);
                 if (!precise && (!_drag.PrecisionTurning || _cameraInput.KeepRightDown || !_cameraInput.RightDown))
                     return aligned;
@@ -73,14 +80,14 @@ internal sealed partial class RouteFollower
             if (_turn != null) _turn.Stats.Stage = "release_feedback";
             RouteFollowPose stable;
             if (_drag.PrecisionTurning)
-                stable = await ReadSettledTurnAsync(beforeRelease, map, token).ConfigureAwait(false);
+                stable = await ReadSettledTurnAsync(beforeRelease, map, token, urgent: combatYawTolerance.HasValue).ConfigureAwait(false);
             else
             {
                 await DelayMs(_drag.AngleChangeSettleMs, token).ConfigureAwait(false);
                 var released = await ReadTurnPoseAsync(map, token).ConfigureAwait(false);
                 stable = await WaitForStableAnglesAsync(released, map, token).ConfigureAwait(false);
             }
-            var errors = AngleErrors(stable, target, routeMovement: false);
+            var errors = AngleErrors(stable, currentAim?.Invoke() ?? target, routeMovement: false);
             var confirmed = WithinTurnTolerance(errors, tolerance, combatYawTolerance.HasValue);
             logger?.Info("route.camera.precise_facing", new Dictionary<string, object?>
             {
@@ -94,10 +101,12 @@ internal sealed partial class RouteFollower
     }
 
     private async Task<(RouteFollowPose Pose, bool Aligned)> AlignAsync(HuntRoutePoint target, uint map,
-        double yawTolerance, bool fixedMove, CancellationToken token, bool routeMovement = true, int startAngle = 0, double? combatYawTolerance = null)
+        double yawTolerance, bool fixedMove, CancellationToken token, bool routeMovement = true, int startAngle = 0,
+        double? combatYawTolerance = null, TurnPace pace = TurnPace.Normal, bool capture = true, Func<HuntRoutePoint>? currentAim = null)
     {
         if (_drag.PrecisionTurning)
-            return await AlignPrecisionAsync(target, map, routeMovement, token, startAngle, combatYawTolerance).ConfigureAwait(false);
+            return await AlignPrecisionAsync(target, map, routeMovement, token, startAngle, combatYawTolerance,
+                pace, capture, currentAim).ConfigureAwait(false);
         RouteFollowPose pose = null!;
         var aligned = false;
         var moved = false;
@@ -107,7 +116,7 @@ internal sealed partial class RouteFollower
         {
             await DelayMs(_drag.SettleMs, token).ConfigureAwait(false);
             pose = await ReadTurnPoseAsync(map, token).ConfigureAwait(false);
-            var before = AngleErrors(pose, target, routeMovement);
+            var before = AngleErrors(pose, currentAim?.Invoke() ?? target, routeMovement);
             if (WithinTurnTolerance(before, yawTolerance, routeMovement || combatYawTolerance.HasValue))
             {
                 aligned = true;
@@ -137,7 +146,7 @@ internal sealed partial class RouteFollower
                 logger?.Warn("route.camera.read_timeout");
                 throw;
             }
-            var after = observed is null ? before : AngleErrors(observed, target, routeMovement);
+            var after = observed is null ? before : AngleErrors(observed, currentAim?.Invoke() ?? target, routeMovement);
             logger?.Info("route.camera.turn", new Dictionary<string, object?>
             {
                 ["turnId"] = _turn?.Id, ["pass"] = pass, ["fixed"] = fixedMove, ["yawTolerance"] = yawTolerance,

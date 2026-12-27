@@ -146,7 +146,7 @@ internal sealed partial class CombatLearningStore
     {
         null => null,
         "Manual" or "Enhanced" or "Automatic" or "disabled" or "discovered" or "configured" or
-        "observe" or "unbound" or "riposte" or "Riposte" or "Shank" or "Slice" or
+        "observe" or "unbound" or "riposte" or "Riposte" or "Backstab" or "Shank" or "Slice" or
         "confirmed" or "kill_pending" or "no_effect" or "pending" or "blocked" or "aborted" or
         "planned" or "expired" or "kill" or "death" or "claimed" or "interrupted" or "cancelled" or
         "stalled" or "unsafe_area" or "defense_or_contest" or "deferred_defense" or "additional_attacker" or

@@ -14,7 +14,7 @@ internal sealed partial class DmaHuntSession
 
     private async Task<bool> SelectWithNaturalTrackingAsync(HuntWorld expected, Guid candidate, Guid petEnemy,
         decimal? reach, bool requireAttacker, MonsterSnapSettings settings, ShotGuard? shotGuard,
-        Action? onSelectionOutOfRange, Action? onMouseMiss, Action? onSelectionBlocked, CancellationToken token)
+        Action? onSelectionOutOfRange, Action? onMouseMiss, Action<HuntSelectionVeto>? onSelectionBlocked, CancellationToken token)
     {
         var timer = Stopwatch.StartNew();
         var samples = 0;

@@ -219,6 +219,7 @@ internal static partial class HuntTests
             var game=FreeGame(Survey(scenario!="changed").Units.ToArray());
             game.Monsters=game.Monsters with {Publication=scenario=="stale"?2:3};
             game.World=hurt;
+            game.PairSurvey=false; // Isolate pressure triggers from independent group-size decisions.
             game.LastWorldVersion=2;
             game.WorldGeneration=generation;
             if(scenario=="generation") game.CurrentMonsterRead=_=>
@@ -279,10 +280,11 @@ internal static partial class HuntTests
                 catch(InvalidDataException){}
             }
         }
-        foreach (var scenario in new[]{"shadow","early","changed","sparse","slow","safe"})
+        foreach (var scenario in new[]{"shadow","early","full","changed","sparse","slow","safe"})
         {
             var game = FreeGame(Survey(scenario is not ("changed" or "safe")).Units.ToArray());
-            game.World = hurt;
+            game.World = scenario=="full"?hurt with {PlayerHealth=new(100,100)}:hurt;
+            game.PairSurvey=false; // Isolate pressure triggers from independent group-size decisions.
             game.LastWorldVersion = 2;
             game.CurrentPressure = scenario switch
             {
@@ -294,8 +296,8 @@ internal static partial class HuntTests
             var bot = new HuntController(SmartSettings,game,NoOpAppLogger.Instance,[],[],clock,
                 new FakeHuntNavigation(),escapeEnabled:true,applyPressureModel:scenario!="shadow");
             await bot.TickAsync(default);
-            Check((bot.TrainingContext().Retreat != null)==(scenario=="early"),"pressure intervention "+scenario);
-            if (scenario=="early") Check(bot.TrainingContext().Retreat!.PressureTrigger==model.Revision,"track early retreat");
+            Check((bot.TrainingContext().Retreat != null)==(scenario is "early" or "full"),"pressure intervention "+scenario);
+            if (scenario is "early" or "full") Check(bot.TrainingContext().Retreat!.PressureTrigger==model.Revision,"track early retreat");
         }
     }
 

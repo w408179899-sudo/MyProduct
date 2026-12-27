@@ -484,6 +484,7 @@ internal static partial class Program
             ("整备飞行航点鼠标 边缘无提示时移入图标", () => HuntTests.TaxiEdgeHoverAsync().GetAwaiter().GetResult()),
             ("整备飞行航点鼠标 已在按钮内直接核对提示", () => HuntTests.TaxiAcceptsCursorInsideVerifiedButtonAsync(true).GetAwaiter().GetResult()),
             ("整备飞行航点鼠标 移进按钮后停止微调", () => HuntTests.TaxiAcceptsCursorInsideVerifiedButtonAsync(false).GetAwaiter().GetResult()),
+            ("整备飞行航点鼠标 自然移动对话和航点共用账号时限", () => HuntTests.TaxiNaturalBoardAsync().GetAwaiter().GetResult()),
             ("整备飞行航点鼠标 持续无响应及时退出", () => HuntTests.TaxiStopsWaitingForUnresponsiveCursorAsync().GetAwaiter().GetResult()),
             ("恢复续跑 航点购票前钱包短读后恢复", () => HuntTests.TaxiPurchaseChecksCurrentOfferAsync("wallet_recovers").GetAwaiter().GetResult()),
             ("恢复续跑 航点购票前航线图短读后恢复", () => HuntTests.TaxiPurchaseChecksCurrentOfferAsync("map_recovers").GetAwaiter().GetResult()),
@@ -813,6 +814,9 @@ internal static partial class Program
                         Require(yaw is { Minimum: 1, Maximum: 30 } && yaw.Value == (expected == 60 ? 30 : 7));
                         yaw.Value = 7;
                         var angle = Find<TrackBar>(dialog, "chaseStartAngle");
+                        var melee = Find<TrackBar>(dialog, "meleeReach");
+                        Require(melee is { Minimum:15, Maximum:50 } && melee.Value==(expected==60 ? 35 : 27));
+                        melee.Value=27;
                         var range = Find<TrackBar>(dialog, "attackDistance");
                         var buffer = Find<TrackBar>(dialog, "attackBuffer");
                         Require((angle.Value, range.Value, buffer.Value) == (expected == 60 ? (1, 30, 5) : (25, 24, 3)));
@@ -821,14 +825,17 @@ internal static partial class Program
                         Find<TextBox>(dialog, "accountSchemeName").Text = "寻路";
                         Find<Button>(dialog, "saveAccountSettings").PerformClick();
                         PumpUntil(() => form.HasSaved);
-                        Require(schemes.Load().Single().Settings is { CombatYawTolerance: 3.5m, ChaseStartAngle: 25, AttackDistance: 24, AttackBuffer: 3 } saved && saved.NavigationReach == slider.Value / 20m);
+                        Require(schemes.Load().Single().Settings is { CombatYawTolerance: 3.5m, ChaseStartAngle: 25, MeleeReach: 2.7, AttackDistance: 24, AttackBuffer: 3 } saved && saved.NavigationReach == slider.Value / 20m);
                     });
                 }
             }),
             ("寻路精度 重算后普通拐点继续使用游标", () => RouteExecutionTests.SliderAppliesAfterReplanningAsync().GetAwaiter().GetResult()),
             ("寻路精度 终点、转角、门和服务交互", () =>
             {
-                Require(JsonSerializer.Deserialize<AccountAutomationSettings>("{}")!.NavigationReach == 3m);
+                Require(JsonSerializer.Deserialize<AccountAutomationSettings>("{}")! is {NavigationReach:3m, MeleeReach:3.5});
+                Require(new AccountAutomationSettings {MeleeReach=0}.Normalize().MeleeReach==1.5);
+                Require(new AccountAutomationSettings {MeleeReach=6}.Normalize().MeleeReach==5);
+                Require(new AccountAutomationSettings {MeleeReach=3.24}.Normalize().MeleeReach==3.2);
                 Require(new AccountAutomationSettings { NavigationReach = 7 }.Normalize().NavigationReach == 5);
                 var end = new HuntRoutePoint(10, 0, 0);
                 var route = new CoordinateRoute(0, default, [new(4, 0, 0), end], 10);
@@ -964,6 +971,7 @@ internal static partial class Program
             ("原地打怪主循环跑尸、复活回程与恢复选怪", () => HuntTests.RecoveryRunsInHuntLoopAsync(HuntMode.Stationary).GetAwaiter().GetResult()),
             ("自由打怪主循环跑尸并在复活处恢复选怪", () => HuntTests.RecoveryRunsInHuntLoopAsync(HuntMode.Free).GetAwaiter().GetResult()),
             ("鬼魂跨图等待尸体，同坐标不同高度走 A* 跑尸", () => HuntTests.CorpseRouteRespectsMapAndHeightAsync().GetAwaiter().GetResult()),
+            ("流畅寻路 跑尸探照连续前进和复活抢占", HuntTests.SmoothCorpseApproach),
             ("通用寻路策略 跑尸逐步扩大落脚点和高度范围", HuntTests.CorpseSearchWidensToReachableGround),
             ("跑尸起点或尸体位置变化后重新规划", () => HuntTests.CorpseRouteReplansAfterTargetChangesAsync().GetAwaiter().GetResult()),
             ("灵魂医者 零耐久在释放前确认且留墓地", () => HuntTests.BrokenEquipmentUsesSpiritHealerInsteadOfRunningToCorpseAsync(broken: true).GetAwaiter().GetResult()),
@@ -1155,6 +1163,13 @@ internal static partial class Program
             ("流畅寻路 智能选怪 立即可打优先", () => HuntTests.SmoothSmartImmediateAsync().GetAwaiter().GetResult()),
             ("流畅找怪 宽地起步和直追吸附限制", () => SmoothPursuitTurnTests.RollingStartAsync().GetAwaiter().GetResult()),
             ("流畅找怪 大角度分批转向", () => SmoothPursuitTurnTests.LargeTurnAsync().GetAwaiter().GetResult()),
+            ("紧急转向 撤离安全起步和威胁复查", () => SmoothPursuitTurnTests.EscapeAsync().GetAwaiter().GetResult()),
+            ("紧急转向 镜头反馈和松键", () => SmoothPursuitTurnTests.EscapeFeedbackAsync().GetAwaiter().GetResult()),
+            ("紧急转向 战斗和普通转向对照", () => RouteExecutionTests.FastCombatTurnAsync().GetAwaiter().GetResult()),
+            ("怪物快速朝向 原地跟踪与跨零复核", () => MonsterTurnTests.FacingAsync().GetAwaiter().GetResult()),
+            ("怪物快速朝向 追击起步与动态更新", () => MonsterTurnTests.ChaseAsync().GetAwaiter().GetResult()),
+            ("怪物快速朝向 异常反馈和普通路线隔离", () => MonsterTurnTests.SafetyAsync().GetAwaiter().GetResult()),
+            ("紧急转向 按住右键、取消和不同灵敏度", () => RouteExecutionTests.FastTurnInputAsync().GetAwaiter().GetResult()),
             ("流畅找怪 坡顶预瞄和切弯余量", SmoothPursuitTurnTests.GroundPreview),
             ("流畅寻路 找怪合并短拐点并校验落点", SmoothLocalApproachTests.Widen),
             ("流畅寻路 找怪合并保留保护与障碍", SmoothLocalApproachTests.Protected),
@@ -1259,9 +1274,26 @@ internal static partial class Program
             ("精英避障 整备去程沿地形必经路线通过精英圈", () => HuntTests.MaintenanceUsesMandatoryRouteThroughEliteCircleAsync().GetAwaiter().GetResult()),
             ("精英避障 角色或宝宝遭攻击时撤离后恢复原路线", () => HuntTests.DangerDefenseResumesSafeTravelAsync(false).GetAwaiter().GetResult()),
             ("精英避障 单怪、双怪、墙体和包围撤离", () => HuntTests.DangerExitDirectionsAsync().GetAwaiter().GetResult()),
+            ("Rogue Backstab position and input recheck", () => RogueSequenceGuardTests.BackstabAsync().GetAwaiter().GetResult()),
+            ("FlightReplay three recorded health sequences", HuntTests.FlightSeries),
+            ("FlightReplay duel 10-29", () => HuntTests.DuelReplay(0)),
+            ("FlightReplay duel 10-30", () => HuntTests.DuelReplay(1)),
+            ("FlightReplay duel 10-32", () => HuntTests.DuelReplay(2)),
+            ("FlightReplay dynamic predictions", HuntTests.FlightPrediction),
+            ("FlightReplay fan safety and learned preference", HuntTests.FlightFanChecks),
+            ("FlightReplay steer to new destination mid-run", () => HuntTests.FlightContinuity(redirect:true).GetAwaiter().GetResult()),
+            ("FlightReplay probe during pending plan", () => HuntTests.FlightContinuity(true).GetAwaiter().GetResult()),
+            ("FlightReplay continuous 96 yard extension", () => HuntTests.FlightContinuity().GetAwaiter().GetResult()),
+            ("FlightReplay 0", () => HuntTests.FlightReplay(53,137,137,1,true).GetAwaiter().GetResult()),
+            ("FlightReplay 1", () => HuntTests.FlightReplay(36,19,137,1,false).GetAwaiter().GetResult()),
+            ("FlightReplay 2", () => HuntTests.FlightReplay(35,12,156,1,false).GetAwaiter().GetResult()),
+            ("FlightReplay 3", () => HuntTests.FlightReplay(167,137,137,4,true).GetAwaiter().GetResult()),
+            ("FlightReplay 4", () => HuntTests.FlightReplay(150,137,137,4,true).GetAwaiter().GetResult()),
+            ("FlightReplay 5", () => HuntTests.FlightReplay(167,137,137,1,false).GetAwaiter().GetResult()),
             ("逃生 多怪追击和脱战确认", () => HuntTests.RetreatAsync().GetAwaiter().GetResult()),
             ("精英避障 已交战时优先撤离且受阻重试", () => HuntTests.DangerInterruptsActiveDefenseAsync().GetAwaiter().GetResult()),
             ("精英避障 战斗移位和巡逻接近", () => HuntTests.CombatRepositionAsync().GetAwaiter().GetResult()),
+            ("精英避障 撤离后原地回头迎战", () => HuntTests.FaceAfterExitAsync().GetAwaiter().GetResult()),
             ("精英避障 撤离中复查路线、缓冲、自卫及会话", () => HuntTests.DangerExitRescansAsync().GetAwaiter().GetResult()),
             ("精英避障 巡逻预测", () => HuntTests.ElitePatrolAsync().GetAwaiter().GetResult()),
             ("精英避障 网格完整撤离", HuntTests.DangerExitOnMesh),

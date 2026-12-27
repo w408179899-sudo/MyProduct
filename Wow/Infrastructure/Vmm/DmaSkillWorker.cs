@@ -500,8 +500,11 @@ internal sealed class DmaSkillWorker(DeviceProbeGuard guard, string installRoot,
                                 {
                                     var roleKey = CombatLearningStore.Profile(learningAccount,owner.Item1.Player,owner.Item2,"hunt-role-v1");
                                     if (runAutomation.Mode==HuntMode.Free && roleKey!=null)
+                                    {
+                                        var rates=policy.Pressure ? new FightRateTraining() : null;
                                         controller.ResumePlaces(owner.Item1,combatStore.RestorePlacesAsync(scope,roleKey,
-                                            owner.Item2,owner.Item1.Map,DateTimeOffset.UtcNow,cancellationToken));
+                                            owner.Item2,owner.Item1.Map,DateTimeOffset.UtcNow,cancellationToken,rates),rates);
+                                    }
                                     var pressureModel = learningMode is CombatLearningMode.Adaptive or CombatLearningMode.Shadow
                                         ? HuntLossModel.PressurePredictor : null;
                                     game.PressureMonitor = new(owner.Item2,runAutomation.EffectiveMonsterAvoidance.DangerLevelDifference,
@@ -526,7 +529,7 @@ internal sealed class DmaSkillWorker(DeviceProbeGuard guard, string installRoot,
                                     var clearance=trainingPolicy.ClearanceModel!=null
                                         ? HuntLossModel.ClearanceModel : null;
                                     game.Training = new(owner.Item1.Player, owner.Item2, learningMode.ToString(),
-                                        frame => combatStore.RecordHunt(scope, frame,roleKey), controller.TrainingContext,
+                                        frame => { combatStore.RecordHunt(scope, frame,roleKey); controller.ObserveFight(frame); }, controller.TrainingContext,
                                         TimeProvider.System, runAutomation.EffectiveMonsterAvoidance,
                                         trainingPolicy with { CapacityModel=capacity?.Revision, FinishModel=finish?.Revision,
                                             PackModel=pack?.Revision,ApproachModel=approach?.Revision,CycleModel=cycle?.Revision,PatrolModel=patrol?.Revision },capacity,finish,pack,approach,cycle,patrol,clearance,routeLoss,

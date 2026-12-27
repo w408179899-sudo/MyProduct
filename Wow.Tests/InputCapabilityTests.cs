@@ -197,6 +197,83 @@ internal static class InputCapabilityTests
         return Task.CompletedTask;
     }
 
+    public static async Task NaturalTaxiFeedbackAsync()
+    {
+        var service = new Rectangle(22, 213, 282, 15);
+        var station = new Rectangle(288, 325, 15, 15);
+        foreach (var (from, box, scale, latency) in new[]
+        {
+            (new Point(637,349), service, 1d, 63), (new Point(765,383), service, .72, 66),
+            (new Point(556,286), service, 1d, 69), (new Point(254,373), station, 1.1, 65),
+            (new Point(1220,690), station, .85, 100)
+        })
+        {
+            var surface = new Rectangle(0, 0, 1280, 720);
+            double x = from.X, y = from.Y;
+            var reads = 0;
+            var log = new InMemoryAppLogger();
+            var input = new TimedRecordingInput((_, _) => throw new InvalidOperationException());
+            input.Move = (dx, dy) =>
+            {
+                Require(Math.Abs(dx) <= 8 && Math.Abs(dy) <= 8, "bounded relative movement");
+                x += dx * scale;
+                y += dy * scale;
+                return OperationResult.Ok();
+            };
+            var mover = new FeedbackMouseMover(input, async ct =>
+            {
+                await Task.Delay(++reads == 2 && latency == 100 ? 302 : latency, ct);
+                return new CursorSnapshot(new((int)Math.Round(x), (int)Math.Round(y)), surface);
+            }, movementMode: PointMouseMovementMode.Natural, logger: log, context: "taxi")
+                { SegmentNaturalMotion = true };
+            await mover.MoveIntoAsync(box, TimeSpan.FromSeconds(6));
+            var elapsed = (double)log.Entries.Single().Fields["elapsedMs"]!;
+            Require(box.Contains((int)Math.Round(x), (int)Math.Round(y)) && reads >= 3 &&
+                elapsed < (latency == 100 ? 4800 : 2800), $"taxi {from} {reads} reads {elapsed}ms");
+            Console.WriteLine($"Taxi {from} scale={scale} latency={latency} reads={reads} elapsed={elapsed}ms");
+        }
+    }
+
+    public static async Task NaturalTaxiInterruptedAsync()
+    {
+        foreach (var fault in new[] { "frozen", "cancel", "surface", "deadline", "session", "drift" })
+        {
+            using var cancel = new CancellationTokenSource();
+            var moves = 0;
+            var reads = 0;
+            var x = 320;
+            var input = new TimedRecordingInput((_, _) => throw new InvalidOperationException());
+            input.Move = (dx, dy) =>
+            {
+                moves++;
+                x += dx;
+                if (fault == "cancel") cancel.Cancel();
+                return OperationResult.Ok();
+            };
+            var mover = new FeedbackMouseMover(input, async ct =>
+            {
+                reads++;
+                if (fault == "deadline" && reads > 1) await Task.Delay(2000, ct);
+                if (fault == "session" && reads > 1) throw new IOException("session");
+                if (fault == "drift" && reads == 3) x = 330;
+                return new CursorSnapshot(new(fault == "frozen" ? 320 : x, 332),
+                    new(0, 0, fault == "surface" && reads > 1 ? 1200 : 1280, 720));
+            }, movementMode: PointMouseMovementMode.Natural)
+                { SegmentNaturalMotion = true, Motion = MouseMotionSettings.Default with { BudgetMs = fault == "deadline" ? 600 : 3000 } };
+            try
+            {
+                await mover.MoveIntoAsync(new(288,325,15,15), TimeSpan.FromSeconds(8), cancel.Token);
+                Require(fault == "drift" && reads >= 5 && x == 295, "final drift requires fresh confirmation");
+            }
+            catch (OperationCanceledException) when (fault == "cancel" && moves == 1) { }
+            catch (IOException e) when (fault == "session" && e.Message == "session") { }
+            catch (MouseMovementTimeoutException e) when (fault is "frozen" or "surface" or "deadline")
+            {
+                Require(e.DeadlineExpired == (fault == "deadline") && x == 295, "no blind repeat");
+            }
+        }
+    }
+
     public static async Task NaturalPointMouseAuctionLongPathAsync()
     {
         foreach (var scale in new[] { 1.0, .72 })

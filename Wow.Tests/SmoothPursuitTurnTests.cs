@@ -84,13 +84,52 @@ internal static class SmoothPursuitTurnTests
         }
     }
 
+    internal static async Task EscapeAsync()
+    {
+        var redirect=await RunAsync(0,"redirect",escape:true);
+        Check(redirect.Error==null && redirect.Device.Starts==1,"redirect without releasing W");
+        var continuous=await RunAsync(176,"extend",escape:true);
+        Check(continuous.Error==null && continuous.Device.Starts==1,"flight handoff must hold W");
+        foreach (var yaw in new[] { 12, -12, 45, -90, 157, -176, 180 })
+        {
+            var trial = await RunAsync(yaw, escape: true);
+            Check(trial.Error == null && trial.Device.Starts == 1 && trial.StartYaw is > 1 and <= 12 &&
+                trial.Device.Moves.All(m => Math.Abs(m.X) <= 8 && Math.Abs(m.Y) <= 8),
+                $"open escape yaw={yaw} at W={trial.StartYaw} error={trial.Error}");
+            if (Math.Abs(yaw) == 12)
+                Check(trial.Device.Events.IndexOf("move") > trial.Device.Events.IndexOf("w-down"),
+                    "open arc corrects yaw while walking");
+        }
+        foreach (var scenario in new[] { "edge", "narrow", "unsafe", "noTrace", "noSurvey", "changed" })
+        {
+            var trial = await RunAsync(scenario == "changed" ? 176 : 12, scenario, escape: true);
+            Check(trial.Error == null && trial.StartYaw <= 1, $"align before W {scenario} {trial.StartYaw} {trial.Error}");
+        }
+    }
+
+    internal static async Task EscapeFeedbackAsync()
+    {
+        foreach (var scenario in new[] { "stale", "hazard", "reversed", "frozen" })
+        {
+            var trial = await RunAsync(176, scenario, escape: true);
+            Check(trial.Device.Starts == 0 && trial.Error != null,
+                $"unsafe feedback {scenario} starts={trial.Device.Starts} error={trial.Error}");
+        }
+    }
+
     private static async Task<(SimulatedInput Device, double? StartYaw, int Batches, Exception? Error)>
-        RunAsync(double yaw, string scenario = "", int? directAngle = null)
+        RunAsync(double yaw, string scenario = "", int? directAngle = null, bool escape = false)
     {
         var device = new SimulatedInput(yaw, scenario == "slope" ? 15.75 : 10)
-            { YawDegreesPerCount = 1 / 4.45, CameraNeedsRecovery = scenario == "frozen" };
+            { YawDegreesPerCount = (scenario == "reversed" ? -1 : 1) / 4.45, CameraNeedsRecovery = scenario == "frozen" };
         double? startYaw = null;
-        device.Walked += () => startYaw ??= Math.Abs(RouteFollower.ShortestYaw(device.Yaw));
+        var timer = new System.Diagnostics.Stopwatch();
+        device.Walked += () =>
+        {
+            if (startYaw.HasValue) return;
+            startYaw = Math.Abs(RouteFollower.ShortestYaw(device.Yaw));
+            if (escape) Console.WriteLine($"escape yaw={yaw} test={scenario} firstW={timer.ElapsedMilliseconds}ms residual={startYaw:F2}");
+        };
         var goal = new HuntRoutePoint(16, 0, 0);
         var point = default(HuntRoutePoint);
         var ground = new SmoothGround(() => (_, end) =>
@@ -111,6 +150,25 @@ internal static class SmoothPursuitTurnTests
             MovementObstacles = () => scenario == "hazard" && device.Moves.Count != 0
                 ? HuntMonsterObstacles.Empty.WithTerrainExclusion(new(4, 0, 0)) : HuntMonsterObstacles.Empty
         };
+        if (escape)
+            request = request with
+            {
+                SmoothPursuit = false, ChaseStartAngle = null, RefreshRoute = null, EscapeTurn = true,
+                UpdateFlight = scenario=="redirect" ? (position,atEnd)=>
+                {
+                    if(position.Point.X<4 || position.Point.X>10) return null;
+                    goal=new(32,16,0);
+                    return new CoordinateRoute(1,position.Point,[goal],29){SmoothGround=ground}.ToWalkRequest(3);
+                } : scenario!="extend" ? null : (position,atEnd)=>
+                {
+                    if(!atEnd) return null;
+                    goal=new(32,0,0);
+                    return new CoordinateRoute(1,position.Point,[goal],16){SmoothGround=ground}.ToWalkRequest(3);
+                },
+                SmoothGround = scenario == "noTrace" ? null : request.SmoothGround,
+                EscapeArcClear = scenario == "noSurvey" ? null : (_, _) =>
+                    scenario != "unsafe" && (scenario != "changed" || device.Moves.Count == 0)
+            };
         var drag = new RouteDragOptions(PathPollMs: 0, PathYawTolerance: 1, YawPixelsPerDegree: 4.45)
             { PrecisionTurning = true, CorrectionCountsPerDegree = 4.45 };
         var log = new InMemoryAppLogger();
@@ -127,9 +185,11 @@ internal static class SmoothPursuitTurnTests
         }, device, dragOptions: drag, logger: log);
         using var stop = new CancellationTokenSource(TimeSpan.FromSeconds(4));
         Exception? error = null;
+        timer.Start();
         try { await follower.ExecuteAsync(request, stop.Token); }
         catch (Exception ex) when (ex is RouteWalkBlockedException or RouteHazardException or CameraFeedbackTimeoutException)
             { error = ex; }
+        Check(scenario is not ("extend" or "redirect") || goal.X==32,"extension not adopted");
         Check(!device.Right && !device.Walking && (error is not null || RouteFollower.Distance(point, goal) <= .85),
             "接近结束后必须释放按键，正常结束时应实际到达。");
         return (device, startYaw, log.Entries.Count(e => e.EventName == "route.smooth.approach_turn"), error);

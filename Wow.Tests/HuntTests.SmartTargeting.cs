@@ -65,21 +65,23 @@ internal static partial class HuntTests
         }
     }
 
-    private static async Task VerifySwitchVetoAsync()
+    private static async Task VerifySwitchVetoAsync(bool largeSaving)
     {
+        var cost = largeSaving ? 15 : 22;
         var model = new HuntLossModel(RetainedApproach.Family, 40, 40, 0, .5, .0625, .25,
             new Dictionary<string, HuntLossBucket>
             {
-                [RetainedApproach.Key(4, Scope.Map, true, 25, 15, false)] = new(20, 0, .25),
-                [RetainedApproach.Key(4, Scope.Map, true, 25, 15, true)] = new(20, 20, .75)
+                [RetainedApproach.Key(4, Scope.Map, true, 25, cost, false)] = new(20, 0, .25),
+                [RetainedApproach.Key(4, Scope.Map, true, 25, cost, true)] = new(20, 20, .75)
             });
         var loaded = HuntLossModel.Load(new MemoryStream(System.Text.Json.JsonSerializer.SerializeToUtf8Bytes(model)),
             RetainedApproach.Family)!;
         foreach (var (enabled, incomplete, hp, trial) in new[] { (true, false, 100, 0), (false, false, 100, 0),
             (true, true, 100, 0), (true, false, 50, 0), (true, false, 100, 1), (true, false, 100, 2) })
         {
+            if (largeSaving && trial != 0) continue;
             var original = FreeMonster("original", 15, 55);
-            var other = FreeMonster("alternative", 15, 45);
+            var other = FreeMonster("alternative", 15, 30 + cost);
             var game = FreeGame(original);
             game.WorldGeneration = Guid.NewGuid();
             game.World = game.World with { ForwardYaw = 0, PlayerInCombat = false, PlayerHealth = new(hp, 100) };
@@ -100,7 +102,7 @@ internal static partial class HuntTests
                 recorder.Survey(game.Monsters);
                 clock.Advance(550);
                 Check(await keepMoving(game.World, token), "continue on the verified route");
-                if (enabled && !incomplete && hp >= 60 && trial != 2)
+                if (!largeSaving && enabled && !incomplete && hp >= 60 && trial != 2)
                 {
                     clock.Advance(550);
                     game.Monsters = game.Monsters with { Publication = 3 };
@@ -111,7 +113,7 @@ internal static partial class HuntTests
                 return HuntMove.Interrupted;
             };
             await bot.TickAsync(default);
-            var veto = enabled && !incomplete && hp >= 60 && trial != 2;
+            var veto = !largeSaving && enabled && !incomplete && hp >= 60 && trial != 2;
             if (trial != 0)
                 Check(HuntTrainingFrame.Unpack(frames.Last().Pack()).SwitchTrialId == new Guid(trial, 0, 0, new byte[8]),
                     "both trial arms must retain their allocation");
@@ -128,8 +130,9 @@ internal static partial class HuntTests
 
     internal static async Task SmartSwitchAsync()
     {
-        await VerifySwitchVetoAsync();
-        foreach (var (x, delay, change) in new[] { (58, 550, false), (50, 550, true), (26, 210, true), (50, 210, false) })
+        await VerifySwitchVetoAsync(false);
+        await VerifySwitchVetoAsync(true);
+        foreach (var (x, delay, change) in new[] { (59, 550, false), (58, 550, true), (50, 550, true), (26, 210, true), (50, 210, false) })
         {
             var original = FreeMonster("原目标", 15, 60);
             var other = FreeMonster("后来者", 15, x);
@@ -228,16 +231,27 @@ internal static partial class HuntTests
         var nav = new FakeHuntNavigation { Direct = (_, goal) => goal.X == 44, Local = (_, _, _) => null };
         var bot = FreeBot(game, new Clock(), nav, SmartSettings);
         await bot.TickAsync(default);
-        Check(game.Moves.Count == 0, "首批全被挡住时还有待评估的怪，不应先去探索。");
-        await bot.TickAsync(default);
-        Check(game.Moves.Single().Route.Points.Last().X == 44, "下一轮应找到第四只可达怪。");
+        Check(game.Moves.Single().Route.Points.Last().X == 44, "同轮找到第四只可达怪。");
+
+        // First three are reachable but require a long detour around a wall.
+        game = FreeGame(Enumerable.Range(41, 40).Select(x => FreeMonster("候选", 15, x)).ToArray());
+        nav = new FakeHuntNavigation
+        {
+            Direct = (_, goal) => goal.X >= 44, ClearShot = true,
+            Local = (start, goal, _) => GroundRoute(start, goal, 120) with
+                { Waypoints = [new(0, 60, 0), goal] }
+        };
+        await FreeBot(game, new Clock(), nav, SmartSettings).TickAsync(default);
+        Check(game.Moves.Single().Route.Points.Last().X == 44, "前三只要绕墙，应选第四只直达目标。");
     }
 
     internal static async Task SmartBudgetAsync()
     {
         var game = FreeGame(Enumerable.Range(40, 100).Select(x => FreeMonster("候选", 15, x)).ToArray());
-        var nav = new FakeHuntNavigation { Direct = (_, _) => false };
+        var nav = new FakeHuntNavigation { Direct = (_, _) => false, Local = (_, _, _) => null };
         await FreeBot(game, new Clock(), nav, SmartSettings).TickAsync(default);
-        Check(nav.LocalCalls.Sum(c => c.Destinations.Count) is > 0 and <= 3, "百只候选最多精算三只");
+        var paths = nav.LocalCalls.Where(c => !c.ProjectGround).ToArray();
+        Check(paths.Sum(c => c.Destinations.Count) is > 3 and <= 24 &&
+            paths.All(c => c.Destinations.Count <= 3), "候选路线分批计算，排除无目标时的探索地面投影");
     }
 }

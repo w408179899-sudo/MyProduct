@@ -110,6 +110,7 @@ internal sealed record AccountAutomationSettings
     internal const int DefaultChaseStartAngle = 1;
     public decimal CombatYawTolerance { get; init; } = DefaultCombatYawTolerance;
     public int ChaseStartAngle { get; init; } = DefaultChaseStartAngle;
+    public double MeleeReach { get; init; } = HunterCombatDistance.DefaultMeleeReach;
     public int AttackDistance { get; init; } = 30;
     public DeathStopSettings DeathStop { get; init; } = new();
     public int AttackBuffer { get; init; } = 5;
@@ -165,6 +166,7 @@ internal sealed record AccountAutomationSettings
         StalledTargetExclusionSeconds = Math.Clamp(StalledTargetExclusionSeconds, 1, 300),
         CombatYawTolerance = Math.Clamp(CombatYawTolerance, .5m, 15m),
         ChaseStartAngle = Math.Clamp(ChaseStartAngle, 0, 45),
+        MeleeReach = HunterCombatDistance.NormalizeReach(MeleeReach),
         AttackDistance = Math.Clamp(AttackDistance, 5, 35),
         PlayerStrategy = Enum.IsDefined(PlayerStrategy) ? PlayerStrategy : NearbyPlayerStrategy.None,
         PlayerRadius = Math.Clamp(PlayerRadius, 1, 500),

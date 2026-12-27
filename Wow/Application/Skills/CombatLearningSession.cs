@@ -89,6 +89,7 @@ internal sealed partial class CombatLearningSession
     }
 
     // A trial remains blocked until a newer, acknowledged result confirms it.
+    private readonly HashSet<(SkillGameSession Session, uint Spell)> _blockedUtility = [];
     private readonly HashSet<(SkillGameSession Session, uint Spell)> _triedUtility = [];
     private readonly HashSet<(SkillGameSession Session, uint Spell)> _unconfirmedUtility = [];
 
@@ -104,21 +105,21 @@ internal sealed partial class CombatLearningSession
     internal CombatPreferences Propose(SkillCombatFrame frame, AccountSkillSettings skills, CombatPreferences style)
     {
         if (!Matches(frame) || !ActiveModel || _model is null || _exclusion is not null ||
-            !style.Enabled || style.Finisher <= 0)
+            !style.Enabled)
             return style;
         try
         {
             if (CanExplore && skills.Enabled && skills.SelectionMode != SkillSelectionMode.Manual &&
-                frame.Rogue is { Points: 0 } opening && SafeToExperiment(frame) &&
-                RoguePlanner.Choose(frame, skills.Priority, skills.Rogue, style).Action == RogueAction.Build)
+                frame.Rogue is { } state)
             {
                 foreach (var skill in skills.Priority)
                     if (skills.Discovered.Contains(skill.SpellId) && !skills.IsDisabled(skill) &&
                         !_triedUtility.Contains((frame.Session, skill.SpellId)) &&
                         RoguePlanner.CanTrial(frame, skill, skills.Rogue, style))
-                        return style with { Advice = new(frame.Session, frame.Target, opening, skill.SpellId)
+                        return style with { Advice = new(frame.Session, frame.Target, state, skill.SpellId)
                             { UtilityTrial = true, Tick = frame.GameTick } };
             }
+            if (style.Finisher <= 0) return style;
             if (TrySequence(frame,skills,style,out var learned)) return learned;
             if (!RoguePlanner.CanCompare(frame, skills.Priority, skills.Rogue, out var builder, out var finisher)) return style;
             var s = frame.Rogue!;
@@ -146,18 +147,18 @@ internal sealed partial class CombatLearningSession
             var baseline = RoguePlanner.Choose(frame, skills.Priority, skills.Rogue, original);
             var builder = skills.Priority.FirstOrDefault(x => RoguePlanner.Identify(x) == RogueAction.Build)?.SpellId ?? 0;
             var finish = skills.Priority.FirstOrDefault(x => RoguePlanner.Identify(x) == RogueAction.Finish)?.SpellId ?? 0;
-            var ready = skills.Priority.Where(x => original.SpentUtility?.Contains(x.SpellId) != true && RoguePlanner.Available(frame, x, skills.Rogue))
+            var ready = skills.Priority.Where(x => original.SpentUtility?.Contains(x.SpellId) != true && RoguePlanner.Available(frame, x, skills.Rogue,
+                    utilityTrial: decision.Preference == "utility_trial" && x.SpellId == decision.SpellId))
                 .Select(x => x.SpellId).ToArray();
             var prediction = _model?.Predict(new(s.Health, s.MaximumHealth, s.Energy, s.Points, builder, finish));
             var suggestion = prediction?.SpellId ?? 0;
             if (decision.Preference == "utility_trial")
             {
                 suggestion = decision.SpellId;
-                if (submitted)
-                {
+                // Allow one retry for a transient pre-dispatch target change.
+                if (submitted || !_blockedUtility.Add((frame.Session, suggestion)))
                     _triedUtility.Add((frame.Session, suggestion));
-                    _unconfirmedUtility.Add((frame.Session, suggestion));
-                }
+                if (submitted) _unconfirmedUtility.Add((frame.Session, suggestion));
             }
             var changed = submitted && decision.Preference is "learned_finish" or "learned_sequence" or "utility_trial" &&
                 decision.SpellId != baseline.SpellId;
@@ -335,7 +336,13 @@ internal sealed partial class CombatLearningSession
             NewCycle();
         }
         catch (Exception error) { Fault(error); }
-        finally { _steps.Clear(); }
+        finally
+        {
+            _steps.Clear();
+            _blockedUtility.Clear();
+            _triedUtility.Clear();
+            _unconfirmedUtility.Clear();
+        }
     }
 
     private void Commit(CombatRecord record, string? exclusion)

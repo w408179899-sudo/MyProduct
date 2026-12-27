@@ -12,8 +12,8 @@ internal static partial class HuntTests
     {
         foreach (var scenario in new[]{"resume","wrongOwner","wrongMap","wrongGeneration","pending"})
         {
-            var first=FreeMonster("first",15,20) with {Position=new(20,4,0)};
-            var other=FreeMonster("second",15,20) with {Position=new(20.5m,-4,0)};
+            var first=DirectPeer(true);
+            var other=DirectPeer(false);
             var threat=FreeMonster("danger",15,20,true) with {Position=new(20,21,0)};
             var game=FreeGame(first,other,threat);
             game.WorldGeneration=scenario=="wrongGeneration"?Guid.Empty:Guid.NewGuid();
@@ -36,8 +36,8 @@ internal static partial class HuntTests
         }
         foreach (var mode in new[]{"enabled","disabled","expired","changed","combat"})
         {
-            var first=FreeMonster("first",15,20) with {Position=new(20,4,0)};
-            var other=FreeMonster("second",15,20) with {Position=new(20.5m,-4,0)};
+            var first=DirectPeer(true);
+            var other=DirectPeer(false);
             var threat=FreeMonster("danger",15,20,true) with {Position=new(20,21,0)};
             var game=FreeGame();
             game.WorldGeneration=Guid.NewGuid();

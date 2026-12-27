@@ -447,7 +447,7 @@ internal sealed partial class CombatLearningSession
         var continuedDamage = frame.Attack is { Mode: > 0 } ||
             _steps.LastOrDefault() is { Builder: > 0, Feedback: "confirmed", AfterHealth: > 0 } prior && prior.SpellId == prior.Builder &&
             frame.Rogue?.Health < prior.AfterHealth && unchecked(frame.GameTick - prior.Tick) is > 0 and <= 2500;
-        var inReach = (frame.TargetDistance ?? frame.MeleeDistance) is > 0 and <= 2.5f;
+        var inReach = (frame.TargetDistance ?? frame.MeleeDistance) is { } range && range > 0 && range <= frame.MeleeReach;
         if (_waitAt is { } start)
         {
             if (SafeToExperiment(frame) && decision.Action == RogueAction.Build && inReach && continuedDamage &&

@@ -138,7 +138,7 @@ internal sealed partial class SkillRotation
 
     internal bool CanPursueWithThrow(SkillCombatFrame frame) =>
         !_finishingThrowSent && _engagement == (frame.Session, frame.Target) && RogueMeleePhase(frame) &&
-        frame.TargetDistance is { } distance && float.IsFinite(distance) && distance > HunterCombatDistance.MeleeReach &&
+        frame.TargetDistance is { } distance && float.IsFinite(distance) && distance > frame.MeleeReach &&
         ThrowReady(frame);
 
     internal bool CanFinishWithThrow(SkillCombatFrame frame) =>

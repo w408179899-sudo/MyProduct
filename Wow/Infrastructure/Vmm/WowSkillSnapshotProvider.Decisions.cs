@@ -8,6 +8,7 @@ namespace Wow.Infrastructure.Vmm;
 internal sealed record TargetReadings(Guid Id, bool Attackable, bool Claimed, bool Contest, Guid EnemyTarget,
     IReadOnlyList<HuntPetCombat> Pets)
 {
+    internal float? TargetAspect { get; init; }
     internal static TargetReadings Empty(bool contest) => new(Guid.Empty, false, false, contest, Guid.Empty, []);
 }
 
@@ -15,6 +16,7 @@ internal sealed record CombatSpellReadings(uint SpellId, bool Melee, ImmutableAr
     WowSpellRange? Range, bool RangeVerified, bool Opening = false, bool AlsoRanged = false, bool? HotkeyInRange = null, bool CheckShot = false,
     bool CheckOpeningRange = false)
 {
+    internal bool RequiresRear { get; init; }
     internal bool ChaseUtility { get; init; }
     internal bool Ranged => !Melee || AlsoRanged;
 
@@ -112,12 +114,15 @@ internal sealed partial class WowSkillSnapshotProvider
         if (observation is SkillObservation<SkillCombatFrame> combat && combat.CombatActions is { } actions &&
             combat.TargetReadings is { } selection)
         {
-            var (eligible, _, blockedByClaim) = TargetEligibility(Publish(TargetFacts, Guid.Empty, selection), session);
+            var targetFacts=Publish(TargetFacts, Guid.Empty, selection);
+            var (eligible, _, blockedByClaim) = TargetEligibility(targetFacts, session);
+            var angle=targetFacts.Value.Id==combat.Value.Target && targetFacts.Value.TargetAspect is >=0 and <=180
+                ? targetFacts.Value.TargetAspect : null;
             var facts = Publish(CombatFacts, Guid.Empty, actions);
             reader.AcceptCombatActionFacts(facts);
             var categories = PublishCooldownCategories(facts.Value.Cooldowns);
             var hawks = PublishHawkActivity(facts);
-            var value = EvaluateCombat(combat.Value with { CanFight = eligible, BlockedByClaim = blockedByClaim },
+            var value = EvaluateCombat(combat.Value with { TargetAspect=angle, MeleeReach = _meleeReach, CanFight = eligible, BlockedByClaim = blockedByClaim },
                 facts, categories, hawks, out var complete);
             if (value.Rogue is not null)
             {
@@ -248,6 +253,20 @@ internal sealed partial class WowSkillSnapshotProvider
             foreach (var spell in facts.Spells)
             {
                 var id = spell.SpellId;
+                if (id==53 || spell.RequiresRear)
+                {
+                    var reasonRear=frame.TargetAspect is null ? SkillReadiness.TargetFacingUnknown :
+                        frame.TargetAspect<100 ? SkillReadiness.NotBehind :
+                        !(facts.Distance>0 && facts.Distance<=frame.MeleeReach) ? SkillReadiness.OutsideMeleeReach :
+                        SkillReadiness.Ready;
+                    if(reasonRear!=SkillReadiness.Ready)
+                    {
+                        keys[id]=null;
+                        Record(spell,reasonRear);
+                        if(spell.Opening) opening[id]=new(null,reasonRear);
+                        continue;
+                    }
+                }
                 var shot = pageBlock is null ? spell.ShotRange(facts.Distance) : null;
                 if (shot.HasValue) shots[id] = shot.Value;
                 if (!spell.ChaseUtility && facts.LimitReach && facts.Distance > facts.AttackLimit)
@@ -265,7 +284,7 @@ internal sealed partial class WowSkillSnapshotProvider
                     continue;
                 }
                 var rangedAllowed = spell.Ranged;
-                var meleeAllowed = spell.Melee && facts.Distance <= HunterCombatDistance.MeleeReach;
+                var meleeAllowed = spell.Melee && facts.Distance <= frame.MeleeReach;
                 if (spell.Melee && !meleeAllowed)
                     melee[id] = SkillReadiness.OutsideMeleeReach;
                 var priorityAllowed = rangedAllowed || meleeAllowed;
