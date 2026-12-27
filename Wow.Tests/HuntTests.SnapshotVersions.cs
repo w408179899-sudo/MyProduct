@@ -267,12 +267,13 @@ internal static partial class HuntTests
         var root = new DirectoryInfo(AppContext.BaseDirectory);
         while (root is not null && !File.Exists(Path.Combine(root.FullName, "WOWwow.sln"))) root = root.Parent;
         if (root is null) throw new DirectoryNotFoundException("需要仓库源码以核查交易读数边界。");
-        var files = new[] { "DmaMerchantSale.Workflow.cs", "DmaMerchantSale.Maintenance.cs", "DmaAuctionListing.cs",
+        var files = new[] { "DmaMerchantSale.Workflow.cs", "DmaMerchantSale.Maintenance.cs", "DmaAuctionListing.cs", "DmaAuctionScan.cs",
             "DmaHuntSession.Maintenance.cs", "DmaHuntSession.Discard.cs" };
         foreach (var name in files)
         {
             var code = File.ReadAllText(Path.Combine(root.FullName, "Wow", "Infrastructure", "Vmm", name));
             Check(!new[] { "IWowTransactionObservationSource", "SkillObservation<", "ObserveCarriedItem(", "ObserveRepairResult(",
+                "ICommoditySource", "ObserveCommodity(", "IAuctionBrowseSource", "ObserveBrowse(",
                 "IWowAuctionObservationSource", "ObserveAuction", "ObserveUiReload(", "WowRecoveryUi.", "ReadUiReload(",
                 "ReadCarriedItemState(", "ReadRepairResult(" }.Any(value => code.Contains(value, StringComparison.Ordinal)),
                 $"{name} 必须通过 Provider 确认交易结果。");

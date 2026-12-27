@@ -121,6 +121,14 @@ internal static partial class Program
             ("按需补齐 整备按缺项补读与时效隔离", () => InventoryTests.SupplyRoundBoundariesAsync().GetAwaiter().GetResult()),
             ("按需补齐 出售清单物品字段", () => InventoryTests.SaleInventoryRoundAsync().GetAwaiter().GetResult()),
             ("按需补齐 移动坐标镜头", () => HuntTests.PoseRoundAsync().GetAwaiter().GetResult()),
+#if WOW_LOCAL_AUCTION
+            ("扫拍卖 材料列表筛选排序与选中", AuctionMaterialGrid),
+            ("扫拍卖 材料刷新跨页去重且不购买", () => MerchantSaleTests.MaterialsAsync().GetAwaiter().GetResult()),
+            ("扫拍卖 重开后未扣款补买", () => MerchantSaleTests.ScanBatchAsync(true).GetAwaiter().GetResult()),
+            ("扫拍卖 超时重开和逐件限购", () => MerchantSaleTests.ScanBatchAsync().GetAwaiter().GetResult()),
+            ("扫拍卖 刷新旧价和提交前复核", () => MerchantSaleTests.ScanAsync().GetAwaiter().GetResult()),
+            ("扫拍卖 限价和单件保护", AuctionScanTests.Price),
+#endif
             ("按需补齐 商人格位多次合并", () => MerchantSaleTests.MerchantSlotAssemblyAsync().GetAwaiter().GetResult()),
             ("按需补齐 商人格位结构隔离", () => MerchantSaleTests.MerchantSlotIsolationAsync().GetAwaiter().GetResult()),
             ("按需补齐 维护动作反馈", () => HuntTests.ActionCareFieldsAsync().GetAwaiter().GetResult()),
@@ -2414,13 +2422,32 @@ internal static partial class Program
         {
             var tabs = Find<TabControl>(dialog, "accountSettingsTabs");
             Require(tabs.TabPages.Cast<TabPage>().Select(page => page.Name).SequenceEqual(
-                ["huntSettingsPage", "maintenanceSettingsPage", "careSettingsPage", "skillSettingsPage", "mouseMotionPage", "specialSettingsPage", "pathSettingsPage"]));
+                ["huntSettingsPage", "maintenanceSettingsPage", "careSettingsPage", "skillSettingsPage", "mouseMotionPage", "specialSettingsPage", "pathSettingsPage"
+#if WOW_LOCAL_AUCTION
+                , "auctionScanPage"
+#endif
+            ]));
             Require(tabs.TabPages.Cast<TabPage>().Skip(1).All(page => !page.HasChildren)
                 && !Find<TabPage>(dialog, "targetSettingsPage").HasChildren);
             tabs.SelectTab("specialSettingsPage");
             Require(Find<CheckBox>(dialog, "deathStopEnabled").Checked);
             Require(Find<NumericUpDown>(dialog, "deathStopMinutes").Value == 30);
             Require(Find<NumericUpDown>(dialog, "deathStopCount").Value == 2);
+#if WOW_LOCAL_AUCTION
+            tabs.SelectTab("auctionScanPage");
+            Require(Find<TextBox>(dialog, "auctionItem").Text == "魔纹布");
+            var grid = Find<DataGridView>(dialog, "auctionMaterials");
+            Require(grid.Columns.Count == 3 && grid.ScrollBars == ScrollBars.Vertical);
+            Require(Find<ListBox>(dialog, "auctionCategories").SelectedItem?.ToString() == "布料");
+            Find<NumericUpDown>(dialog, "auctionSilver").Value = 3;
+            Find<NumericUpDown>(dialog, "auctionCopper").Value = 84;
+            var timeoutSlider = Find<TrackBar>(dialog, "auctionTimeout");
+            Require(timeoutSlider.Value == 15);
+            timeoutSlider.Value = 20;
+            Find<CheckBox>(dialog, "auctionRetryUncharged").Checked = true;
+            Find<NumericUpDown>(dialog, "auctionQuantity").Value = 10;
+#endif
+            tabs.SelectTab("specialSettingsPage");
             Find<ComboBox>(dialog, "playerStrategy").SelectedIndex = (int)NearbyPlayerStrategy.Logout;
             Find<NumericUpDown>(dialog, "playerRadius").Value = 89;
             Find<NumericUpDown>(dialog, "reentrySeconds").Value = 7;
@@ -2504,6 +2531,9 @@ internal static partial class Program
 
         var sourceSettings = accounts.Load().Single(x => x.Id == source).Automation;
         Require(sourceSettings is { LogoutNearPlayers: true, PlayerRadius: 89, ReentrySeconds: 7 });
+#if WOW_LOCAL_AUCTION
+        Require(sourceSettings.AuctionScan == new AuctionScanSettings("魔纹布", 384, TimeoutSeconds: 20, Quantity: 10, RetryUncharged: true));
+#endif
         Require(sourceSettings.DeathStop is { Enabled: true, Minutes: 15, Count: 3 });
         Require(sourceSettings.AutoEquip is { Enabled: true, LevelLimit: 23 });
         Require(sourceSettings.AutoHuntEnabled && sourceSettings.Mode == HuntMode.Path && sourceSettings.StationaryRadius == 46 && sourceSettings.PathRadius == 61
@@ -2646,7 +2676,11 @@ internal static partial class Program
         Find<RadioButton>(dialog, "smoothNavigation").PerformClick();
         var tabs = Find<TabControl>(dialog, "accountSettingsTabs");
         Require(tabs.TabPages.Cast<TabPage>().Select(page => page.Name).SequenceEqual(
-            ["huntSettingsPage", "coordinateNavigationPage", "maintenanceSettingsPage", "careSettingsPage", "skillSettingsPage", "mouseMotionPage", "specialSettingsPage", "pathSettingsPage"]));
+            ["huntSettingsPage", "coordinateNavigationPage", "maintenanceSettingsPage", "careSettingsPage", "skillSettingsPage", "mouseMotionPage", "specialSettingsPage", "pathSettingsPage"
+#if WOW_LOCAL_AUCTION
+                , "auctionScanPage"
+#endif
+            ]));
         tabs.SelectTab("pathSettingsPage");
         Find<TabControl>(dialog, "pathSettingsTabs").SelectTab("pathDiagnosticsPage");
         Find<TextBox>(dialog, "cameraPitchPixelsPerDegree").Text = "7.5";

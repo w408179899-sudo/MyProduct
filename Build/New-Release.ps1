@@ -453,6 +453,13 @@ $bundleRuntime = $SelfContained.IsPresent.ToString().ToLowerInvariant()
 & dotnet publish $project -c Release -r win-x64 --self-contained $bundleRuntime --artifacts-path $build -o $runtime @buildOptions
 if ($LASTEXITCODE -ne 0) { throw 'WOWwow publish failed.' }
 
+# Check the actual managed assembly before either protection tool rewrites its metadata.
+$clientMetadata = [Text.Encoding]::ASCII.GetString([IO.File]::ReadAllBytes((Join-Path $runtime "$ExecutableName.dll")))
+foreach ($marker in 'DmaAuctionScan', 'AuctionScanSettings', 'CreateScanPage', 'IAuctionBrowseSource') {
+    if ($clientMetadata.Contains($marker)) { throw "Local auction scanner found in published client ($marker)." }
+}
+$clientMetadata = $null
+
 if ($ReactorConsole) {
     $reactor = (Resolve-Path -LiteralPath $ReactorConsole).Path
     $main = Join-Path $runtime "$ExecutableName.dll"

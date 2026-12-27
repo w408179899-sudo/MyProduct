@@ -45,4 +45,5 @@
     <ProjectReference Include="..\Wow.Cloud.Server\Wow.Cloud.Server.csproj"
                       ReferenceOutputAssembly="false" SkipGetTargetFrameworkProperties="true" />
   </ItemGroup>
+  <Import Project="../Build/LocalFeatures.props" />
 </Project>

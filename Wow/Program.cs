@@ -498,6 +498,12 @@ internal static class Program
                 (account, token) => Task.Run(() => snapshots.ReadSkillsAsync(account, token), token),
                 readCleanupNpc: (account, token) => Task.Run(() => snapshots.ReadCleanupNpcAsync(account, token), token),
                 readInventory: (account, token) => Task.Run(() => snapshots.ReadBagInventoryAsync(account, token), token),
+#if WOW_LOCAL_AUCTION
+                refreshMaterials: (account, rule, progress, token) =>
+                    Task.Run(() => merchantSale.MaterialsAsync(account, rule, progress, token), token),
+                scanAuction: (account, rule, progress, token) =>
+                    Task.Run(() => merchantSale.ScanAsync(account, rule, progress, token), token),
+#endif
                 sellInventory: (account, settings, token) => Task.Run(() => merchantSale.ExecuteAsync(account, settings, token), token),
                 navigate: (account, request, progress, token) =>
                     Task.Run(() => coordinateNavigator.NavigateAsync(account, request, progress, token), token),

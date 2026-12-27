@@ -1,0 +1,12 @@
+﻿<Project>
+  <!-- The local shortcut runs Debug. Release and publish outputs must not ship the scanner. -->
+  <PropertyGroup Condition="'$(Configuration)' == 'Debug' and '$(_IsPublishing)' != 'true' and '$(WowFreeReleaseProtection)' != 'true'">
+    <DefineConstants>$(DefineConstants);WOW_LOCAL_AUCTION</DefineConstants>
+    <_IncludeAuctionScan>true</_IncludeAuctionScan>
+  </PropertyGroup>
+  <ItemGroup Condition="'$(_IncludeAuctionScan)' != 'true'">
+    <Compile Remove="Core/Accounts/AuctionScan*.cs;Core/Accounts/AuctionMaterial.cs;Desktop/Accounts/AccountSettingsForm.AuctionScan.cs" />
+    <Compile Remove="Infrastructure/Vmm/DmaAuctionScan.cs;Infrastructure/Vmm/WowRecoveryUi.AuctionBrowse.cs;Infrastructure/Vmm/WowRecoveryUi.Commodity.cs" />
+    <Compile Remove="AuctionScanTests.cs;Program.AuctionMaterials.cs" />
+  </ItemGroup>
+</Project>

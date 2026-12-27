@@ -196,7 +196,8 @@ internal sealed class DmaAuctionListing(WowSkillSnapshotProvider snapshots, IKey
         throw new InvalidOperationException("到达并对准拍卖师后，未能用 F 打开已绑定拍卖师的窗口。");
     }
 
-    internal async Task<bool> TryCloseAsync(AuctionWindowUi opened, CancellationToken token)
+    internal async Task<bool> TryCloseAsync(AuctionWindowUi opened, CancellationToken token,
+        Func<Rectangle, CancellationToken, Task>? scanMove = null)
     {
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(token);
         deadline.CancelAfter(TimeSpan.FromSeconds(7));
@@ -210,7 +211,10 @@ internal sealed class DmaAuctionListing(WowSkillSnapshotProvider snapshots, IKey
             if (current.Button.IsEmpty) return CloseUnconfirmed("close_button_unavailable");
 
             var button = current.Button;
-            await MoveAsync(opened, button, deadline.Token).ConfigureAwait(false);
+            if (scanMove is null)
+                await MoveAsync(opened, button, deadline.Token).ConfigureAwait(false);
+            else if (!Rectangle.Inflate(button, -2, -2).Contains(current.View.Cursor.Position))
+                await scanMove(button, deadline.Token).ConfigureAwait(false);
             var clicked = await snapshots.TryCloseAuctionWindowAsync(opened, button,
                 cancellation => DmaMerchantSale.ClickAsync(input, InputMouseButton.Left, cancellation), deadline.Token).ConfigureAwait(false);
             if (clicked is not { } sent) return CloseUnconfirmed("click_rejected");

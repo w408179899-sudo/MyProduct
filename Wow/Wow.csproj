@@ -107,4 +107,5 @@
            Text="Missing or invalid daily hunt model %(_DailyHuntHash.LogicalName)." />
     <Message Importance="High" Text="Verified combat and hunt models @(_DailyHuntResource->'%(LogicalName)') in $(TargetDir)$(TargetName).exe" />
   </Target>
+  <Import Project="../Build/LocalFeatures.props" />
 </Project>

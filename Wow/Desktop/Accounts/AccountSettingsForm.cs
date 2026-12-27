@@ -66,7 +66,12 @@ internal sealed partial class AccountSettingsForm : Form
         bool showManualNavigation = false, Func<CancellationToken, IAsyncEnumerable<RoutePosition?>>? watchRadarPosition = null,
         IMaintenanceSchemeStore? maintenanceSchemes = null, IFreeHuntPointStore? freeHuntPoints = null,
         Func<CancellationToken, Task<CampNpcSaveResult>>? scanCampNpcs = null,
-        Func<MouseTrial, CancellationToken, Task>? testMouse = null)
+        Func<MouseTrial, CancellationToken, Task>? testMouse = null
+#if WOW_LOCAL_AUCTION
+        , Func<AuctionScanSettings, AuctionScanProgress, CancellationToken, Task<string>>? scanAuction = null,
+        Func<AuctionScanSettings, IProgress<string>, CancellationToken, Task<AuctionMaterial[]>>? refreshMaterials = null
+#endif
+        )
     {
         _account = account;
         _bagBaseline = SharedBagRules.Rules(account).Normalize();
@@ -152,8 +157,15 @@ internal sealed partial class AccountSettingsForm : Form
         var specialPage = Page(UiText.Get("特殊设置"), "specialSettingsPage");
         _tabs.TabPages.AddRange([_maintenancePage, _carePage, _skillPage, motionPage, specialPage]);
         _tabs.TabPages.Add(_pathPage);
+#if WOW_LOCAL_AUCTION
+        var scanPage = CreateScanPage(scanAuction, refreshMaterials);
+        _tabs.TabPages.Add(scanPage);
+#endif
         Disposed += (_, _) =>
         {
+#if WOW_LOCAL_AUCTION
+            _auctionRequest?.Cancel();
+#endif
             _manualMaintenanceRequest?.Cancel();
             _settingsHelpTip.Dispose();
             if (!_pathPage.IsDisposed) _pathPage.Dispose();
@@ -196,9 +208,17 @@ internal sealed partial class AccountSettingsForm : Form
             catch (Exception error) when (AccountEditDialogs.IsSetupError(error) && IsDisposed) { }
         };
         _save.Click += async (_, _) => await EditSettingsAsync(() => SaveAndRefreshAsync?.Invoke(SaveAsync) ?? SaveAsync());
-        _tabs.Selecting += (_, args) => args.Cancel = RouteRunning || RouteEditing ||
+        _tabs.Selecting += (_, args) => args.Cancel =
+#if WOW_LOCAL_AUCTION
+            _auctionRequest is not null ||
+#endif
+            RouteRunning || RouteEditing ||
             (_cloudDraft is null && _cloudSource.Checked &&
-                (args.TabPage == _pathPage || args.TabPage == _skillPage ||
+                (
+#if WOW_LOCAL_AUCTION
+                    args.TabPage == scanPage ||
+#endif
+                    args.TabPage == _pathPage || args.TabPage == _skillPage ||
                     (navigationPage is not null && args.TabPage == navigationPage) ||
                     args.TabPage == _maintenancePage || args.TabPage == _carePage || args.TabPage == motionPage || args.TabPage == specialPage));
         BuildOnSelection(_tabs, specialPage, () =>
@@ -261,6 +281,15 @@ internal sealed partial class AccountSettingsForm : Form
         _pathTabs.Selecting += (_, args) => args.Cancel = RouteRunning || RouteEditing;
         FormClosing += async (_, args) =>
         {
+#if WOW_LOCAL_AUCTION
+            if (_auctionRequest is { } scan)
+            {
+                args.Cancel = true;
+                _closeAfterScan = true;
+                scan.Cancel();
+                return;
+            }
+#endif
             if (_editingSettings)
             {
                 _closeAfterEdit = true;
@@ -494,6 +523,9 @@ internal sealed partial class AccountSettingsForm : Form
                 ? new CloudNavigationRadarStore(WowNavigationMaps.DataBuild.Revision, portable.RadarMaps ?? [])
                 : null;
         }
+#if WOW_LOCAL_AUCTION
+        ApplyAuctionScan(normalized.AuctionScan);
+#endif
         ApplyHuntSettings(normalized);
         ApplyMonsterAvoidance(normalized.EffectiveMonsterAvoidance);
         ApplyMaintenanceSettings(normalized.Maintenance);
@@ -510,6 +542,9 @@ internal sealed partial class AccountSettingsForm : Form
 
     private AccountAutomationSettings ReadAutomationSettings() => ReadHuntSettings() with
     {
+#if WOW_LOCAL_AUCTION
+        AuctionScan = ReadAuctionScan(),
+#endif
         MouseMotion = _motion?.Profile ?? _settings.MouseMotion,
         PathPointSpacing = _pointSpacing.Value,
         MonsterAvoidance = ReadMonsterAvoidance().NormalizeOverride(),

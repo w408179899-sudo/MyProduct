@@ -30,6 +30,10 @@ internal sealed record DeathStopSettings
 
 internal sealed record AccountAutomationSettings
 {
+#if WOW_LOCAL_AUCTION
+    public AuctionScanSettings AuctionScan { get; init; } = new();
+#endif
+
     // Keep deserialization of older accounts and schemes independent of new account defaults.
     internal static AccountAutomationSettings ForNewAccount() => new()
     {
@@ -154,6 +158,9 @@ internal sealed record AccountAutomationSettings
         PetLevelLimit = Math.Clamp(PetLevelLimit, 1, MaximumPetLevelLimit),
         HuntAreas = (HuntAreas ?? []).Where(a => a?.Center is not null)
             .Select(a => a with { Radius = Math.Clamp(a.Radius, 1, 500) }).ToArray(),
+#if WOW_LOCAL_AUCTION
+        AuctionScan = (AuctionScan ?? new()).Normalize(),
+#endif
         FreeHunt = (FreeHunt ?? new()).Normalize(),
         MouseMotion = (MouseMotion ?? new()).Normalize(),
         MonsterSnap = (MonsterSnap ?? new()).Normalize(),

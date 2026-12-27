@@ -24,6 +24,10 @@ internal sealed partial class AccountManagerForm : Form
     private readonly Func<AccountProfile, CancellationToken, Task<CampNpcSaveResult>>? _scanCampNpcs;
     private readonly Func<AccountProfile, CancellationToken, Task<BagInventory>>? _readInventory;
     private readonly Func<AccountProfile, MouseTrial, CancellationToken, Task>? _testMouse;
+#if WOW_LOCAL_AUCTION
+    private readonly Func<AccountProfile, AuctionScanSettings, IProgress<string>, CancellationToken, Task<AuctionMaterial[]>>? _refreshMaterials;
+    private readonly Func<AccountProfile, AuctionScanSettings, AuctionScanProgress, CancellationToken, Task<string>>? _scanAuction;
+#endif
     private readonly Func<AccountProfile, MaintenanceSettings, CancellationToken, Task<MerchantSaleResult>>? _sellInventory;
     private readonly Func<AccountProfile, CoordinateNavigationRequest, IProgress<CoordinateNavigationProgress>, CancellationToken, Task>? _navigate;
     private readonly Func<AccountProfile, CancellationToken, Task<RoutePosition>>? _readNavigationPosition;
@@ -92,7 +96,12 @@ internal sealed partial class AccountManagerForm : Form
         Func<HardwareProfile, CancellationToken, Task<string>>? readCharacter = null,
         Func<AccountProfile, CancellationToken, IAsyncEnumerable<RoutePosition?>>? watchRadarPosition = null,
         Func<AccountProfile, CancellationToken, Task<CampNpcSaveResult>>? scanCampNpcs = null,
-        Func<AccountProfile, MouseTrial, CancellationToken, Task>? testMouse = null)
+        Func<AccountProfile, MouseTrial, CancellationToken, Task>? testMouse = null
+#if WOW_LOCAL_AUCTION
+        , Func<AccountProfile, AuctionScanSettings, AuctionScanProgress, CancellationToken, Task<string>>? scanAuction = null,
+        Func<AccountProfile, AuctionScanSettings, IProgress<string>, CancellationToken, Task<AuctionMaterial[]>>? refreshMaterials = null
+#endif
+        )
     {
         _accounts = accounts;
         _hardware = hardware;
@@ -112,6 +121,10 @@ internal sealed partial class AccountManagerForm : Form
         _scanCampNpcs = scanCampNpcs;
         _readInventory = readInventory;
         _sellInventory = sellInventory;
+#if WOW_LOCAL_AUCTION
+        _scanAuction = scanAuction;
+        _refreshMaterials = refreshMaterials;
+#endif
         _testMouse = testMouse;
         _readCharacter = readCharacter;
         Name = "accountManager";
@@ -400,6 +413,12 @@ internal sealed partial class AccountManagerForm : Form
             _readNavigationPosition is null ? null : token => _readNavigationPosition(account, token),
             _radarMaps, _inspectRadar, _validateRadarDoor, _workspace.CloudPlans, _workspace,
             readInventory: _readInventory is null ? null : token => _readInventory(account, token),
+#if WOW_LOCAL_AUCTION
+            refreshMaterials: _refreshMaterials is null ? null : (rule, progress, token) =>
+                _refreshMaterials(ProfilesOnScreen().Single(profile => profile.Id == account.Id), rule, progress, token),
+            scanAuction: _scanAuction is null ? null : (rule, progress, token) =>
+                _scanAuction(ProfilesOnScreen().Single(profile => profile.Id == account.Id), rule, progress, token),
+#endif
             sellInventory: _sellInventory is null ? null : (settings, token) =>
                 _sellInventory(ProfilesOnScreen().Single(profile => profile.Id == account.Id), settings, token),
             watchRadarPosition: _watchRadarPosition is null ? null : token => _watchRadarPosition(account, token),
