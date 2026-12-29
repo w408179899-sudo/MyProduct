@@ -26,9 +26,20 @@ internal sealed partial class WowSkillSnapshotProvider
                     ? i with { VendorSellPriceCopper = null } : i).ToArray()), true);
         });
 
-    internal async Task<BagItem[]> ReadDiscardCandidatesAsync(SkillGameSession session, CancellationToken token,
-        bool includePrices = false) =>
-        (await ReadAuctionStepAsync(includePrices ? PricedDiscardList : DiscardList, session, token).ConfigureAwait(false))?.Items ?? [];
+    internal async Task<BagItem[]?> ReadDiscardCandidatesAsync(SkillGameSession session, CancellationToken token,
+        bool includePrices = false, bool continueBatch = false)
+    {
+        var channel = includePrices ? PricedDiscardList : DiscardList;
+        WowSnapshotStamp? boundary;
+        await _gate.WaitAsync(token).ConfigureAwait(false);
+        try
+        {
+            if (continueBatch && (_session != session || !CanHandleBag(session, token))) return null;
+            boundary = _session == session ? PublicationBoundary(channel, default) : null;
+        }
+        finally { _gate.Release(); }
+        return (await TryScanInventoryAsync(channel, session, token, boundary).ConfigureAwait(false))?.Value.Items;
+    }
 
     private bool CanHandleBag(SkillGameSession session, CancellationToken token) =>
         Capture(BagAccessFacts, token, requireComplete: true) is
@@ -61,7 +72,8 @@ internal sealed partial class WowSkillSnapshotProvider
 
     internal async Task<bool> TryDiscardStepAsync(SkillGameSession session, BagFilterSettings filter, BagItem item,
         Rectangle target, WowSnapshotStamp? after,
-        Func<WowSnapshotStamp, WowSnapshotStamp, CancellationToken, Task> send, CancellationToken token, int? automaticLevel = null)
+        Func<WowSnapshotStamp, WowSnapshotStamp, CancellationToken, Task> send, CancellationToken token,
+        int? playerLevel, bool automatic = false)
     {
         await _gate.WaitAsync(token).ConfigureAwait(false);
         try
@@ -69,12 +81,13 @@ internal sealed partial class WowSkillSnapshotProvider
             if (item.Name is null || !CanHandleBag(session, token)) return false;
             var generation = _publicationGeneration;
             var rules = CurrentRules(filter);
-            if (automaticLevel.HasValue)
+            if (!rules.CanDiscard(playerLevel)) return false;
+            if (automatic)
             {
-                if (automaticLevel < 30 || !PoorItemBatch.Eligible(item, rules) ||
+                if (!PoorItemBatch.Eligible(item, rules, playerLevel) ||
                     Capture(PricedDiscardList, token, requireComplete: true)?.Items.Any(now =>
                         (now.Id, now.EntryId, now.Bag, now.Slot, now.Name) == (item.Id, item.EntryId, item.Bag, item.Slot, item.Name) &&
-                        PoorItemBatch.Eligible(now, rules)) != true) return false;
+                        PoorItemBatch.Eligible(now, rules, playerLevel)) != true) return false;
             }
             else if (rules.MatchListedRule(item.Name) != BagRuleKind.Discard) return false;
             var bags = LocateDiscard(session, item, token);

@@ -29,7 +29,7 @@ internal enum BagExpansionResult { Finished, Deferred, Sent }
 
 internal interface IHuntBagExpansionSession
 {
-    Task<BagExpansionResult> TryExpandBagsAsync(HuntWorld world, CancellationToken token);
+    Task<BagExpansionResult> TryExpandBagsAsync(HuntWorld world, CancellationToken token, bool fullBag = false);
 }
 
 internal static partial class BagExpansionRules

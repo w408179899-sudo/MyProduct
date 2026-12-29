@@ -14,6 +14,8 @@ internal static class BagExpansionTests
     internal static async Task DiscardGuardsAsync()
     {
         await PoorItemsAsync();
+        var unrestricted = new Wow.Core.Accounts.BagFilterSettings { DiscardMinLevelEnabled = false };
+        Check(unrestricted.CanDiscard(1) && !unrestricted.CanDiscard(null), "取消等级限制后仍需已知角色等级。");
         var fixture = Bag(1, "历史书", 0, 1, 0);
         var source = new Source([fixture]);
         var item = source.Carried = new BagItem(fixture.Item.Id, 1, "历史书", 0, null, 1, 1);
@@ -21,17 +23,20 @@ internal static class BagExpansionTests
         using var provider = new WowSkillSnapshotProvider(source, NoOpAppLogger.Instance);
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(3));
         var candidates = await provider.ReadDiscardCandidatesAsync(source.Scope, timeout.Token);
-        Check(candidates.SequenceEqual([item]), "其他物品缺名称不影响已知物品。");
+        Check(candidates?.SequenceEqual([item]) == true, "其他物品缺名称不影响已知物品。");
         var sends = 0;
         WowSnapshotStamp sent = default, drag = default;
-        Task<bool> Drag() => provider.TryDiscardStepAsync(source.Scope, new() { Discard = ["历史书"] },
+        Task<bool> Drag(int? level = 4, int? minimum = null) => provider.TryDiscardStepAsync(source.Scope,
+            minimum.HasValue ? new() { Discard = ["历史书"], DiscardMinLevel = minimum.Value } : new() { Discard = ["历史书"] },
             item, bounds, null, (view, stamp, _) =>
             {
                 drag = view;
                 sends++;
                 sent = stamp;
                 return Task.CompletedTask;
-            }, timeout.Token);
+            }, timeout.Token, level);
+        Check(!await Drag(null) && !await Drag(1) && !await Drag(2) && !await Drag(3) && !await Drag(4, 5) && sends == 0,
+            "等级未知或未达到账号丢弃等级时禁止拖动。");
         source.Busy = true;
         Check(!await Drag(), "战斗中跳过。");
         source.Busy = false;
@@ -100,6 +105,42 @@ internal static class BagExpansionTests
             Read("小包", new("另一个物品"), new("6格容器")) is null, "忽略描述、专用袋和不属于当前物品的提示。");
 
         static int? Read(string name, params GearTooltipLine[] lines) => BagExpansionRules.ReadCapacity(name, lines);
+    }
+
+    internal static async Task DiscardWindowAsync()
+    {
+        foreach (var mode in new[] { "closed", "open", "normal", "combat", "unconfirmed", "cancel", "changed" })
+        {
+            var bags = new[] { Bag(11, "名单", 0, 1, 0), Bag(12, "碎片", 0, 2, 0), Bag(13, "碎片", 0, 3, 0) };
+            var source = new Source(bags)
+            {
+                Open = mode == "open",
+                Stock = bags.Select(b => new BagItem(b.Item.Id, b.Item.EntryId, b.Item.Name, 0, null, b.Item.Slot, mode == "normal" ? 4u : 1u)
+                    { Quality = ItemQuality.Poor, VendorSellPriceCopper = 1 }).ToList()
+            };
+            var input = new Input(source);
+            using var provider = new WowSkillSnapshotProvider(source, NoOpAppLogger.Instance);
+            using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+            var game = new DmaHuntSession(provider, input, input)
+                { DiscardRules = new() { AllAuction = true, Discard = ["名单"] } };
+            input.OnDiscard = () =>
+            {
+                if (mode == "changed")
+                    source.Stock = [source.Stock![0] with { Id = Guid.NewGuid(), Quantity = 10 }];
+                if (mode == "combat") source.Busy = true;
+                if (mode == "cancel") timeout.Cancel();
+            };
+            source.ApplyClick = mode != "unconfirmed";
+            try
+            {
+                var result = await game.TryExpandBagsAsync(source.World with { PlayerLevel = 5 }, timeout.Token, fullBag: mode != "normal");
+                Check(result == BagExpansionResult.Sent && mode != "cancel", $"整批丢弃结果异常 {mode} {result}");
+            }
+            catch (OperationCanceledException) when (mode == "cancel" && timeout.IsCancellationRequested) { }
+            Check(input.Discards == (mode is "closed" or "open" or "normal" ? 3 : 1) && source.Open == (mode == "open") &&
+                (mode == "open" ? input.Keys.Count == 0 : input.Keys.SequenceEqual(["B", "B"])),
+                $"丢弃 {mode} 确认次数 {input.Discards}，背包按键 {string.Join(",", input.Keys)}");
+        }
     }
 
     internal static async Task ExpandsOneOfEachKindAsync()
@@ -320,18 +361,41 @@ internal static class BagExpansionTests
         var fixture = Bag(1, "碎片", 0, 1, 0);
         var source = new Source([fixture]);
         var item = new BagItem(fixture.Item.Id, 1, "碎片", 0, null, 1, 1)
-            { Quality = ItemQuality.Poor, VendorSellPriceCopper = 50 };
+            { Quality = ItemQuality.Poor, VendorSellPriceCopper = 30 };
         var other = item with { Id = Guid.NewGuid(), Slot = 2 };
         var batch = new PoorItemBatch(new Random(42));
         HashSet<Guid> submitted = [];
         HashSet<int> thresholds = [];
-        Check(batch.Next(source.Scope, 29, [item with { Quantity = 20 }], new(), submitted) is null, "低等级不清理。");
+        var mixed = new Wow.Core.Accounts.BagFilterSettings { AllAuction = true, Discard = ["名单"] };
+        var listed = other with { Name = "名单", Quality = ItemQuality.Common, VendorSellPriceCopper = 999 };
+        var combined = new PoorItemBatch(new Random(19));
+        Check(combined.Next(source.Scope, 30, [listed], mixed, submitted) is null, "单件名单物品不能立即丢");
+        for (int i = 0; i < 50; i++)
+            Check(combined.Next(source.Scope, 30, [listed, item], mixed, submitted) is null, "重复快照不能累计件数");
+        var stackForBatch = item with { Quantity = (uint)combined.Threshold - 1 };
+        Check(combined.Next(source.Scope, 30, [stackForBatch, listed], mixed, submitted) == listed &&
+            combined.Next(source.Scope, 30, [stackForBatch], mixed, submitted) == stackForBatch, "两类合计达标，先名单再清剩余灰色");
+        var full = new PoorItemBatch(new Random(5));
+        Check(full.Next(source.Scope, 30, [item], mixed, submitted, fullBag: true) == item &&
+            full.Next(source.Scope, 30, [listed], mixed with { AutoDiscardPoor = false }, submitted, fullBag: true) == listed &&
+            full.Next(source.Scope, 2, [listed], mixed, submitted, fullBag: true) is null &&
+            full.Next(source.Scope, 30, [item], mixed with { Keep = ["碎片"] }, submitted, fullBag: true) is null,
+            "满包只跳过数量条件，仍保留各自等级、开关和名单保护");
+        var early = item with { Quantity = 20, VendorSellPriceCopper = 4 };
+        var boundary = new PoorItemBatch(new Random(7));
+        Check(boundary.Next(source.Scope, 3, [early with { VendorSellPriceCopper = 1 }], new() { DiscardMinLevelEnabled = false }, submitted) is null &&
+            boundary.Next(source.Scope, 4, [early], new() { AutoDiscardPoor = false }, submitted) is null &&
+            boundary.Next(source.Scope, 4, [early], new() { DiscardMinLevel = 5 }, submitted) is null &&
+            boundary.Next(source.Scope, 4, [early with { VendorSellPriceCopper = 5 }], new(), submitted) is null &&
+            boundary.Next(source.Scope, 4, [early], new(), submitted) == early, "4 级起按单件铜价不超过等级清理。");
+        Check(PoorItemBatch.Eligible(item with { VendorSellPriceCopper = 60 }, new(), 60) &&
+            !PoorItemBatch.Eligible(item with { VendorSellPriceCopper = 60 }, new(), 59), "高等级不再套用固定 50 铜。");
         foreach (var invalid in new[] { item with { Quality = ItemQuality.Common }, item with { Quality = null },
-            item with { VendorSellPriceCopper = null }, item with { VendorSellPriceCopper = 51 } })
-            Check(!PoorItemBatch.Eligible(invalid, new()), "只清理已知低价灰色物品。");
-        Check(!PoorItemBatch.Eligible(item, new() { Keep = ["碎片"] }) &&
-            !PoorItemBatch.Eligible(item, new() { Auction = ["碎片"] }) &&
-            !PoorItemBatch.Eligible(item, new() { Sell = ["碎片"] }), "名单优先。");
+            item with { VendorSellPriceCopper = null }, item with { VendorSellPriceCopper = 31 } })
+            Check(!PoorItemBatch.Eligible(invalid, new(), 30), "只清理已知低价灰色物品。");
+        Check(!PoorItemBatch.Eligible(item, new() { Keep = ["碎片"] }, 30) &&
+            !PoorItemBatch.Eligible(item, new() { Auction = ["碎片"] }, 30) &&
+            !PoorItemBatch.Eligible(item, new() { Sell = ["碎片"] }, 30), "名单优先。");
         for (var round = 0; round < 100; round++)
         {
             Check(batch.Next(source.Scope, 30, [item], new(), submitted) is null, "单件不触发。");
@@ -353,11 +417,12 @@ internal static class BagExpansionTests
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(3));
         source.Carried = item;
         var current = await provider.ReadDiscardCandidatesAsync(source.Scope, timeout.Token, true);
-        Check(current.SequenceEqual([item]), "候选包含单件价格和品质。");
+        Check(current?.SequenceEqual([item]) == true, "候选包含单件价格和品质。");
         var bounds = Source.Bounds(fixture.Item);
-        Task<bool> Drag() => provider.TryDiscardStepAsync(source.Scope, new(), item, bounds, null,
-            (_, _, _) => Task.CompletedTask, timeout.Token, 30);
-        source.Carried = item with { VendorSellPriceCopper = 51 };
+        Task<bool> Drag(bool enabled = true) => provider.TryDiscardStepAsync(source.Scope, new() { AutoDiscardPoor = enabled }, item, bounds, null,
+            (_, _, _) => Task.CompletedTask, timeout.Token, 30, automatic: true);
+        Check(!await Drag(false), "关闭灰色清理后不能拖动。");
+        source.Carried = item with { VendorSellPriceCopper = 31 };
         Check(!await Drag(), "拖动前价格变化须拦截。");
         source.Carried = item;
         Check(await Drag(), "无丢弃名单也可自动清理。");
@@ -380,6 +445,7 @@ internal static class BagExpansionTests
         internal SkillGameSession Scope = new(6, 0x10000, 0x34000, Guid.NewGuid(), 1);
         internal BagFixture[] Bags = bags;
         internal BagItem? Carried;
+        internal List<BagItem>? Stock;
         internal DiscardPrompt? Prompt;
         public SkillObservation<EquipmentUi> ObserveDiscardUi(SkillGameSession session, CancellationToken token)
         {
@@ -392,10 +458,11 @@ internal static class BagExpansionTests
         public SkillObservation<CarriedItemState> ObserveCarriedItem(SkillGameSession session, Guid id, CancellationToken token)
         {
             TransactionReads++;
-            return new(new(session, id, Carried is null ? null : Carried with { Name = null }), Complete);
+            var current = Stock is null ? Carried : Stock.SingleOrDefault(item => item.Id == id);
+            return new(new(session, id, current is null ? null : current with { Name = null }), Complete);
         }
         public SkillObservation<BagInventory> ObserveBagInventory(SkillGameSession session, CancellationToken token) =>
-            new(new([Carried!]), true);
+            new(new(Stock?.ToArray() ?? (Carried is { } item ? [item] : [])), true);
         public SkillObservation<QuiverArrowStock> ObserveQuiverArrowStock(SkillGameSession session, CancellationToken token) => throw new NotSupportedException();
         public SkillObservation<RepairInventory> ObserveRepairResult(SkillGameSession session, IReadOnlySet<Guid> damaged, CancellationToken token) => throw new NotSupportedException();
         internal Guid[] Equipped = new Guid[4];
@@ -448,6 +515,9 @@ internal static class BagExpansionTests
 
     private sealed class Input(Source source) : IKeyboardInput, IInputStateReset
     {
+        internal int Discards;
+        internal Action? OnDiscard;
+        private BagItem? _dragged;
         internal List<BagExpansionCandidate> Clicked { get; } = [];
         internal List<string> Keys { get; } = [];
         public Task<OperationResult> PressKeyAsync(string key, TimeSpan holdDuration, CancellationToken token)
@@ -463,6 +533,24 @@ internal static class BagExpansionTests
         }
         public Task<OperationResult> MouseDownAsync(InputMouseButton button, CancellationToken token)
         {
+            if (button == InputMouseButton.Left && source.Stock is { } stock)
+            {
+                if (source.Prompt is { } prompt)
+                {
+                    Check(prompt.Bounds.Contains(source.Cursor) && _dragged is not null, "必须点击当前物品确认框");
+                    if (source.ApplyClick) stock.Remove(_dragged!);
+                    source.Prompt = null;
+                    _dragged = null;
+                    Discards++;
+                    OnDiscard?.Invoke();
+                }
+                else
+                {
+                    var hit = source.Bags.Single(b => Source.Bounds(b.Item).Contains(source.Cursor));
+                    _dragged = stock.Single(i => i.Id == hit.Item.Id);
+                }
+                return Task.FromResult(OperationResult.Ok());
+            }
             Check(button == InputMouseButton.Right, "扩容使用鼠标右键。");
             var bag = source.Bags.Single(item => Source.Bounds(item.Item).Contains(source.Cursor));
             Clicked.Add(bag.Item);
@@ -476,7 +564,11 @@ internal static class BagExpansionTests
             }
             return Task.FromResult(OperationResult.Ok());
         }
-        public Task<OperationResult> MouseUpAsync(InputMouseButton button, CancellationToken token) => Task.FromResult(OperationResult.Ok());
+        public Task<OperationResult> MouseUpAsync(InputMouseButton button, CancellationToken token)
+        {
+            if (_dragged is not null) source.Prompt = new(1, "DELETE_ITEM", "是", new(310, 200, 56, 22));
+            return Task.FromResult(OperationResult.Ok());
+        }
         public Task<OperationResult> ReleaseAllAsync(CancellationToken token) => Task.FromResult(OperationResult.Ok());
         public Task<OperationResult> KeyDownAsync(string key, CancellationToken token) => throw new NotSupportedException();
         public Task<OperationResult> KeyUpAsync(string key, CancellationToken token) => throw new NotSupportedException();

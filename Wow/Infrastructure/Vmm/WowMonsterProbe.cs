@@ -4,6 +4,7 @@ using System.Text.Json;
 using Hardware.Dma;
 using Vmmsharp;
 using Wow.Core.Accounts;
+using Wow.Core.Paths;
 using Wow.Core.Hunting;
 using Wow.Core.Skills;
 using static System.Buffers.Binary.BinaryPrimitives;
@@ -52,23 +53,46 @@ internal static class WowMonsterProbe
         private RouteProcess? _layoutProcess;
         private WowMonsterLayout? _layout;
         private WowUnitLevelLayout? _levels;
+        private uint? _classOffset;
         private WowMonsterRankLayout? _rank;
         private WowPetCombatLayout? _petCombat;
         private MonsterSession? _factionScope;
         private readonly PlayerLocator _player = new();
-        private WowMonsterFactionTemplates? _factionTemplates;
+        private WowMonsterFactionTemplates.SessionCache? _factionTemplates;
         private string? _lastIssue;
 
         public MonsterCapture Observe(CancellationToken token) => Observe(token, radar: false);
 
-        internal MonsterCapture Observe(CancellationToken token, bool radar)
+        internal MonsterCapture Observe(CancellationToken token, bool radar) => Prepare(token, radar, null)();
+
+        internal sealed record SlotIndex(MonsterSession Session, ulong Pointer, IReadOnlyDictionary<Guid, int> Offsets)
+        {
+            internal ulong Locate(MonsterSession session, ulong pointer, int length, int stride, Guid id)
+            {
+                if (Session != session || Pointer != pointer || !Offsets.TryGetValue(id, out var offset) ||
+                    offset < 0 || offset > length - stride || offset % stride != 0)
+                    throw new InvalidDataException("候选怪物槽位已失效，等待附近快照更新。");
+                return checked(pointer + (uint)offset);
+            }
+        }
+        private volatile SlotIndex? _index;
+
+        internal Func<MonsterCapture> Prepare(CancellationToken token, bool radar, ScanDevice? access,
+            Guid candidate = default, Capture? survey = null)
         {
             var process = vmm.Process(Image);
-            if (process is null || !process.IsValid) return new(null);
+            if (process is null || !process.IsValid) return () => new(null);
             var module = process.GetModuleBase(Image);
-            if (module == 0) return new(null);
+            if (module == 0) return () => new(null);
             var identity = new RouteProcess(process.PID, module);
-            var memory = new MonsterMemory(process.MemRead);
+            var memory = new MonsterMemory(access == null ? process.MemRead : access.Bounded(process.MemRead));
+            return () => Traverse(token, radar, identity, module, memory, candidate, survey, () => access is null
+                ? process.GetModuleBase(Image) : access.Read(() => process.GetModuleBase(Image)));
+        }
+
+        private MonsterCapture Traverse(CancellationToken token, bool radar, RouteProcess identity, ulong module,
+            MonsterMemory memory, Guid candidate, Capture? survey, Func<ulong> currentModule)
+        {
             MonsterSession? session = null;
             SkillGameSession? owner = null;
             string? issue = null;
@@ -78,6 +102,8 @@ internal static class WowMonsterProbe
                 if (_layoutProcess != identity)
                 {
                     _layout = WowMonsterLayout.Resolve(module, (address, length) => memory.Read(address, length));
+                    _classOffset = null;
+                    _levels = null;
                     if (freeHunt)
                         _levels = WowUnitLevelLayout.Resolve((rva, length) => memory.Read(module + rva, length));
                     if (hunting)
@@ -85,6 +111,13 @@ internal static class WowMonsterProbe
                     _rank = null;
                     _layoutProcess = identity;
                     Console.Error.WriteLine($"怪物特征码校验通过 · 对象管理器 RVA 0x{_layout.ObjectManagerRva:X} · 类型表 RVA 0x{_layout.TypeTableRva:X}。");
+                }
+                if (radar)
+                {
+                    try { _levels ??= WowUnitLevelLayout.Resolve((rva, length) => memory.Read(module + rva, length)); }
+                    catch (Exception error) when (IsReadIssue(error)) { }
+                    try { _classOffset ??= WowPlayerManaLayout.Resolve((rva, length) => memory.Read(module + rva, length)).ClassOffset; }
+                    catch (Exception error) when (IsReadIssue(error)) { }
                 }
                 if (hunting && _rank is null)
                 {
@@ -99,9 +132,9 @@ internal static class WowMonsterProbe
                 if (_factionScope != initial)
                 {
                     _factionScope = initial;
-                    _factionTemplates = new(module, ReadFaction);
+                    _factionTemplates = new(module);
                 }
-                var factions = new WowMonsterFactionTable(module, ReadFaction, _factionTemplates);
+                var factions = new WowMonsterFactionTable(module, ReadFaction, _factionTemplates!.Open(ReadFaction));
                 var table = initial.Manager + Offset(Entities, "OrdinaryUnitTableOffset");
                 var header = memory.Read(table, 16);
                 var capacity = ReadUInt64LittleEndian(header.AsSpan((int)Offset(World, "ObjectTableCapacityOffset")));
@@ -110,16 +143,24 @@ internal static class WowMonsterProbe
                 var slotsPointer = ReadUInt64LittleEndian(header.AsSpan((int)Offset(World, "ObjectTableEntriesPointerOffset")));
                 var length = checked((int)capacity * bytesPerSlot);
                 if (length != 0) Pointer(slotsPointer);
+                // A slot offset is only a hint. Re-read identity, unit, actor and slot before publishing.
+                if (candidate != Guid.Empty)
+                {
+                    var indexHint = survey?._index ?? throw new InvalidDataException("尚无候选怪物槽位。");
+                    slotsPointer = indexHint.Locate(initial, slotsPointer, length, bytesPerSlot, candidate);
+                    length = bytesPerSlot;
+                }
                 var slots = MonsterObjectSlots.Read(length, bytesPerSlot, (offset, size) =>
-                    memory.Read(slotsPointer + (uint)offset, size), token);
+                    memory.Read(slotsPointer + (uint)offset, size, fresh: candidate != Guid.Empty), token);
                 // Coverage is independent of optional per-unit fields (rank, level, faction).
                 var traversalVerified = slots.Complete;
                 var revivalCoverage = hunting && slots.Complete;
                 slotReadIssue = slots.ReadIssue("capture", slotsPointer);
                 if (slotReadIssue is not null) issue ??= "怪物对象表部分槽位未读完整。";
-                var inactiveFlags = new List<ulong>();
+                var inactiveFlags = new List<(Guid Id, ulong Address)>();
                 var results = new Dictionary<Guid, (int Index, MonsterObservation Observation)>();
                 var seen = new HashSet<Guid>();
+                HashSet<Guid>? duplicates = null;
                 for (var index = 0; index < length; index += bytesPerSlot)
                 {
                     token.ThrowIfCancellationRequested();
@@ -127,13 +168,14 @@ internal static class WowMonsterProbe
                     if (slot.IsEmpty) continue;
                     var guidOffset = (int)Offset(World, "ObjectTableSlotGuidOffset");
                     var id = new Guid(slot.Slice(guidOffset, 16));
-                    if (id == Guid.Empty) continue;
+                    if (id == Guid.Empty || candidate != Guid.Empty && id != candidate) continue;
                     var high = ReadUInt64LittleEndian(slot[(guidOffset + 8)..]);
                     var kind = high >> (int)Offset(World, "GuidTypeShift");
                     if (kind != Offset(Entities, "OrdinaryUnitGuidType8") && kind != Offset(Entities, "OrdinaryUnitGuidType10"))
                         continue;
                     if (!seen.Add(id))
                     {
+                        (duplicates ??= []).Add(id);
                         results.Remove(id);
                         traversalVerified = false;
                         revivalCoverage = false;
@@ -145,10 +187,10 @@ internal static class WowMonsterProbe
                     {
                         entity = Pointer(ReadUInt64LittleEndian(slot[(int)Offset(World, "ObjectTableSlotEntityPointerOffset")..]));
                         var monster = ReadMonster(memory, module, entity, slot.Slice(guidOffset, 16), id, high, layout,
-                            actor.Faction, factions, hunting, _levels, _petCombat, _rank, out var targetObserved, out var factionIssue);
+                            actor.Faction, factions, hunting, freeHunt || radar ? _levels : null, _petCombat, _rank, out var targetObserved, out var factionIssue);
                         revivalCoverage &= targetObserved && factionIssue is null;
                         issue ??= factionIssue;
-                        if (_levels is not null && monster is { Level: null })
+                        if (freeHunt && _levels is not null && monster is { Level: null })
                             issue ??= "怪物等级数据未通过校验。";
                         if (!targetObserved) issue ??= "怪物当前目标未通过校验。";
                         if (hunting && monster is { Rank: null }) issue ??= "怪物分类未通过校验。";
@@ -157,7 +199,7 @@ internal static class WowMonsterProbe
                     catch (InvalidDataException error) when (entity != 0 && error.Message == InactiveMonsterMessage)
                     {
                         issue ??= error.Message;
-                        if (traversalVerified) inactiveFlags.Add(entity + Offset(Entities, "EntityInactiveOffset"));
+                        inactiveFlags.Add((id, entity + Offset(Entities, "EntityInactiveOffset")));
                     }
                     catch (Exception error) when (IsReadIssue(error))
                     {
@@ -166,26 +208,35 @@ internal static class WowMonsterProbe
                         issue ??= error.Message;
                     }
                 }
-                HuntRoutePoint[]? enemies = null;
+                RadarPlayer[]? markers = null;
+                HashSet<Guid>? unread = null;
                 if (radar)
                 {
-                    try { enemies = ReadEnemyPlayers(memory, initial, actor, factions, token); }
+                    unread = [];
+                    try { markers = ReadRadarPlayers(memory, initial, actor, factions, unread, token); }
                     catch (Exception error) when (IsReadIssue(error)) { /* Player markers are optional. */ }
                 }
                 var confirmed = ReadSession(memory, identity, layout, ref owner);
-                if (confirmed != initial || process.GetModuleBase(Image) != module)
+                if (confirmed != initial || currentModule() != module)
                     return new(identity, confirmed, Invalidated: true);
                 Require(memory.Read(table, 16, fresh: true).AsSpan().SequenceEqual(header), "怪物对象表在读取期间变化。");
                 var confirmedSlots = MonsterObjectSlots.Read(length, bytesPerSlot, (offset, size) =>
                     memory.Read(slotsPointer + (uint)offset, size, fresh: true), token);
                 slotReadIssue ??= confirmedSlots.ReadIssue("verify", slotsPointer);
-                if (!slots.Matches(confirmedSlots))
+                var stableRoster = slots.Complete && confirmedSlots.Complete && slots.Matches(confirmedSlots);
+                if (!stableRoster)
                 {
                     traversalVerified = false;
                     revivalCoverage = false;
                     issue ??= slotReadIssue is null ? "怪物部分槽位在读取期间变化。" : "怪物对象表部分槽位未读完整。";
                 }
-                traversalVerified = traversalVerified && confirmedSlots.Complete && inactiveFlags.All(address => ConfirmInactive(memory, address));
+                // A bad detail read cannot invalidate absence from two matching full tables.
+                if (stableRoster)
+                    foreach (var (id, address) in inactiveFlags)
+                    {
+                        if (!ConfirmInactive(memory, address)) traversalVerified = false;
+                        else if (duplicates?.Contains(id) != true) seen.Remove(id);
+                    }
                 revivalCoverage &= traversalVerified;
                 var actorNow = WowMonsterPlayerFaction.Read(actor.Object, ReadFaction);
                 Require(ReadPointer(memory, actor.Slot, aligned: false, fresh: true) == actor.Object &&
@@ -195,9 +246,14 @@ internal static class WowMonsterProbe
                 var observed = results.Values.Where(result =>
                     slots.At(result.Index).SequenceEqual(confirmedSlots.At(result.Index)))
                     .Select(result => result.Observation).ToArray();
+                if (candidate == Guid.Empty && hunting)
+                    _index = new(initial, slotsPointer, observed.Where(row => row.Value != null)
+                        .ToDictionary(row => row.Id, row => results[row.Id].Index));
                 Report(issue);
                 return new(identity, initial, observed, Complete: issue is null, Issue: issue, Owner: owner,
-                    RevivalCoverageComplete: revivalCoverage, SlotReadIssue: slotReadIssue, TraversalVerified: traversalVerified, EnemyPlayers: enemies);
+                    RevivalCoverageComplete: revivalCoverage, SlotReadIssue: slotReadIssue, TraversalVerified: traversalVerified,
+                    RadarPlayers: markers, UnreadPlayers: unread?.ToArray(),
+                    VerifiedRoster: stableRoster && candidate == Guid.Empty && issue != null ? seen : null);
             }
             catch (MonsterWorldUnavailableException) { return new(identity, Invalidated: true); }
             catch (Exception error) when (IsReadIssue(error))
@@ -360,10 +416,10 @@ internal static class WowMonsterProbe
         internal readonly record struct PlayerTable(WowMonsterPlayerFaction Faction, ulong Object, ulong Slot,
             byte[] Header, byte[]? Rows, ulong Address);
 
-        private static HuntRoutePoint[]? ReadEnemyPlayers(MonsterMemory memory, MonsterSession session, PlayerTable players,
-            WowMonsterFactionTable factions, CancellationToken token)
+        private RadarPlayer[]? ReadRadarPlayers(MonsterMemory memory, MonsterSession session, PlayerTable players,
+            WowMonsterFactionTable factions, HashSet<Guid> unread, CancellationToken token)
         {
-            var points = new Dictionary<Guid, HuntRoutePoint>();
+            var points = new Dictionary<Guid, RadarPlayer>();
             var stride = (int)Offset(World, "ObjectTableSlotStride");
             var seen = new HashSet<Guid>();
             // Only radar needs other players. A short read here must not invalidate the local actor.
@@ -389,7 +445,18 @@ internal static class WowMonsterProbe
                     if ((ReadUInt64LittleEndian(identity) & ~Offset(World, "ObjectEntityPointerTagMask")) != entity ||
                         new Guid(identity.AsSpan(8)) != id) continue;
                     var template = ReadUInt32LittleEndian(memory.Read(obj + FactionTemplateOffset, 4));
-                    if (!factions.OpposingPlayers(players.Faction.TemplateId, template)) continue;
+                    if (factions.PlayersAreEnemies(players.Faction.TemplateId, template) is not { } enemy) continue;
+                    byte? classId = null;
+                    if (_classOffset is { } offset)
+                    {
+                        try
+                        {
+                            var value = memory.Read(obj + offset, 1)[0];
+                            if (value is >= 1 and <= 13 && memory.Read(obj + offset, 1, fresh: true)[0] == value)
+                                classId = value;
+                        }
+                        catch (Exception error) when (IsReadIssue(error)) { }
+                    }
                     var layout = ReadInt32LittleEndian(memory.Read(archetype + Offset(World, "PositionComponentLayoutOffset"), 4));
                     if (layout == -1) continue;
                     var bytes = memory.Read(ObjectSlot(memory, entity, archetype, layout), 0x88);
@@ -399,11 +466,11 @@ internal static class WowMonsterProbe
                         new Guid(memory.Read(obj + Offset(World, "ObjectGuidOffset"), 16, fresh: true)) == id &&
                         ReadUInt32LittleEndian(memory.Read(obj + FactionTemplateOffset, 4, fresh: true)) == template &&
                         row.SequenceEqual(memory.Read(players.Address + (uint)i, stride, fresh: true)))
-                        points[id] = point;
+                        points[id] = new(id, point, enemy, classId);
                 }
                 catch (Exception error) when (IsReadIssue(error))
                 {
-                    // Unverified players must never become hostile markers or hunt candidates.
+                    unread.Add(id);
                 }
             }
             return memory.Read(session.Manager + Offset(World, "PlayerTableOffset"), 16, fresh: true)

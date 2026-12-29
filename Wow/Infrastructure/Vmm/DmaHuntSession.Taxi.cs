@@ -14,8 +14,6 @@ internal sealed partial class DmaHuntSession : IHuntTaxiSession
     private static readonly TimeSpan TaxiTooltipTimeout = TimeSpan.FromMilliseconds(650);
     private static readonly TimeSpan TaxiCloseTimeout = TimeSpan.FromMilliseconds(650);
     private static readonly TimeSpan TaxiServiceInputTimeout = TimeSpan.FromSeconds(2);
-    private static readonly TimeSpan TaxiBoardingRetryDelay = TimeSpan.FromSeconds(2);
-    private static readonly TimeSpan TaxiReloadJumpDelay = TimeSpan.FromSeconds(1);
     private const int TaxiServiceAttempts = 3;
     private const int TaxiDestinationCursorRetries = 3;
     private const int TaxiBoardingRetries = 2;
@@ -48,14 +46,15 @@ internal sealed partial class DmaHuntSession : IHuntTaxiSession
                     if (count >= TaxiBoardingRetries) break;
                     retries[stage] = count + 1;
                     boardingAttempt++;
+                    var retryDelay = InputTiming.TaxiRetry();
                     logger?.Info("hunt.maintenance.taxi_boarding_retry", new Dictionary<string, object?>
                     {
                         ["from"] = from.EntryId, ["to"] = to.EntryId, ["processId"] = expected.Session.ProcessId,
                         ["boardingAttempt"] = boardingAttempt, ["reason"] = cause.Reason, ["phase"] = cause.Phase,
                         ["stageRetry"] = count + 1,
-                        ["waitFor"] = cause.WaitFor, ["retryDelayMs"] = (int)TaxiBoardingRetryDelay.TotalMilliseconds
+                        ["waitFor"] = cause.WaitFor, ["retryDelayMs"] = (int)retryDelay.TotalMilliseconds
                     });
-                    await Task.Delay(TaxiBoardingRetryDelay, token).ConfigureAwait(false);
+                    await Task.Delay(retryDelay, token).ConfigureAwait(false);
                     if (!await IsSafeAsync(token).ConfigureAwait(false))
                     { Unavailable("unsafe_to_interact", "retry_check"); return; }
 
@@ -160,7 +159,7 @@ internal sealed partial class DmaHuntSession : IHuntTaxiSession
                 }
             }
 
-            var settleDelayMs = Random.Shared.Next(300, 501);
+            var settleDelayMs = (int)InputTiming.TaxiSettle().TotalMilliseconds;
             await Task.Delay(settleDelayMs, token).ConfigureAwait(false);
 
             var buttonsWaitStarted = Stopwatch.GetTimestamp();
@@ -326,15 +325,16 @@ internal sealed partial class DmaHuntSession : IHuntTaxiSession
             if (jumpFirst)
             {
                 cancel.ThrowIfCancellationRequested();
+                var jumpDelay = InputTiming.TaxiJumpGap();
                 var jump = await input.PressKeyAsync("Space", JumpHold, cancel).ConfigureAwait(false);
                 logger?.Info("hunt.maintenance.taxi_reload_jump", new Dictionary<string, object?>
                 {
                     ["from"] = from.EntryId, ["to"] = to.EntryId, ["processId"] = expected.Session.ProcessId,
                     ["acknowledged"] = jump.Success, ["error"] = jump.Error,
-                    ["delayMs"] = (int)TaxiReloadJumpDelay.TotalMilliseconds
+                    ["delayMs"] = (int)jumpDelay.TotalMilliseconds
                 });
                 if (!jump.Success) return null;
-                await Task.Delay(TaxiReloadJumpDelay, cancel).ConfigureAwait(false);
+                await Task.Delay(jumpDelay, cancel).ConfigureAwait(false);
                 if (!await IsSafeAsync(cancel).ConfigureAwait(false))
                 { Unavailable("unsafe_to_interact", "master_input"); return null; }
             }

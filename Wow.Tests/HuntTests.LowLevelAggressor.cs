@@ -1,20 +1,23 @@
 using Wow.Application.Hunting;
 using Wow.Core.Accounts;
 using Wow.Core.Hunting;
+using Wow.Core.Skills;
 
 namespace Wow.Tests;
 
 internal static partial class HuntTests
 {
-    internal static async Task FreeHuntClearsLowAggressorAsync(decimal distance, bool aggressive, bool clearFirst)
+    internal static async Task FreeHuntClearsLowAggressorAsync(decimal distance, bool aggressive, bool clearFirst, int level = 17)
     {
         var (game, original, low) = LowAggressorScenario(distance, aggressive);
+        low = low with { Level = level, Name = $"{level} 级怪" };
+        game.Monsters = new(Scope, [original, low]);
         var bot = LowAggressorBot(game);
 
         await bot.TickAsync(default);
         var expected = clearFirst ? low : original;
         Check(game.FacedPoints.SequenceEqual([expected.Position!.Value]) && game.Inputs.SequenceEqual([HuntInput.SelectEnemy]),
-            $"原目标与 17 级怪相距 {distance} 米，主动状态 {aggressive}，应先选 {expected.Name}。");
+            $"原目标与 {level} 级怪相距 {distance} 米，主动状态 {aggressive}，应先选 {expected.Name}。");
         ConfirmTarget(game, expected);
         if (game.World.TargetDistance > 30)
         {
@@ -102,6 +105,86 @@ internal static partial class HuntTests
         var game = FreeGame(original, low);
         game.World = game.World with { PlayerLevel = 20 };
         return (game, original, low);
+    }
+
+    internal static async Task OpeningRecheckAsync(bool group, bool moving, bool enabled = true)
+    {
+        var (game, original, low) = LowAggressorScenario(16, aggressive: true);
+        if (moving) original = original with { Position = new(32, 0, 0) };
+        low = low with { Position = new(original.Position!.Value.X, 16, 0) };
+        game.Monsters = new(Scope, [original]);
+        var clock = new Clock();
+        var bot = FreeBot(game, clock, new FakeHuntNavigation(), Settings with
+        {
+            Mode = HuntMode.Free, EnableLoot = false,
+            MonsterAvoidance = new() { GroupAvoidance = group && enabled, LowAggressorPriority = !group && enabled }
+        });
+        await bot.TickAsync(default);
+        Check(game.Inputs.SequenceEqual([HuntInput.SelectEnemy]), "先锁定安全目标。");
+        ConfirmTarget(game, original);
+        var changed = false;
+        void Change()
+        {
+            changed = true;
+            game.Monsters = group
+                ? new(Scope, [original, low, low with { Id = Guid.NewGuid(), Position = new(low.Position!.Value.X, 17, 0) }])
+                : new(Scope, [original, low]);
+        }
+        if (moving)
+        {
+            game.FollowMovement = async (_, keepMoving, token) =>
+            {
+                Change();
+                clock.Advance(750);
+                Check(!await keepMoving(game.World, token), "接近时环境变化必须停步。");
+                return HuntMove.Interrupted;
+            };
+        }
+        else game.WorldRead = _ =>
+        {
+            if (bot.State == HuntState.Fight && !changed) Change();
+            return Task.FromResult(game.World);
+        };
+        await bot.TickAsync(default);
+        Check(changed, "必须走到锁定后的移动或出手阶段。");
+        Check(game.Spells.Count == (enabled ? 0 : 1), "出手前必须遵循对应避让开关。");
+        if (!enabled) return;
+        game.WorldRead = null;
+        game.FollowMovement = null;
+        await bot.TickAsync(default);
+        Check(game.Spells.Count == 0, "不能继续攻击旧目标。");
+        if (!group) Check(game.FacedPoints.Last() == low.Position, "应改选需要先清的主动怪。");
+    }
+
+    internal static async Task HunterOpeningRecheckAsync(bool defending, bool missing)
+    {
+        var (game, original, low) = LowAggressorScenario(16, true);
+        original = original with { Position = new(2, 0, 0) };
+        low = low with { Position = new(2, 16, 0) };
+        game.Monsters = new(Scope, [original]);
+        game.World = game.World with { HasActivePet = true };
+        var bot = FreeBot(game, new Clock(), new FakeHuntNavigation(), HunterMeleeSettings(HuntMode.Free));
+        await bot.TickAsync(default);
+        ConfirmTarget(game, original);
+        game.Combat = game.Combat with { Attack = new(0, 2, "D7"), HunterRange = HunterRange.Pending };
+        var changed = false;
+        game.OnCombatRead = () =>
+        {
+            changed = true;
+            game.Monsters = new(Scope, [original, low]);
+            if (defending) game.World = game.World with { Target = game.World.Target with { Defending = true } };
+            if (missing) game.CurrentMonsterRead = _ => Task.FromResult<HuntMonsters?>(null);
+        };
+        await bot.TickAsync(default);
+        Check(changed, "必须在确认目标后进入近战起手判断。");
+        Check(defending ? game.Spells.SequenceEqual([6603u]) : game.Spells.Count == 0,
+            "猎人普攻前复核先清、同会话快照和自卫状态。");
+        if (!missing) return;
+        game.OnCombatRead = null;
+        game.CurrentMonsterRead = null;
+        game.Monsters = new(Scope, [original]);
+        await bot.TickAsync(default);
+        Check(game.Spells.SequenceEqual([6603u]), "恢复安全快照后只启动一次普攻。");
     }
 
     private static HuntController LowAggressorBot(Fake game, FakeHuntNavigation? nav = null) =>

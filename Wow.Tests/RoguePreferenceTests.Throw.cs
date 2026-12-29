@@ -425,8 +425,10 @@ internal static partial class RoguePreferenceTests
         Check(await Press(style) && keyboard.Keys.SequenceEqual(["D4"]), "only the verified gap throw may send input");
     }
 
-    private sealed class GapReader(SkillCombatFrame initial, AccountSkillSettings settings) : IWowSkillObservationSource
+    private sealed class GapReader(SkillCombatFrame initial, AccountSkillSettings settings) : IWowSkillObservationSource, IWowPositionObservationSource
     {
+        public SkillObservation<Wow.Core.Paths.RoutePosition> ObservePosition(SkillGameSession session, CancellationToken token) =>
+            new(new(session.Map, default, DateTimeOffset.UtcNow), true);
         public AccountSkillSettings? RogueSkills { get; set; } = settings;
         internal SkillCombatFrame Frame = initial;
         public SkillGameSession? GetSession() => Frame.Session;

@@ -93,21 +93,7 @@ internal sealed partial class WowRecoveryUi
             ready ? provider.Address : 0, first ?? 0, default);
     }
 
-    private IEnumerable<(ulong Frame, ulong Data, Rectangle Hit)> AuctionRows(AuctionReadContext context, ulong list, bool items = false)
-    {
-        var box = Get(list, "ScrollBox");
-        var clip = VisibleFrame(context.Viewport, box, "ScrollBox", true);
-        if (clip.IsEmpty) yield break;
-        var frames = Table(Get(Table(Get(Table(box), "view")), "frames"));
-        foreach (var frame in ReadShownDialogArray(memory, frames))
-        {
-            var hit = Rectangle.Intersect(clip, VisibleFrame(context.Viewport, Native(frame), "AuctionRow", true));
-            if (hit.Height < 8) continue;
-            var data = items ? Table(Get(frame, "rowData")) : GetGossipElementData(frame, out _);
-            Require(data != 0, "拍卖列表行没有对应数据。");
-            yield return (frame, data, hit);
-        }
-    }
+
 }
 
 internal interface IAuctionBrowseSource

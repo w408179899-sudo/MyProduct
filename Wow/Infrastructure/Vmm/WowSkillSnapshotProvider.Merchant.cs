@@ -303,13 +303,13 @@ internal sealed partial class WowSkillSnapshotProvider
     internal BagFilterSettings CurrentRules(BagFilterSettings filter) => ReadBagRules?.Invoke(filter) ?? filter;
 
     internal async Task<MerchantSellUi?> OpenJunkPromptAsync(MerchantSellUi expected, Rectangle target,
-        Func<CancellationToken, Task> dispatch, CancellationToken token)
+        Func<CancellationToken, Task> dispatch, CancellationToken token, BagFilterSettings? filter = null)
     {
         WowSnapshotStamp before;
         await _gate.WaitAsync(token).ConfigureAwait(false);
         try
         {
-            if (HasPendingTrade() || !CanClick(MerchantJunk, expected, target, c => c.SellJunk, token)) return null;
+            if (CurrentRules(filter ?? new()).AllAuction || HasPendingTrade() || !CanClick(MerchantJunk, expected, target, c => c.SellJunk, token)) return null;
             before = PublicationBoundary(MerchantJunk);
             await dispatch(token).ConfigureAwait(false);
         }
@@ -326,7 +326,7 @@ internal sealed partial class WowSkillSnapshotProvider
     }
 
     internal async Task<BagItem[]?> TrySellJunkAsync(MerchantSellUi expected, Rectangle target,
-        Func<CancellationToken, Task> dispatch, CancellationToken token)
+        Func<CancellationToken, Task> dispatch, CancellationToken token, BagFilterSettings? filter = null)
     {
         await _gate.WaitAsync(token).ConfigureAwait(false);
         try
@@ -336,7 +336,7 @@ internal sealed partial class WowSkillSnapshotProvider
             var junk = inventory.Value.Items.Where(item => item.Quality == ItemQuality.Poor &&
                 item.HasNoVendorValue == false).ToArray();
             var prompt = CaptureComplete(MerchantJunk, token);
-            if (junk.Length == 0 || target.IsEmpty || expected.ConfirmJunk != target ||
+            if (CurrentRules(filter ?? new()).AllAuction || junk.Length == 0 || target.IsEmpty || expected.ConfirmJunk != target ||
                 !SameMerchant(expected, prompt) || prompt is not { BlockingPopup: true, Held: MerchantCursorItem.Empty } ||
                 prompt.ConfirmJunk != target || !target.Contains(prompt.Cursor.Position) ||
                 inventory.Stamp.Generation != _publicationGeneration) return null;

@@ -456,6 +456,59 @@ internal static partial class HuntTests
         }
     }
 
+    internal static async Task CombatAvoidanceRadiusAsync()
+    {
+        var settings = Settings with { Mode = HuntMode.Free, MonsterAvoidance = new() { CombatAvoidanceRadius = 12.5m } };
+        foreach (var distance in new[] { 12.5m, 12.6m })
+        {
+            var enemy = FreeMonster("近身攻击者", 15, 2, true) with { Target = Scope.Player };
+            var game = FreeGame(enemy, EliteAt(new(distance, 0, 0)));
+            ConfirmTarget(game, enemy);
+            game.World = game.World with { Target = game.World.Target with { Defending = true }, PlayerInCombat = true };
+            game.Combat = Frame(enemy.Id);
+            var clock = new Clock();
+            var bot = new HuntController(settings, game, NoOpAppLogger.Instance, [], [], clock,
+                new FakeHuntNavigation(), combatReposition: true);
+            await bot.TickAsync(default);
+            if (distance == 12.5m)
+                Check(game.Moves.Count == 1, "战斗避让半径边界应撤离。");
+            else
+            {
+                clock.Advance(750);
+                await bot.TickAsync(default);
+                Check(game.Moves.Count == 0 && game.Spells.Count > 0, "战斗避让半径外应继续反击。");
+            }
+        }
+        var idle = FreeGame(EliteAt(new(25, 0, 0)));
+        await FreeBot(idle, new Clock(), new FakeHuntNavigation(), settings).TickAsync(default);
+        Check(idle.Moves.Count == 1, "非战斗仍使用危险怪半径。");
+    }
+
+    internal static async Task CombatAvoidanceDisabledAsync()
+    {
+        var enemy = FreeMonster("近身攻击者", 15, 2, true) with { Target = Scope.Player };
+        var game = FreeGame(enemy, EliteAt(new(25, 0, 0)));
+        ConfirmTarget(game, enemy);
+        game.World = game.World with { Target = game.World.Target with { Defending = true }, PlayerInCombat = true };
+        game.Combat = Frame(enemy.Id);
+        var nav = new FakeHuntNavigation();
+        var clock = new Clock();
+        var bot = new HuntController(Settings with { Mode = HuntMode.Free, MonsterAvoidance = new() { CombatAvoidance = false } },
+            game, NoOpAppLogger.Instance, [], [], clock, nav, combatReposition: true);
+        await bot.TickAsync(default);
+        clock.Advance(750);
+        await bot.TickAsync(default);
+        Check(game.Spells.Count > 0 && game.Moves.Count == 0 && nav.LocalCalls.Count == 0, "关闭战斗避让时在圈内继续反击。");
+
+        var idle = FreeGame(EliteAt(new(25, 0, 0)));
+        var idleBot = FreeBot(idle, new Clock(), new FakeHuntNavigation(), Settings with
+        {
+            Mode = HuntMode.Free, MonsterAvoidance = new() { CombatAvoidance = false }
+        });
+        await idleBot.TickAsync(default);
+        Check(idle.Moves.Count == 1, "关闭战斗避让后，非战斗时仍应离开危险圈。");
+    }
+
     internal static async Task DangerInterruptsActiveDefenseAsync()
     {
         var enemy = FreeMonster("近身攻击者", 15, 2, true) with { Target = Scope.Player };

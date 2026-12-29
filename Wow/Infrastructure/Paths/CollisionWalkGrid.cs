@@ -6,7 +6,7 @@ using Wow.Core.Paths;
 namespace Wow.Infrastructure.Paths;
 
 // Local, multi-level collision grid. Only static geometry is reusable between searches.
-internal sealed class CollisionWalkGrid
+internal sealed partial class CollisionWalkGrid
 {
     private const float Step = .4f;
     private const float MaxStep = .69f;
@@ -17,16 +17,24 @@ internal sealed class CollisionWalkGrid
     internal const int MaxTaxiDistance = 380;
     internal int SearchMargin { get; }
     private readonly int _left, _bottom, _width, _height;
-    private readonly Cell?[] _columns;
+    private readonly Column?[] _columns = [];
     internal int RestoredStepCells { get; private set; }
 
-    private sealed class Cell(int index, float z, Cell? next)
+    // Mutable columns are only used while rasterizing geometry. Searches carry
+    // value keys so revisiting a sample never depends on object identity.
+    private sealed class Column(float z, Column? next)
     {
-        internal readonly int Index = index;
         internal readonly float Z = z;
-        internal readonly Cell? Next = next;
+        internal readonly Column? Next = next;
         internal int Clearance = 6;
         internal bool ClearAbove;
+        internal bool Restored;
+    }
+
+    private readonly record struct Cell(int Index, float Z, int Flags)
+    {
+        internal int Clearance => Flags & 7;
+        internal bool ClearAbove => (Flags & 8) != 0;
     }
 
     private sealed record Sample(float Z, bool Floor, Sample? Next, float RiserBase = float.NaN);
@@ -49,6 +57,14 @@ internal sealed class CollisionWalkGrid
     internal CollisionWalkGrid(HuntRoutePoint from, HuntRoutePoint to,
         Func<float, float, float, float, TriangleGeometry> read, CancellationToken token, bool taxiLeg = false,
         bool localTravel = false)
+        : this(from, to, taxiLeg, localTravel)
+    {
+        _columns = new Column?[_width * _height];
+        var geometry = read(_left * Step, _bottom * Step, (_left + _width) * Step, (_bottom + _height) * Step);
+        Build(geometry, token);
+    }
+
+    private CollisionWalkGrid(HuntRoutePoint from, HuntRoutePoint to, bool taxiLeg, bool localTravel)
     {
         // Keep the same resolution and cell cap for longer transfers. At 380 yards
         // a diagonal with 48 yards on either side occupies at most 915 x 915 cells.
@@ -61,9 +77,6 @@ internal sealed class CollisionWalkGrid
         _width = (int)MathF.Ceiling(max.X) + padding - _left + 1;
         _height = (int)MathF.Ceiling(max.Y) + padding - _bottom + 1;
         if ((long)_width * _height > 900000) throw new ArgumentOutOfRangeException(nameof(to));
-        _columns = new Cell?[_width * _height];
-        var geometry = read(_left * Step, _bottom * Step, (_left + _width) * Step, (_bottom + _height) * Step);
-        Build(geometry, token);
     }
 
     internal bool Covers(HuntRoutePoint point)
@@ -213,7 +226,7 @@ internal sealed class CollisionWalkGrid
                 }
                 if (!clear) continue;
                 if (lip > s.Z) steps.Add((i, s.Z, lip));
-                else _columns[i] = new(i, s.Z, _columns[i]) { ClearAbove = clearAbove };
+                else _columns[i] = new(s.Z, _columns[i]) { ClearAbove = clearAbove };
             }
         }
 
@@ -231,7 +244,7 @@ internal sealed class CollisionWalkGrid
         foreach (var (index, z) in supported)
         {
             if (At(index, z, .1f) != null) continue;
-            _columns[index] = new(index, z, _columns[index]);
+            _columns[index] = new(z, _columns[index]) { Restored = true };
             RestoredStepCells++;
         }
 
@@ -252,7 +265,8 @@ internal sealed class CollisionWalkGrid
 
     private Cell? At(int index, float z, float tolerance = MaxStep)
     {
-        Cell? best = null;
+        if (_tiles != null) return PreparedCell(index, z, tolerance);
+        Column? best = null;
         for (var c = _columns[index]; c != null; c = c.Next)
         {
             var dz = Math.Abs(c.Z - z);
@@ -260,7 +274,7 @@ internal sealed class CollisionWalkGrid
             best = c;
             tolerance = dz;
         }
-        return best;
+        return best is null ? null : new(index, best.Z, best.Clearance | (best.ClearAbove ? 8 : 0));
     }
 
     // Each side of a diagonal must join both ends at a walkable height.
@@ -330,8 +344,7 @@ internal sealed class CollisionWalkGrid
             for (var dx = -1; dx <= 1; dx++)
             {
                 if (dx == 0 && dy == 0) continue;
-                var next = At(cell.Index + dx + dy * _width, cell.Z);
-                if (next == null) continue;
+                if (At(cell.Index + dx + dy * _width, cell.Z) is not { } next) continue;
                 if (dx != 0 && dy != 0 && !CanCrossCorner(cell, next, dx, dy)) continue;
                 var there = Point(next);
                 var gap = 6 - next.Clearance;
@@ -345,7 +358,7 @@ internal sealed class CollisionWalkGrid
         if (end == null) return null;
 
         var path = new List<Cell>();
-        for (Cell? c = end; c != null; c = visited[c].Previous) path.Add(c);
+        for (Cell? c = end; c is { } current; c = visited[current].Previous) path.Add(current);
         path.Reverse();
         var points = new List<HuntRoutePoint>();
         var prior = start.Point;
@@ -415,8 +428,7 @@ internal sealed class CollisionWalkGrid
                 var reference = path[i + (k + 1) / 3];
                 var deviation = .34f + .1f * reference.Clearance;
                 if (Vector3.DistanceSquared(Point(reference), p) > deviation * deviation) return false;
-                var current = At(Index(p), p.Z);
-                if (current == null || Math.Abs(last.Z - current.Z) > MaxStep ||
+                if (At(Index(p), p.Z) is not { } current || Math.Abs(last.Z - current.Z) > MaxStep ||
                     current.Clearance + 1 < reference.Clearance) return false;
                 last = current;
             }

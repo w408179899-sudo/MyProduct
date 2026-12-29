@@ -11,6 +11,128 @@ namespace Wow.Tests;
 
 internal static partial class HuntTests
 {
+    #if WOW_LOCAL_AUCTION
+    internal static async Task ScanMailboxTravelAsync()
+    {
+        var box = new MailboxObject(Guid.NewGuid(), 179896, Point2);
+        var frame = FrameWorld() with { OnTaxi = false };
+        var source = new FakeReader { World = frame, ScanBoxes = [box] };
+        var log = new InMemoryAppLogger();
+        using var provider = new WowSkillSnapshotProvider(source, log);
+        using var stop = new CancellationTokenSource(TimeSpan.FromSeconds(4));
+        var input = new RecordingInput();
+        var game = new DmaHuntSession(provider, input, input, logger: log);
+        var planned = false;
+        var premature = false;
+        var navigation = new FakeHuntNavigation
+        {
+            MaintenanceLeg = (_, destination, _) =>
+            {
+                planned = destination == Point2;
+                var near = new HuntRoutePoint(13, 5, 0);
+                source.World = frame with { Position = Position(near) };
+                source.MailTarget = new(Scope, near, true);
+                source.PoseRead = () => new(new(Scope, new(new(Scope.Map, near, DateTimeOffset.UtcNow),
+                    new(0, 10, DateTimeOffset.UtcNow), false)), true);
+                return null; // next observation places the player within reach
+            }
+        };
+        source.ReadMailWindow = () =>
+        {
+            if (input.Keys.Count == 0) premature = true;
+            else stop.Cancel();
+            throw new IOException("隐藏 MailFrame 反复短读");
+        };
+        try
+        {
+            await game.DrainScanMailboxAsync(frame, new(Scope.Map, box.EntryId, box.Position),
+                navigation, new Progress<string>(), stop.Token);
+        }
+        catch (OperationCanceledException) when (stop.IsCancellationRequested) { }
+        Check(planned && !premature && input.Keys.SequenceEqual([HuntWorld.InteractionKey]) && input.LeftButtons.Count == 0,
+            $"必须先寻路、到达并核对邮箱后只发一次交互，未确认窗口不能点击。planned={planned} premature={premature} keys={string.Join(",", input.Keys)}");
+    }
+
+    internal static async Task ScanDrainAsync()
+    {
+        var ready = new MailboxWindow(Scope, new(new Point(10, 10), new Rectangle(0, 0, 1280, 720)),
+            23, new(1, 1, 300, 300), false, false, false, new(2, 2, 25, 25), default) { InboxEmpty = false };
+        var active = ready with { Collecting = true };
+        var empty = ready with { InboxEmpty = true };
+        var initial = new ScanMailCollection();
+        Check(initial.Step(empty, 0).Click && initial.Step(empty, 4000) is (true, false),
+            "首帧看似为空也要点全部获取，未成功提交前不能关窗");
+        Check(new ScanMailCollection().Step(ready with { InboxEmpty = null }, 0).Click,
+            "收件按钮就绪时，未知的空箱标记不能阻止首次点击");
+        var state = new ScanMailCollection();
+        Check(!state.Step(active, 0).Click && state.Step(ready, 61000).Click, "中断超过一分钟后仍可继续领取");
+        state.Submitted(ready);
+        Check(!state.Step(ready, 61200).Click && !state.Step(active, 65000).Click, "领取期间不可重复点击");
+        Check(!state.Step(empty, 66000).Done && !state.Step(ready with { Loading = true }, 67000).Done &&
+            !state.Step(empty, 70000).Done && state.Step(empty, 74000).Done, "加载中不能误判清空");
+        var source = new FakeReader { World = FrameWorld() with { OnTaxi = false }, MailWindow = active };
+        using var provider = new WowSkillSnapshotProvider(source, NoOpAppLogger.Instance);
+        using var stop = new CancellationTokenSource(TimeSpan.FromMilliseconds(500));
+        var input = new RecordingInput();
+        var game = new DmaHuntSession(provider, input, input);
+        try
+        {
+            await game.DrainScanMailboxAsync(source.World, new(Scope.Map, 179896, source.World.Position.Point),
+                new FakeHuntNavigation(), new Progress<string>(), stop.Token);
+            throw new Exception("领取中不能提前结束");
+        }
+        catch (OperationCanceledException) when (stop.IsCancellationRequested) { }
+
+        var buttons = ready with { OpenAll = new(2, 2, 16, 16), Close = new(32, 2, 16, 16) };
+        source.MailWindow = buttons with { InboxEmpty = true };
+        var clicks = 0;
+        input.OnMouseMove = (dx, dy) =>
+        {
+            var p = source.MailWindow.Cursor.Position;
+            source.MailWindow = source.MailWindow with { Cursor = new(new Point(p.X + dx, p.Y + dy), ready.Cursor.Bounds) };
+        };
+        input.OnLeftDown = () =>
+        {
+            clicks++;
+            if (clicks <= 2) Check(source.MailWindow.OpenAll.Contains(source.MailWindow.Cursor.Position),
+                "先点全部获取，再根据最新状态决定是否重试");
+            if (clicks == 1)
+            {
+                source.MailWindow = buttons; // first row appears after initial empty indication
+                return;
+            }
+            if (clicks == 2) source.MailWindow = buttons with { InboxEmpty = true };
+            else
+            {
+                Check(source.MailWindow.Close.Contains(source.MailWindow.Cursor.Position), "清空后只能关窗");
+                source.MailWindow = buttons with { Bounds = default };
+            }
+        };
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(12));
+        await game.DrainScanMailboxAsync(source.World, new(Scope.Map, 179896, source.World.Position.Point),
+            new FakeHuntNavigation(), new Progress<string>(), deadline.Token);
+        Check(clicks == 3 && !source.MailWindow.Open, "中断后重试，确认清空再关闭邮箱");
+    }
+
+    internal static async Task ScanMailboxBindingAsync()
+    {
+        var source = new FakeReader();
+        var here = source.World.Position.Point;
+        source.ScanBoxes = [new(Guid.NewGuid(), 1, here with { X = here.X + 3 }), new(Guid.NewGuid(), 179896, here)];
+        using var provider = new WowSkillSnapshotProvider(source, NoOpAppLogger.Instance);
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(4));
+        var binding = await DmaAuctionScan.ReadMailboxBindingAsync(provider, null, deadline.Token);
+        Check(binding == new AuctionMailboxBinding(source.World.Session.Map, 179896, here), "绑定最近的真实邮箱坐标");
+        source.World = source.World with { Position = source.World.Position with { Point = here with { X = here.X + 10 } } };
+        try
+        {
+            await DmaAuctionScan.ReadMailboxBindingAsync(provider, null, deadline.Token);
+            throw new Exception("不应绑定远处邮箱");
+        }
+        catch (InvalidOperationException e) when (e.Message.Contains("4 码")) { }
+    }
+#endif
+
     internal static void MailboxCollectionLimits()
     {
         Check(DmaHuntSession.MailVisitLimit == TimeSpan.FromSeconds(50), "邮箱行程总时限应为 50 秒。");
@@ -165,12 +287,13 @@ internal static partial class HuntTests
 
     private sealed partial class FakeReader : IWowMailboxObservationSource
     {
+        internal MailboxObject[] ScanBoxes = [];
         internal MailboxTarget MailTarget = new(HuntTests.Scope, Start, true);
         internal MailboxWindow MailWindow = null!;
         internal Func<MailboxWindow>? ReadMailWindow;
 
         public SkillObservation<MailboxSurvey> ObserveMailboxes(SkillGameSession session, CancellationToken token) =>
-            new(new(session, []), true);
+            new(new(session, ScanBoxes), true);
 
         public SkillObservation<MailboxTarget> ObserveMailboxTarget(SkillGameSession session, CancellationToken token) =>
             new(MailTarget, true);

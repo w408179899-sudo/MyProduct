@@ -22,6 +22,9 @@ namespace Wow.Infrastructure.Vmm;
 internal readonly record struct HuntAutomationPolicy(bool Escape, bool Reposition, bool Exit,
     bool Target, bool Adds, bool Pressure)
 {
+    internal HuntAutomationPolicy ForAccount(MonsterAvoidanceSettings settings) =>
+        settings.AutoRetreat ? this : this with { Escape = false, Pressure = false };
+
     internal static HuntAutomationPolicy Resolve(CombatLearningMode mode, Func<string,string?> read)
     {
         bool adaptive = mode == CombatLearningMode.Adaptive;
@@ -95,8 +98,8 @@ internal sealed class DmaSkillWorker(DeviceProbeGuard guard, string installRoot,
                         "collect" => CombatLearningMode.Collect,
                         _ => CombatLearningMode.Off
                     };
-                    var policy = HuntAutomationPolicy.Resolve(learningMode, Environment.GetEnvironmentVariable);
-                    var escape = policy.Escape;
+                    var runtimePolicy = HuntAutomationPolicy.Resolve(learningMode, Environment.GetEnvironmentVariable);
+                    var policy = runtimePolicy.ForAccount(automation.EffectiveMonsterAvoidance);
                     var reader = new WowSkillReader(vmm,
                         contest: !automation.AutoHuntEnabled || automation.ContestMonster,
                         freeHunt: automation.AutoHuntEnabled,
@@ -106,9 +109,9 @@ internal sealed class DmaSkillWorker(DeviceProbeGuard guard, string installRoot,
                         statusSkills: automation.ObservedStatusSkills(), requestReconnect: reconnect)
                         {
                             PanelLogger = logger,
-                            EnableRetreat = escape,
+                            EnableRetreat = policy.Escape,
                             ReadPlayerCombat = automation.AutoHuntEnabled && (automation.KeepRightMouseDown && automation.ReleaseRightInCombat ||
-                                escape && automation.Mode == HuntMode.Free)
+                                policy.Escape && automation.Mode == HuntMode.Free)
                         };
                     await using var collector = npcFile is null ? null : new RadarNpcCollector(npcFile, logger);
                     await using var models = learningMode != CombatLearningMode.Off &&
@@ -346,6 +349,8 @@ internal sealed class DmaSkillWorker(DeviceProbeGuard guard, string installRoot,
                                     actions = next.AutoHuntEnabled ? engine.Value : null;
                                     model?.SetAttached(actions is not null);
                                     automation = next;
+                                    policy = runtimePolicy.ForAccount(next.EffectiveMonsterAvoidance);
+                                    reader.EnableRetreat = policy.Escape;
                                     deaths.Rule = next.DeathStop;
                                     keyboard.Motion = next.MouseMotion;
                                     excludedNames = run.ExcludedMonsters;

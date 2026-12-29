@@ -191,7 +191,8 @@ internal sealed partial class CombatLearningSession
         {
             AccountPhase();
             if (phase is HuntState.MerchantMaintenance or HuntState.TravelToMerchant or HuntState.Resting
-                or HuntState.TravelToRest or HuntState.MaintenanceBlocked || world.Life != HuntLife.Alive)
+                or HuntState.TravelToRest or HuntState.MaintenanceBlocked
+                or HuntState.TravelToCityBuff or HuntState.WaitingForCityBuff || world.Life != HuntLife.Alive)
                 _outsideCycle = true;
             _phase = phase;
         }
@@ -346,7 +347,8 @@ internal sealed partial class CombatLearningSession
         AccountPhase();
         _phase = state;
         if (state is HuntState.Resting or HuntState.TravelToRest or HuntState.MerchantMaintenance
-            or HuntState.TravelToMerchant or HuntState.TravelToAuction) _outsideCycle = true;
+            or HuntState.TravelToMerchant or HuntState.TravelToAuction
+            or HuntState.TravelToCityBuff or HuntState.WaitingForCityBuff) _outsideCycle = true;
     }
 
     internal void StopCycle()

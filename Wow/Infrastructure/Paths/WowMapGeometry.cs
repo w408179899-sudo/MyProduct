@@ -13,14 +13,24 @@ internal sealed partial class WowMapGeometry
     private readonly Placement[] _globalPlacements;
     private readonly Dictionary<(int X, int Y), ClientTile?> _tiles = [];
     private TriangleGeometry? _globalGeometry;
+    private readonly NavigationMeshCache? _prepared;
+    private readonly uint _worldId;
+    private WowMapGeometry? _coverSource;
 
-    public WowMapGeometry(IWowNavigationArchive archive, uint worldId)
+    public WowMapGeometry(IWowNavigationArchive archive, uint worldId, NavigationMeshCache? cache = null)
     {
         var map = WowNavigationMaps.Get(worldId);
         if (archive is BundledNavigationArchive bundle) bundle.RequireMap(worldId);
         if (map.WdtId == 0) throw new InvalidDataException($"地图 {worldId} 没有客户端地面资源。");
         _archive = archive;
         _models = new(archive);
+        _worldId = worldId;
+        if (cache?.IsPrepared(archive, worldId) == true)
+        {
+            _prepared = cache;
+            _globalPlacements = [];
+            return;
+        }
         var wdt = ReadChunks(archive.Read(map.WdtId));
         _index = ReadIndex(wdt);
         _globalPlacements = ReadPlacements(wdt, global: true);
@@ -45,6 +55,8 @@ internal sealed partial class WowMapGeometry
 
     public TriangleGeometry Read(float minX, float minY, float maxX, float maxY, CancellationToken token, bool includePortals = false)
     {
+        if (_prepared is not null)
+            return _prepared.ReadSurface(_archive, _worldId, minX, minY, maxX, maxY, token, includePortals);
         var geometry = new TriangleGeometry();
         if (_globalPlacements.Length != 0)
             AppendGlobalGeometry(minX, minY, maxX, maxY, geometry, token, includePortals);
@@ -80,6 +92,18 @@ internal sealed partial class WowMapGeometry
         else tile = _parent?.GetTile(x, y);
         _tiles.Add((x, y), tile);
         return tile;
+    }
+
+    // A phase may override only a handful of ADTs. Cover the model lookup margin
+    // (80 yards), the collision halo (3.2) and the Recast border (3) before sharing.
+    internal bool InheritsRegion(float left, float bottom, float span)
+    {
+        if (_parent is null || _globalPlacements.Length != 0 || _parent._globalPlacements.Length != 0) return false;
+        const float padding = 85;
+        for (int y = TileIndex(left + span + padding); y <= TileIndex(left - padding); y++)
+        for (int x = TileIndex(bottom + span + padding); x <= TileIndex(bottom - padding); x++)
+            if (ReadTileIds(_index.Span, y * 64 + x).Terrain != 0) return false;
+        return true;
     }
 
     internal void ClearTransientGeometry()

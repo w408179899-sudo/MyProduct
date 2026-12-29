@@ -350,9 +350,14 @@ internal static class AutoEquipTests
     }
 
     private sealed class Source(SkillGameSession scope, EquipmentInventory items, EquipmentUi ui)
-        : IWowSkillObservationSource, IWowEquipmentObservationSource, IWowMaintenanceSuppliesSource, IWowBagExpansionObservationSource
+        : IWowSkillObservationSource, IWowEquipmentObservationSource, IWowMaintenanceSuppliesSource,
+          IWowBagExpansionObservationSource, IWowInventoryObservationSource
     {
         internal bool FailIndex;
+        public SkillObservation<BagInventory> ObserveBagInventory(SkillGameSession session, CancellationToken token) =>
+            FailIndex ? throw new IOException("WowInventoryCatalog.ReadIndex") : new(new([]), true);
+        public SkillObservation<QuiverArrowStock> ObserveQuiverArrowStock(SkillGameSession session, CancellationToken token) =>
+            throw new NotSupportedException();
         public SkillObservation<BagExpansionInventory> ObserveBagExpansion(SkillGameSession session, CancellationToken token) =>
             FailIndex ? throw new IOException("WowInventoryCatalog.ReadIndex") : new(new(session, true, 16, [], []), true);
         public SkillObservation<MaintenanceSupplyFields> ObserveMaintenanceSupplies(SkillGameSession session, CancellationToken token) =>

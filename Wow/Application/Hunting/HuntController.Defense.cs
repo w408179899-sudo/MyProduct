@@ -235,8 +235,9 @@ internal sealed partial class HuntController
             if (frame.Target is { Defending: true, Eligible: true, Health: > 0 }) return Stop("defense");
             if (PauseTravelForPet(frame)) return Stop("pet");
             if (_clock.GetUtcNow() < nextScan) return true;
-            nextScan = _clock.GetUtcNow() + MovingScanInterval;
-            var survey = await ReadNearbySnapshotAsync(frame, token).ConfigureAwait(false);
+            var (pending, survey) = await PollNearbyAsync(frame, token).ConfigureAwait(false);
+            if (pending) return true;
+            if (game is not ITravelSurveySource) nextScan = _clock.GetUtcNow() + MovingScanInterval;
             if (survey?.Session != frame.Session) return Stop("survey_session_changed");
             var monsterObstacles = MonsterObstacles(frame, survey.Units);
             var verified = survey.Units;

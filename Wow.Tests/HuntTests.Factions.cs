@@ -53,7 +53,7 @@ internal static partial class HuntTests
         var renewed = await source.ReadMonstersAsync(token);
         Check(renewed.InheritedFactions.SetEquals([unit.Id]) && renewed.InheritedTargets.IsEmpty, "faction only");
         var retained = changedUnit with { Aggressive = true };
-        Check(renewed.Contacts.Count == 0 && renewed.Units.ToHashSet().SetEquals([other, retained]),
+        Check(renewed.Contacts.Count == 0 && renewed.Units.SequenceEqual([retained]) && renewed.CarriedUnits.IsEmpty,
             "同一单位阵营读失败时保留原有可打资格和主动敌对，立即更新有效的位置、等级、归属和目标。");
         reader.Monsters = FactionPending(changedUnit with { Position = Point2, Target = Guid.Empty, Level = null }) with
         {
@@ -74,7 +74,7 @@ internal static partial class HuntTests
         reader.Monsters = FactionPending(replacement) with { Removed = ImmutableArray.Create(unit.Id) };
         var replaced = await source.ReadMonstersAsync(token);
         var unknownTarget = new HuntContact(replacement.Id, Point1, pet);
-        Check(replaced.Units.SequenceEqual([other]) && replaced.Contacts.SequenceEqual([unknownTarget]),
+        Check(replaced.Units.Count == 0 && replaced.Contacts.SequenceEqual([unknownTarget]),
             "确认移除旧单位，同模板的新 GUID 必须重新核实阵营。");
         reader.Monsters = new(new(Scope, [replacement with { Target = Guid.Empty }]), false)
         {

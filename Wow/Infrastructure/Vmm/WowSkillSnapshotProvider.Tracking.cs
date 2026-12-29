@@ -97,7 +97,7 @@ internal sealed partial class WowSkillSnapshotProvider
                 acknowledged = (await keyboard.MouseDownAsync(InputMouseButton.Left, token).ConfigureAwait(false)).Success;
                 onSubmitted?.Invoke(PublicationBoundary(World));
                 onTrackingSubmitted?.Invoke(PublicationBoundary(SelectionTracking, candidate));
-                if (acknowledged) await Task.Delay(45, token).ConfigureAwait(false);
+                if (acknowledged) await Task.Delay(InputTiming.MouseHold(), token).ConfigureAwait(false);
             }
             finally
             {

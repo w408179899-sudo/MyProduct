@@ -308,8 +308,10 @@ internal static partial class RoguePreferenceTests
         Check(mixed > 0 && perActor.Max() - perActor.Min() >= 32, "missing within-actor or between-actor diversity");
     }
 
-    private sealed class Reader(SkillCombatFrame before, AccountSkillSettings? settings = null) : IWowSkillObservationSource
+    private sealed class Reader(SkillCombatFrame before, AccountSkillSettings? settings = null) : IWowSkillObservationSource, IWowPositionObservationSource
     {
+        public SkillObservation<Wow.Core.Paths.RoutePosition> ObservePosition(SkillGameSession session, CancellationToken token) =>
+            new(new(session.Map, default, DateTimeOffset.UtcNow), true);
         public AccountSkillSettings RogueSkills => settings ?? Plan;
         internal SkillCombatFrame Frame = before;
         internal int Reads;

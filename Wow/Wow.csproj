@@ -8,6 +8,7 @@
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
     <PlatformTarget>x64</PlatformTarget>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
     <RadarWallFile Condition="'$(RadarWallFile)' == ''">Core/Radar/BuiltInWalls.json</RadarWallFile>
   </PropertyGroup>
   <!-- Local time-split models are for daily observation only. Customer releases

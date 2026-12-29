@@ -297,6 +297,121 @@ internal static class NavigationMeshCacheTests
         });
     }
 
+    internal static void PublishShared()
+    {
+        NavigationBundleTests.WithHuntPlatforms([(0, 390, 0, 63, 7)], (folder, _) =>
+        {
+            using var archive = (BundledNavigationArchive)BundledNavigationArchive.Open(folder);
+            var shared = Path.Combine(folder, "shared");
+            var root = Path.Combine(shared, "complete", NavigationMeshCache.Identity(archive));
+            var reports = new List<string>();
+            void Publish() => NavigationMeshCache.PrepareShared(folder, root, 34, reports.Add, default, 2);
+            Publish();
+            var files = Directory.GetFiles(root, "*", SearchOption.AllDirectories);
+            Check(files.Length == 3 && files.Select(Path.GetFileName).ToHashSet().SetEquals(
+                [NavigationMeshCache.ImageName, "ready.bin", RadarOverview.Packed]), "共享目录只能包含已校验的成品。");
+            var primary = new WowDataPaths(Path.Combine(folder, "account1"));
+            var secondary = new WowDataPaths(Path.Combine(folder, "account2"));
+            using var first = NavigationMeshCache.ForRuntime(primary, folder, shared);
+            var directory = first.PreparedDirectory(archive, 34);
+            var start = new RoutePosition(34, new(-10, -30, 7), DateTimeOffset.UnixEpoch);
+            void CheckRoute(NavigationMeshCache cache)
+            {
+                var route = ClientGroundNavigation.Plan(archive, start, new(-379, -30, 7), default, cache: cache);
+                Check(route.Length > 355 && cache.Statistics.Builds == 0 && archive.ResourceReads == 0,
+                    "账号启动后未直接使用预生成地图。");
+            }
+            CheckRoute(first);
+            reports.Clear();
+            Publish();
+            Check(reports.All(r => !r.StartsWith("published", StringComparison.Ordinal)), "重复准备不应重建有效地图。");
+            NavigationMeshCache.WriteAtomically(Path.Combine(directory, NavigationMeshCache.ImageName), [1, 2, 3]);
+            Publish();
+            CheckRoute(first);
+            var fallback = Path.Combine(folder, "navigation-mesh", Path.GetRelativePath(root, directory));
+            Directory.CreateDirectory(fallback);
+            File.WriteAllBytes(Path.Combine(fallback, "ready.bin"), [1]);
+            using var second = NavigationMeshCache.ForRuntime(secondary, folder, shared);
+            Check(directory == second.PreparedDirectory(archive, 34), "独立安装目录覆盖了统一地图。");
+            CheckRoute(second);
+        });
+    }
+
+    internal static void PreparedRoutes()
+    {
+        NavigationBundleTests.WithHuntPlatforms([(0, 390, 0, 63, 7)], (folder, _) =>
+        {
+            var shared = Path.Combine(folder, "shared");
+            var package = new WowDataPaths(Path.Combine(folder, "profile"));
+            NavigationMeshCache Runtime() => NavigationMeshCache.ForRuntime(package, folder, shared);
+            using var archive = (BundledNavigationArchive)BundledNavigationArchive.Open(folder);
+            var root = Path.Combine(shared, "complete", NavigationMeshCache.Identity(archive));
+            var position = new RoutePosition(34, new(-10, -30, 7), DateTimeOffset.UnixEpoch);
+            var goal = new HuntRoutePoint(-379, -30, 7);
+            CoordinateRoute Plan(NavigationMeshCache cache, bool fine = false) =>
+                ClientGroundNavigation.Plan(archive, position, goal, default, cache: cache, detailed: fine);
+            void Prepare() => ClientGroundNavigation.Prebuild(folder, new(root, requireStorage: true), 34, null,
+                default, parallelism: 2, complete: true);
+
+            using var cold = Runtime();
+            Reject(() => Plan(cold));
+            Check(!Directory.Exists(root), "运行时遇到未预制的地图，不应创建网格。");
+            Prepare();
+            NavigationMeshCache.Verify(folder, root, 34, _ => { }, default);
+            var settings = new AccountAutomationSettings
+            {
+                AutoHuntEnabled = true, SmoothNavigation = false, Mode = HuntMode.Free,
+                FreeHunt = new() { Start = new(34, position.Point) }
+            };
+            ClientGroundNavigation.WarmHuntStart(() => folder, settings, cold, new InMemoryAppLogger(), default);
+            Check(cold.Statistics is { DiskHits: > 0, Decodes: 0, Builds: 0 }, "共享预热不应构建网格或分配私有解码缓存。");
+            var regular = Plan(cold);
+            var fine = Plan(cold, true);
+            var initial = cold.Statistics;
+            Check(regular.Length > 355 && fine.Length > 355 && initial.Builds == 0 && initial.DiskHits > 0,
+                "未使用预制区块进行跨区寻路。");
+            for (var i = 0; i < 15; i++)
+                Check(Plan(cold, i % 2 == 1).Length > 355, "重复查询未能抵达。");
+            var probe = new WowMapGeometry(archive, 34, cold);
+            Check(cold.Statistics.Decodes == initial.Decodes && cold.Statistics.MemoryHits > initial.MemoryHits &&
+                probe.Read(-320, -31, -40, -29, default).VertexCount > 0 &&
+                archive.ResourceReads == 0, "已准备的路径或地面探照仍在读取原始地形。");
+            using var second = Runtime();
+            Check(second.IsPrepared(archive, 34), "跨进程索引不可读。");
+            var surface = Directory.EnumerateFiles(Path.Combine(cold.PreparedDirectory(archive, 34), "surface"), "*.bin")
+                .OrderByDescending(file => new FileInfo(file).Length).First();
+            File.WriteAllBytes(surface, [0, 0, 0]);
+            var image = Path.Combine(cold.PreparedDirectory(archive, 34), NavigationMeshCache.ImageName);
+            var corrupt = File.ReadAllBytes(image);
+            corrupt[^1] ^= 1;
+            NavigationMeshCache.WriteAtomically(image, corrupt);
+            Reject(() => NavigationMeshCache.Verify(folder, root, 34, _ => { }, default));
+            Prepare();
+            var ordinary = Directory.EnumerateDirectories(Path.Combine(root, "recast-2026.3.1-v1"), "zip-*")
+                .Single(dir => !dir.EndsWith(ClientGroundNavigation.DetailedCacheSuffix, StringComparison.Ordinal));
+            foreach (var file in Directory.GetFiles(ordinary, "*.bin", SearchOption.AllDirectories)) File.Delete(file);
+            using (var restart = Runtime()) Check(Plan(restart).Length > 355, "共享地图不能依赖中间构建文件。");
+            File.Delete(image);
+            using var empty = Runtime();
+            Reject(() => Plan(empty));
+            Check(empty.Statistics.Builds == 0 && !Directory.EnumerateFiles(ordinary, "*.bin", SearchOption.AllDirectories).Any(),
+                "运行时重建了缺失的导航区块。");
+            Prepare();
+            using (var repaired = Runtime()) Check(Plan(repaired).Length > 355, "离线重新预制未修复缺块。");
+            var ready = Path.Combine(cold.PreparedDirectory(archive, 34), "ready.bin");
+            File.WriteAllBytes(ready, [1, 2, 3]);
+            using var invalid = Runtime();
+            Reject(() => Plan(invalid));
+        });
+
+        static void Reject(Action action)
+        {
+            try { action(); }
+            catch (InvalidDataException) { return; }
+            throw new InvalidOperationException("预制包缺失或损坏时不能临时建图。");
+        }
+    }
+
     private static DtNavMeshCreateParams MakeTile() => new()
     {
         tileX = 3, tileZ = 9, vertCount = 3, polyCount = 1, nvp = 3,

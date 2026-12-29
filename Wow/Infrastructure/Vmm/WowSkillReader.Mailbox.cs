@@ -32,8 +32,9 @@ internal sealed partial class WowSkillReader : IWowMailboxObservationSource
         return new(_units.ReadMailboxTarget(session, hunt, token), true);
     }
 
+    internal bool CheckInbox { get; init; }
     public SkillObservation<MailboxWindow> ObserveMailboxWindow(SkillGameSession session) =>
-        new((_recoveryUi ??= new(_memory)).ReadMailboxWindow(session), true);
+        new((_recoveryUi ??= new(_memory)).ReadMailboxWindow(session, CheckInbox), true);
 }
 
 internal sealed partial class WowSkillUnits

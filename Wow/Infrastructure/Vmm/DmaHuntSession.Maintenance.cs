@@ -110,7 +110,7 @@ internal sealed partial class DmaHuntSession
         var opened = await TryInteractAsync().ConfigureAwait(false);
         if (opened is null && selected && (retrySelection || city))
         {
-            await Task.Delay(350, token).ConfigureAwait(false);
+            await Task.Delay(InputTiming.MerchantSelection(), token).ConfigureAwait(false);
             if (!await snapshots.PrepareServiceRetryAsync(UiRemedy.Merchant, expected.Session, token)
                 .ConfigureAwait(false)) return false;
             opened = await TryInteractAsync().ConfigureAwait(false);
@@ -165,6 +165,9 @@ internal sealed partial class DmaHuntSession
     public Task<bool> TryCloseMerchantAsync(HuntWorld expected, CleanupNpcBinding npc, CancellationToken token, bool allowInput = true) =>
         TryCloseMerchantAsync(expected, npc, _maintenanceWindow, token, allowInput);
 
+    public Task<BagInventory?> ReadQualityListingAsync(SkillGameSession session, CancellationToken token) =>
+        snapshots.ReadListingInventoryAsync(session, token, includeQuality: true);
+
     public Task<BagInventory?> ReadListingInventoryAsync(SkillGameSession session, CancellationToken token) =>
         snapshots.ReadListingInventoryAsync(session, token);
 
@@ -177,7 +180,7 @@ internal sealed partial class DmaHuntSession
         _auctionWindow = null;
         await DmaMerchantSale.FaceAuctioneerAsync(npc, expected, this, token).ConfigureAwait(false);
         filter = snapshots.CurrentRules(filter);
-        if (filter.Auction is not { Count: > 0 }) return new AuctionListingResult(0, 0, 0) { WindowClosed = true };
+        if (!filter.HasAuctionRules) return new AuctionListingResult(0, 0, 0) { WindowClosed = true };
         if (!await keepTrading(token).ConfigureAwait(false))
             return new(0, 0, 0, Failure: "角色状态变化，未打开拍卖行。");
 

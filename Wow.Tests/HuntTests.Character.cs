@@ -139,6 +139,31 @@ internal static partial class HuntTests
             "登录退出核验不受账号列表的轮询间隔影响。");
     }
 
+    internal static async Task DeviceCharacterNameOnlyAsync()
+    {
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(3));
+        var attempts = 0;
+        var prepares = 0;
+        var sessions = 0;
+        var next = Scope with { Player = Guid.NewGuid() };
+        var reader = new FakeReader
+        {
+            PrepareRead = () => { prepares++; throw new IOException("技能和怪物数据不可用"); },
+            SessionRead = () => ++sessions == 1 ? Scope : next,
+            DeviceNameRead = () => ++attempts switch
+            {
+                1 => new(new(Scope, "旧角色"), true),
+                2 => throw new IOException("名字短读"),
+                3 => new(new(next, " "), true),
+                _ => new(new(next, "新角色"), true)
+            }
+        };
+        using var provider = new WowSkillSnapshotProvider(reader, NoOpAppLogger.Instance);
+        var identity = await provider.ReadDeviceCharacterNameAsync(deadline.Token);
+        Check(prepares == 0 && attempts == 4 && identity == new CharacterIdentity(next, "新角色"),
+            "设备测试不依赖技能及怪物初始化，换角、短读和空名均不得发布。");
+    }
+
     internal static async Task CharacterSnapshotUsesOnlyCurrentSessionAsync()
     {
         using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(5));

@@ -38,7 +38,7 @@ internal sealed class MonsterAvoidanceDiagramForm : Form
                 $"{UiText.Get("抱团高差上限")} ≤ {Yards(settings.GroupHeightTolerance)}, " +
                 $"{UiText.Get("抱团成员避让半径")} {Yards(settings.GroupRadius)}"),
             MonsterAvoidanceDiagram.LowAggressor => (
-                UiText.Format("低于打怪等级下限的主动怪，在原目标圈内且高差不超过 {0} 时，能打就先清。", Yards(settings.FloorTolerance)),
+                UiText.Format("原目标周围高差不超过 {0} 的普通主动怪，不限等级，能安全攻击就先清。", Yards(settings.FloorTolerance)),
                 $"{UiText.Get("目标周围先清半径")} {Yards(settings.LowAggressorRadius)}"),
             MonsterAvoidanceDiagram.Revival => (
                 UiText.Get("落点到怪物的三维直线距离须大于标注值。未识别怪按精英与普通主动怪中较大的距离避让。"),

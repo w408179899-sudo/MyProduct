@@ -27,7 +27,7 @@ internal static class WowSkillProbe
             using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(6));
             var output = command switch
             {
-                CharacterCommand => JsonSerializer.Serialize(provider.ReadCharacterAsync(deadline.Token).GetAwaiter().GetResult()),
+                CharacterCommand => JsonSerializer.Serialize(provider.ReadDeviceCharacterNameAsync(deadline.Token).GetAwaiter().GetResult()),
                 CleanupNpcCommand => JsonSerializer.Serialize(provider.ReadCleanupNpcAsync(deadline.Token).GetAwaiter().GetResult()),
                 CampNpcCommand => JsonSerializer.Serialize(provider.ReadCampNpcsAsync(deadline.Token).GetAwaiter().GetResult()),
                 BagInventoryCommand => JsonSerializer.Serialize(provider.ReadBagInventoryAsync(deadline.Token).GetAwaiter().GetResult()),

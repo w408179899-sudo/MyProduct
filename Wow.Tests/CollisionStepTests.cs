@@ -14,6 +14,182 @@ internal static class CollisionStepTests
     private static readonly RoutePosition Street = new(0, new(-4, 0, 0), DateTimeOffset.UnixEpoch);
     private static readonly HuntRoutePoint Upper = new(4, 0, .51975m);
 
+    internal static void PreparedTiles()
+    {
+        // The four 96-yard tiles meet at the first owned sample (21.6, 21.6).
+        // A step at that seam requires supporting treads from both neighbours.
+        var start = Street with { Point = new(17.6m, 21.6m, 0) };
+        HuntRoutePoint end = new(25.6m, 21.6m, .51975m);
+        var mesh = new TriangleGeometry();
+        Strip(14, 0, 21.75f, 0);
+        Strip(21.75f, 0, 21.75f, .51975f);
+        Strip(21.75f, .51975f, 30, .51975f);
+        Strip(14, 8, 30, 8);
+        var reference = new CollisionWalkGrid(start.Point, end, (_, _, _, _) => mesh, default);
+        var saved = new Dictionary<(int X, int Y), byte[]>();
+        foreach (var y in new[] { 177, 178 })
+        foreach (var x in new[] { 177, 178 })
+            saved.Add((x, y), CollisionWalkGrid.EncodeTile(Key(x, y), x, y, (_, _, _, _) => mesh, default));
+        var tiles = saved.ToDictionary(p => p.Key, p =>
+            CollisionWalkGrid.DecodeTile(p.Value, Key(p.Key.X, p.Key.Y), p.Key.X, p.Key.Y));
+        var prepared = CollisionWalkGrid.FromTiles(start.Point, end, false, false, (x, y) => tiles[(x, y)], default);
+        if (prepared.RestoredStepCells == 0 || prepared.RestoredStepCells != reference.RestoredStepCells ||
+            prepared.Trace(start.Point, end) is not { } hit || hit != reference.Trace(start.Point, end) ||
+            prepared.Trace(end, start.Point) is null ||
+            prepared.Trace(start.Point with { Z = 8 }, end with { Z = 8 }) is null ||
+            prepared.Trace(start.Point, end with { Z = 8 }) is not null)
+            throw new InvalidOperationException("预制碰撞跨区块门槛或多层高度与原始网格不一致。");
+        var route = prepared.Search(start, end, .5, null, default);
+        if (route is null || !route.Waypoints.SequenceEqual(reference.Search(start, end, .5, null, default)!.Waypoints) ||
+            prepared.Search(start, end, .5, HuntMonsterObstacles.Empty.WithTerrainExclusion(new(21.6m, 21.6m, 0)), default) is not null ||
+            prepared.Search(start, end, .5, null, default) is null)
+            throw new InvalidOperationException("预制碰撞网格未保持动态避让隔离。");
+        WithinMappedFolder(folder =>
+        {
+            var path = Path.Combine(folder.FullName, "surface.map");
+            var offsets = new Dictionary<(int X, int Y), (long Offset, int Size)>();
+            using (var output = File.Create(path))
+            foreach (var ((x, y), dataBlock) in saved)
+            {
+                var packed = CollisionWalkGrid.PackTile(dataBlock, Key(x, y), x, y);
+                offsets[(x, y)] = (output.Position, packed.Length);
+                output.Write(packed);
+            }
+            using var owner = new SharedMapFile(path);
+            var mapped = CollisionWalkGrid.FromTiles(start.Point, end, false, false, (x, y) =>
+            {
+                var range = offsets[(x, y)];
+                return CollisionWalkGrid.MapTile(new(owner, range.Offset, range.Size));
+            }, default);
+            if (mapped.Trace(start.Point, end) != hit ||
+                mapped.Search(start, end, .5, null, default)?.Waypoints.SequenceEqual(route.Waypoints) != true ||
+                mapped.Trace(start.Point with { Z = 8 }, end with { Z = 8 }) is null)
+                throw new InvalidOperationException("映射区块的多层高度、探照和寻路应与预制数据一致。");
+            var before = GC.GetAllocatedBytesForCurrentThread();
+            for (var i = 0; i < 1000; i++) _ = mapped.Trace(start.Point, end);
+            if (GC.GetAllocatedBytesForCurrentThread() - before > 1024)
+                throw new InvalidOperationException("直接探照共享区块不应重复创建逐格地面对象。");
+        });
+        var data = saved[(177, 177)];
+        if (CollisionWalkGrid.ValidTile(data, Key(178, 177)))
+            throw new InvalidOperationException("区块索引不匹配时不应复用缓存。");
+        data[34] ^= 1;
+        try
+        {
+            CollisionWalkGrid.DecodeTile(data, Key(177, 177), 177, 177);
+            throw new InvalidOperationException("损坏区块不应加载。");
+        }
+        catch (InvalidDataException) { }
+        var key = Key(177, 177);
+        var empty = CollisionWalkGrid.EncodeTile(key, 177, 177, (_, _, _, _) => new(), default);
+        _ = CollisionWalkGrid.DecodeTile(empty, key, 177, 177);
+        if (Environment.GetEnvironmentVariable("WOW_COLLISION_MAP") is { Length: > 0 } directory)
+            VerifyPreparedIronforge(directory);
+
+        static byte[] Key(int x, int y) => CollisionWalkGrid.TileKey("offline", 0, x, y);
+        void Strip(float x, float z, float nextX, float nextZ)
+        {
+            var i = mesh.VertexCount;
+            mesh.AddVertex(new(x, z, 19.6f));
+            mesh.AddVertex(new(x, z, 23.6f));
+            mesh.AddVertex(new(nextX, nextZ, 23.6f));
+            mesh.AddVertex(new(nextX, nextZ, 19.6f));
+            mesh.AddTriangle(i, i + 1, i + 2);
+            mesh.AddTriangle(i, i + 2, i + 3);
+        }
+    }
+
+    private static void WithinMappedFolder(Action<DirectoryInfo> run)
+    {
+        var folder = Directory.CreateTempSubdirectory();
+        try { run(folder); }
+        finally { folder.Delete(true); }
+    }
+
+    private static void VerifyPreparedIronforge(string directory)
+    {
+        WithinMappedFolder(folder =>
+        {
+            using var archive = BundledNavigationArchive.Open(directory);
+            var source = new WowMapGeometry(archive, 0);
+            using var writer = new NavigationMeshCache(folder.FullName, requireStorage: true);
+            HuntRoutePoint a = new(-4821, -1157, 502), b = new(-4740, -1116, 502);
+            var tiles = new HashSet<(int X, int Y)>();
+            _ = CollisionWalkGrid.FromTiles(a, b, false, false, (x, y) => { tiles.Add((x, y)); return null; }, default);
+            foreach (var (x, y) in tiles)
+            {
+                writer.PrepareCollision(archive, source, 0, x, y, default);
+                writer.PrepareSurface(archive, source, 0, x, y, default);
+            }
+            writer.CommitMap(archive, 0, [.. tiles]);
+            using var reader = new NavigationMeshCache(folder.FullName);
+            Check(reader.LoadCollision(archive, 0, a, b, false, false, default));
+            var before = reader.Statistics;
+            if (before.DiskHits != tiles.Count || before.Builds != 0)
+                throw new InvalidOperationException("首轮应只读取预制区块。");
+            var files = Directory.GetFiles(folder.FullName, "*.grid", SearchOption.AllDirectories);
+            foreach (var file in files) File.Move(file, file + ".hold");
+            for (var i = 0; i < 3; i++) Check(reader.LoadCollision(archive, 0, b, a, false, false, default));
+            if (reader.Statistics != before with { MemoryHits = 3 * tiles.Count })
+                throw new InvalidOperationException("重复寻路应仅从内存读取预制区块。");
+            var logger = new InMemoryAppLogger();
+            using (var navigation = new DmaHuntNavigation(() => directory, null, new(), reader, logger)
+                { SmoothNavigation = true })
+            {
+                var start = new RoutePosition(0, new(-4752.1m,-1143.8m,502.208m), DateTimeOffset.UnixEpoch);
+                var goal = new HuntRoutePoint(-4758.2m,-1133.4m,502.3182m);
+                if (navigation.PlanArrival(start, goal, RouteArrival.Ground(.85), default, taxiLeg: true) is not
+                        { DetailedGround: true, SmoothGround: not null } ||
+                    reader.Statistics.MemoryHits <= 3 * tiles.Count || reader.Statistics.Builds != 0 ||
+                    reader.Statistics.Decodes != tiles.Count)
+                    throw new InvalidOperationException($"实际赶路入口未复用已加载的精细碰撞区块。{reader.Statistics} " +
+                        string.Join(", ", logger.Entries.Select(e => e.Fields.GetValueOrDefault("result"))));
+                if (navigation.PlanArrival(start, goal, RouteArrival.RadarCoordinate, default, taxiLeg: true) is not
+                        { DetailedGround: true } || reader.Statistics.Decodes <= tiles.Count || reader.Statistics.Builds != 0)
+                    throw new InvalidOperationException("落点扩大检查未通过预制碰撞表面。");
+                var expanded = reader.Statistics;
+                if (navigation.PlanArrival(start, goal, RouteArrival.RadarCoordinate, default, taxiLeg: true) is null ||
+                    reader.Statistics.Decodes != expanded.Decodes || reader.Statistics.Builds != 0)
+                    throw new InvalidOperationException("重复落点检查不应重建或解码。");
+            }
+            try
+            {
+                using var cold = new NavigationMeshCache(folder.FullName);
+                cold.LoadCollision(archive, 0, a, b, false, false, default);
+                throw new InvalidOperationException("预制区块缺失时不应重建或放行。");
+            }
+            catch (InvalidDataException) { }
+            Console.WriteLine($"铁炉堡预制碰撞 {tiles.Count} 块，{reader.Statistics}");
+            foreach (var file in files) File.Move(file + ".hold", file);
+            var id = NavigationMeshCache.Identity(archive);
+            foreach (var (x, y) in tiles)
+            {
+                writer.Get(id, 0, x, y, () => null, default);
+                writer.Get(id + ClientGroundNavigation.DetailedCacheSuffix, 0, x, y, () => null, default);
+            }
+            writer.Pack(archive, 0, [.. tiles.OrderBy(t => t.Y).ThenBy(t => t.X)], new HashSet<(int, int)>(), default);
+            foreach (var file in files) File.Delete(file);
+            using var mapped = new NavigationMeshCache(folder.FullName, preparedOnly: true);
+            Check(mapped.LoadCollision(archive, 0, a, b, false, false, default));
+            var allocated = GC.GetAllocatedBytesForCurrentThread();
+            var shared = mapped.LoadCollision(archive, 0, b, a, false, false, default);
+            var bytes = GC.GetAllocatedBytesForCurrentThread() - allocated;
+            Check(shared);
+            if (mapped.Statistics is not { Builds: 0, Decodes: 0 } || mapped.Statistics.MemoryHits != tiles.Count ||
+                bytes > 128 * 1024)
+                throw new InvalidOperationException($"复用共享区块时额外创建了静态网格。{bytes} bytes, {mapped.Statistics}");
+            Console.WriteLine($"铁炉堡映射 {tiles.Count} 块，复用分配 {bytes} bytes, {mapped.Statistics}");
+        });
+
+        static void Check(CollisionWalkGrid grid)
+        {
+            Walkable(grid, new(-4752.1m,-1143.8m,502.208m), new(-4758.2m,-1133.4m,502.3182m), .5);
+            Walkable(grid, new(-4753.5m,-1138.4m,502.5164m), new(-4737.2m,-1116.1m,502.2126m), .5);
+            Walkable(grid, new(-4820.6m,-1156.6m,502.2114m), new(-4796.5m,-1161m,502.5164m), .5);
+            Walkable(grid, new(-4860m,-1138.3m,502.1792m), new(-4846.1m,-1154m,502.1789m), .5);
+        }
+    }
+
     internal static void ArrivalPriority()
     {
         var grid = Build();
@@ -351,6 +527,38 @@ internal static class CollisionStepTests
         var cache = new NavigationMeshCache(Path.Combine(AppContext.BaseDirectory, "ironforge-test-mesh"));
         using var preview = new DmaHuntNavigation(() => directory, null, new(), cache, log);
         using var walking = new DmaHuntNavigation(() => directory, null, new(), cache, log) { SmoothNavigation = true };
+        var counter = start with { Point = new(-4962.039m, -905.6172m, 503.8383m) };
+        HuntRoutePoint field = new(-5412.270m, -905.905m, 393.31m);
+        var exit = walking.PlanTravelLeg(counter, field, 2.25, default);
+        if (exit is not { SmoothGround: { } exitGround, Waypoints.Count: > 0 } ||
+            PathRecordingBuffer.Distance(exit.Waypoints[^1], field) + (double)exit.FinalReach > 2.25)
+            throw new InvalidOperationException("铁炉堡拍卖行出城路线未抵达挂机点。");
+        var traceExit = exitGround.Open();
+        var priorExit = counter.Point;
+        foreach (var next in exit.Waypoints)
+        {
+            if (traceExit(priorExit, next) is not { } hit || Math.Abs(hit.End.Z - next.Z) > .1m)
+                throw new InvalidOperationException($"出城路线地面不连续 {priorExit} -> {next}");
+            priorExit = next;
+        }
+        Console.WriteLine($"Ironforge exit length={exit.Length:F1} points={exit.Waypoints.Count}");
+        var returnStart = start with { Point = new(-5412.409m, -905.3181m, 392.5973m) };
+        HuntRoutePoint remus = new(-4963.188m, -904.619m, 505.0867m);
+        var inbound = walking.PlanArrival(returnStart, remus, RouteArrival.Auctioneer, default);
+        var displayed = preview.PlanArrival(returnStart, remus, RouteArrival.Auctioneer, default);
+        if (inbound is not { SmoothGround: { } returnGround, Waypoints.Count: > 0 } ||
+            displayed is null || !displayed.Waypoints.SequenceEqual(inbound.Waypoints) ||
+            !RouteArrival.Auctioneer.Contains(inbound.Waypoints[^1], remus))
+            throw new InvalidOperationException("丹莫罗返程预览和行走必须到达雷姆斯交互范围。");
+        var traceReturn = returnGround.Open();
+        var previous = returnStart.Point;
+        foreach (var next in inbound.Waypoints)
+        {
+            if (traceReturn(previous, next) is not { } hit || Math.Abs(hit.End.Z - next.Z) > .1m)
+                throw new InvalidOperationException($"回城地面不连续 {previous} -> {next}");
+            previous = next;
+        }
+        Console.WriteLine($"Ironforge return length={inbound.Length:F1} points={inbound.Waypoints.Count}");
         var quest = RadarAtlas.Reference(0).Marks.Single(m => m.Entry == 7936);
         var plaza = start with { Point = new(-4751.365m, -1051.625m, 502.2126m) };
         foreach (var limit in new[] { RouteArrival.RadarCoordinate, quest.ServiceArrival!.Value })

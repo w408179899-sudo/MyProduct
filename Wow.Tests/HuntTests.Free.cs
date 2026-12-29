@@ -400,10 +400,10 @@ internal static partial class HuntTests
         Check(game.FacedPoints.SequenceEqual([taken.Position!.Value]), "开启抢怪后可以选择已被占用的合格目标");
     }
 
-    private sealed partial class Fake : IHuntMovementPanels
+    private sealed partial class Fake : IHuntMovementReadiness
     {
         internal bool MovementPanelsBlocked;
-        public Task<bool> RetryMovementPanelsAsync(HuntWorld frame, CancellationToken token) =>
+        public Task<bool> PrepareMovementPlanAsync(HuntWorld frame, CancellationToken token) =>
             Task.FromResult(!MovementPanelsBlocked);
     }
 

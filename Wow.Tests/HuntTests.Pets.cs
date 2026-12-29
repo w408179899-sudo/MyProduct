@@ -1154,6 +1154,18 @@ internal static partial class HuntTests
         Check(await game.TryInputAsync(before, HuntInput.SelectEnemy, token, candidate: memory.Monster) &&
             input.Keys.SequenceEqual(["Tab"]), "键位表短读时，已核实的候选仍应发一次固定 Tab。");
         Check(memory.BindingTableReads == 0, "读取角色和发键复核都无需查锁怪键位表。");
+        using (var stop = new CancellationTokenSource())
+        {
+            var repeat = game.TryInputAsync(before, HuntInput.SelectEnemy, stop.Token, candidate: memory.Monster);
+            Check(!repeat.IsCompleted, "同一候选连续 Tab 应先等待。");
+            stop.Cancel();
+            try { await repeat; throw new InvalidOperationException("重复选怪没有取消"); }
+            catch (OperationCanceledException) when (stop.IsCancellationRequested) { }
+        }
+        var retry = game.TryInputAsync(before, HuntInput.SelectEnemy, token, candidate: memory.Monster);
+        memory.SetSelectedTarget(memory.Monster);
+        Check(!await retry && input.Keys.Count == 1, "等待期间已锁定，不再补发 Tab。");
+        memory.SetSelectedTarget(Guid.Empty);
 
         Check(!await game.TryInputAsync(before, HuntInput.SelectEnemy, token, candidate: Guid.NewGuid()),
             "未核实的候选仍不能发键。");

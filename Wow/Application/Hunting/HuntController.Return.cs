@@ -134,11 +134,11 @@ internal sealed partial class HuntController
         foreach (var u in survey.Units)
         {
             if (!u.Aggressive || u.Position is not { } point) continue;
-            var high = u.IsElite || world.PlayerLevel is > 0 && u.Level is > 0 &&
-                u.Level.Value - world.PlayerLevel.Value >= _monsterAvoidance.DangerLevelDifference;
+            var high = _monsterAvoidance.DangerAvoidance && (u.IsElite || world.PlayerLevel is > 0 && u.Level is > 0 &&
+                u.Level.Value - world.PlayerLevel.Value >= _monsterAvoidance.DangerLevelDifference);
             var priority = high ? 3 : groups.Contains(u.Id) ? 2 : 1;
             var radius = _monsterAvoidance.LowAggressorRadius;
-            if (priority >= 2) radius = Math.Max(radius, _monsterAvoidance.GroupRadius);
+            if (_monsterAvoidance.GroupAvoidance && priority >= 2) radius = Math.Max(radius, _monsterAvoidance.GroupRadius);
             if (high) radius = Math.Max(radius, _monsterAvoidance.DangerRadius);
             result.Add(new(u.Id,new(point,radius,_monsterAvoidance.FloorTolerance,true),priority,u.Level is >0 && world.PlayerLevel is >0 && u.Rank==MonsterRank.Normal));
         }

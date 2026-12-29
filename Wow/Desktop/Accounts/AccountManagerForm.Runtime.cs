@@ -157,7 +157,10 @@ internal sealed partial class AccountManagerForm
         var name = character?.Name ?? account.CharacterName;
         SetValue("role", $"{level} | {CharacterClassName(character?.ClassId)} | {(string.IsNullOrWhiteSpace(name) ? "—" : name)}");
         var pendingSchedule = !worker.Active && _workspace.Schedules.HasPendingWork(account.Id);
-        SetValue("state", pendingSchedule ? UiText.Get("定时任务执行中或等待重试") : FormatActivity(worker, DateTimeOffset.UtcNow));
+        var state = pendingSchedule ? UiText.Get("定时任务执行中或等待重试") : FormatActivity(worker, DateTimeOffset.UtcNow);
+        SetValue("state", state);
+        if (_radarWindows.TryGetValue(account.Id, out var radar)) radar.UpdateAccountState(state);
+        if (settings is { IsDisposed: false }) settings.UpdateRadarState(state);
         SetValue(WalletColumn, character?.WalletCopper is { } copper
             ? UiText.Format("{0}金{1}银{2}铜", copper / 10000, copper / 100 % 100, copper % 100)
             : "—");
@@ -192,7 +195,7 @@ internal sealed partial class AccountManagerForm
         return string.Create(CultureInfo.InvariantCulture, $"{(long)duration.TotalHours:00}:{duration.Minutes:00}:{duration.Seconds:00}");
     }
 
-    private static string CharacterClassName(byte? classId) => UiText.Get(classId switch
+    internal static string CharacterClassName(byte? classId) => UiText.Get(classId switch
     {
         1 => "战士",
         2 => "圣骑士",

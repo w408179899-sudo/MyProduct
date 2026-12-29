@@ -15,7 +15,7 @@ internal sealed partial class DmaHuntSession
     private readonly HashSet<(Guid Player, uint EntryId)> _lockedLootKinds = [];
     private (BagExpansionCandidate Item, WowSnapshotStamp Stamp, long SentAt)? _pendingOpenItem;
 
-    public async Task<BagExpansionResult> TryExpandBagsAsync(HuntWorld world, CancellationToken token)
+    public async Task<BagExpansionResult> TryExpandBagsAsync(HuntWorld world, CancellationToken token, bool fullBag = false)
     {
         if (_pendingBagExpansion is { } previous && previous.Attempt.Before.Session != world.Session)
             _pendingBagExpansion = null;
@@ -29,7 +29,12 @@ internal sealed partial class DmaHuntSession
         try
         {
             if (_pendingBagExpansion is null && _pendingOpenItem is null)
-                (discard, automaticLevel) = await FindDiscardAsync(world.Session, world.PlayerLevel, scan).ConfigureAwait(false);
+            {
+                bool deferred;
+                (discard, automaticLevel, deferred) = await FindDiscardAsync(world.Session, world.PlayerLevel, fullBag, scan).ConfigureAwait(false);
+                if (deferred) return BagExpansionResult.Deferred;
+                if (fullBag && discard is null) return BagExpansionResult.Finished;
+            }
             var (bags, loot) = discard is null ? await PrepareExpansionAsync().ConfigureAwait(false) :
                 (Array.Empty<BagExpansionCandidate>(), Array.Empty<BagExpansionCandidate>());
             if (bags is null || loot is null) return BagExpansionResult.Deferred;
@@ -50,9 +55,24 @@ internal sealed partial class DmaHuntSession
 
             if (discard is not null)
             {
-                var confirmed = await DiscardAsync(world.Session, DiscardRules, discard, ui, scan, automaticLevel).ConfigureAwait(false);
-                return confirmed || _discardSubmitted.Contains(discard.Id)
-                    ? BagExpansionResult.Sent : BagExpansionResult.Deferred;
+                // Keep this window only for the original batch. Recheck each item after its predecessor disappears.
+                while (true)
+                {
+                    var confirmed = await DiscardAsync(world.Session, DiscardRules, discard, ui, scan,
+                        world.PlayerLevel, automaticLevel).ConfigureAwait(false);
+                    sent |= _discardSubmitted.Contains(discard.Id);
+                    if (!confirmed || !_discardBatch.HasMore) break;
+
+                    budget.CancelAfter(TimeSpan.FromSeconds(8));
+                    var next = await FindDiscardAsync(world.Session, world.PlayerLevel, fullBag, scan,
+                        continueBatch: true).ConfigureAwait(false);
+                    if (next.Item is null) break;
+                    ui = await snapshots.TryReadBagUiAsync(world.Session, scan).ConfigureAwait(false);
+                    if (ui is not { Blocked: false, Bags.Length: > 0 } || ui.Session != world.Session) break;
+                    discard = next.Item;
+                    automaticLevel = next.AutomaticLevel;
+                }
+                return sent ? BagExpansionResult.Sent : BagExpansionResult.Deferred;
             }
 
             var incomplete = false;
@@ -109,7 +129,7 @@ internal sealed partial class DmaHuntSession
         }
         catch (MouseMovementTimeoutException)
         {
-            return BagExpansionResult.Deferred;
+            return sent ? BagExpansionResult.Sent : BagExpansionResult.Deferred;
         }
         finally
         {

@@ -3,7 +3,9 @@ using Wow.Core.Accounts;
 
 namespace Wow.Core.Paths;
 
-internal sealed record RadarUnits(DateTimeOffset CapturedAt, NearbyMonster[] Monsters, HuntRoutePoint[] EnemyPlayers);
+internal sealed record RadarPlayer(Guid Id, HuntRoutePoint Position, bool Enemy, byte? ClassId);
+
+internal sealed record RadarUnits(DateTimeOffset CapturedAt, NearbyMonster[] Monsters, RadarPlayer[] Players);
 
 internal sealed record RoutePosition(uint MapId, HuntRoutePoint Point, DateTimeOffset CapturedAt)
 {

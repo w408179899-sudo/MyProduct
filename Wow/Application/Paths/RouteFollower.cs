@@ -17,7 +17,9 @@ internal sealed partial class RouteFollower(
     RouteDragOptions? dragOptions = null,
     RouteCameraInputState? cameraInput = null,
     IAppLogger? logger = null, Action? onCameraInput = null, Action? onRouteTurn = null,
-    Func<HuntRoutePoint, double, CancellationToken, Task>? randomJump = null, HuntActionEngine? actions = null)
+    Func<HuntRoutePoint, double, CancellationToken, Task>? randomJump = null, HuntActionEngine? actions = null,
+    Func<CancellationToken, Task<RouteFollowPose>>? readTurnFeedback = null,
+    Func<CancellationToken, ValueTask>? checkSafety = null)
 {
     private TimeSpan PollInterval => TimeSpan.FromMilliseconds(_drag.PathPollMs);
     private static readonly TimeSpan StuckTime = TimeSpan.FromMilliseconds(2500);
@@ -33,7 +35,6 @@ internal sealed partial class RouteFollower(
         var refreshRoute = request.RefreshRoute;
         var activeWalk = request;
         var retreating = false;
-        var slowReads = 0;
         long? waitingSince = null;
         // Combat owns the target and its replans. A replacement can change both the mesh
         // and the movement type, including a return to straight pursuit with no mesh.
@@ -110,6 +111,7 @@ internal sealed partial class RouteFollower(
                 var jumpsWithoutProgress = 0;
                 var checkedStop = false;
                 var turnBatches = 0;
+                var pausesWithoutProgress = 0;
                 HuntRoutePoint? previousForwardPoint = null;
                 var crossedDuringAdjustment = false;
                 var finalPoint = !loop && index == points.Length - 1;
@@ -381,7 +383,7 @@ internal sealed partial class RouteFollower(
                             // Let the game acquire the drag and recheck the target before
                             // sending a large turn on a newly pressed right button.
                             await DelayMs(combatTurn ? 50 : 95, token).ConfigureAwait(false);
-                            pose = await ReadTurnPoseAsync(map, token).ConfigureAwait(false);
+                            pose = await ReadTurnStartAsync(map, token).ConfigureAwait(false);
                             continue;
                         }
                         if (turnInPlace)
@@ -394,28 +396,23 @@ internal sealed partial class RouteFollower(
                             var pitch = quickTurn && Math.Abs(errors.Pitch) > _drag.PitchTolerance
                                 ? Math.Clamp(errors.Pitch, -30, 30) : 0;
                             await SteerAsync(Math.Clamp(errors.Yaw, -75, 75), token, pitch).ConfigureAwait(false);
-                            onRouteTurn?.Invoke();
-                            // The first game frame can include only part of a multi-report drag.
-                            // Wait for feedback, never replay the batch on an unchanged heading.
                             await DelayMs(42, token).ConfigureAwait(false);
-                            pose = await ReadTurnPoseAsync(map, token).ConfigureAwait(false);
-                            var observed = ShortestYaw(pose.Camera.Yaw - before.Yaw);
-                            for (var retry = 0; retry < 2 && (Math.Abs(observed) < .2 ||
-                                    pose.Camera.CapturedAt <= before.CapturedAt); retry++)
+                            double observed;
+                            try { pose = await ReadQuickTurnFeedbackAsync(before, map, token).ConfigureAwait(false); }
+                            finally
                             {
-                                await DelayMs(22, token).ConfigureAwait(false);
-                                pose = await ReadTurnPoseAsync(map, token).ConfigureAwait(false);
+                                // Count a dispatched batch exactly once even if confirmation failed.
+                                var fresh = pose.Camera.CapturedAt > before.CapturedAt;
                                 observed = ShortestYaw(pose.Camera.Yaw - before.Yaw);
+                                logger?.Info(quickTurn ? "route.smooth.approach_turn" : "route.smooth.escape_turn", new Dictionary<string, object?>
+                                {
+                                    ["pass"] = turnBatches, ["requestedYaw"] = errors.Yaw, ["observedYaw"] = fresh ? observed : null,
+                                    ["requestedPitch"] = pitch, ["observedPitch"] = fresh ? pose.Camera.PitchDown - before.PitchDown : null,
+                                    ["elapsedMs"] = _clock.GetElapsedTime(turnStarted).TotalMilliseconds, ["fresh"] = fresh
+                                });
                             }
-                            logger?.Info(quickTurn ? "route.smooth.approach_turn" : "route.smooth.escape_turn", new Dictionary<string, object?>
-                            {
-                                ["pass"] = turnBatches, ["requestedYaw"] = errors.Yaw, ["observedYaw"] = observed,
-                                ["requestedPitch"] = pitch, ["observedPitch"] = pose.Camera.PitchDown - before.PitchDown,
-                                ["elapsedMs"] = _clock.GetElapsedTime(turnStarted).TotalMilliseconds,
-                                ["fresh"] = pose.Camera.CapturedAt > before.CapturedAt
-                            });
-                            if (pose.Camera.CapturedAt <= before.CapturedAt) throw new CameraFeedbackTimeoutException();
                             if (Math.Abs(observed) < .2 || observed * errors.Yaw < 0) throw new RouteHazardException();
+                            onRouteTurn?.Invoke();
                             continue;
                         }
                         if (align)
@@ -449,6 +446,7 @@ internal sealed partial class RouteFollower(
                             continue;
                         if (_cameraInput.UseMiddleMouse && _cameraInput.RightDown)
                             await ReleaseRightAsync(token).ConfigureAwait(false);
+                        await CheckSafetyAsync(token).ConfigureAwait(false);
                         _forward = true;
                         lastReadStarted = null;
                         if (_cameraInput.UseMiddleMouse)
@@ -493,10 +491,19 @@ internal sealed partial class RouteFollower(
                         {
                             var movingTolerance = chaseAngle.HasValue ? request.CombatYawTolerance : _drag.MovingYawTolerance;
                             if (combatTurn) movingTolerance = Math.Min(movingTolerance, 4);
-                            (pose, crossedDuringAdjustment) = await TraceTurnAsync("moving", target,
-                                () => AdjustWhileMovingAsync(pose, target, reach, map, precise, checkHeight, restartAngle,
-                                    movingTolerance, token, combatTurn ? request.MovingTarget : null), _ => true, pose)
-                                .ConfigureAwait(false);
+                            var adjusting = _clock.GetTimestamp();
+                            try
+                            {
+                                (pose, crossedDuringAdjustment) = await TraceTurnAsync("moving", target,
+                                    () => AdjustWhileMovingAsync(pose, target, reach, map, precise, checkHeight, restartAngle,
+                                        movingTolerance, token, combatTurn ? request.MovingTarget : null), _ => true, pose)
+                                    .ConfigureAwait(false);
+                            }
+                            catch (CameraFeedbackTimeoutException) when (CanRetryFeedback)
+                            {
+                                await PauseForFeedbackAsync(adjusting).ConfigureAwait(false);
+                                continue;
+                            }
                             if (combatTurn && request.MovingTarget?.Invoke() is { } movedAim && movedAim != target) continue;
                             current = pose.Position.Point;
                             var remaining = Distance(current, target);
@@ -510,6 +517,7 @@ internal sealed partial class RouteFollower(
                         var now = _clock.GetTimestamp();
                         if (Distance(current, progressPoint) >= 0.5)
                         {
+                            pausesWithoutProgress = 0;
                             progressPoint = current;
                             lastProgress = now;
                             jumpsWithoutProgress = 0;
@@ -547,7 +555,13 @@ internal sealed partial class RouteFollower(
                             ? Math.Clamp((_clock.GetUtcNow() - pose.Position.CapturedAt).TotalMilliseconds,
                                 0, _clock.GetElapsedTime(prior, beforeRead).TotalMilliseconds) : 0;
                         lastReadStarted = beforeRead;
-                        pose = await ReadGuardedWalkAsync(token, poll, brake, window, (int)age).ConfigureAwait(false);
+                        try { pose = await ReadGuardedWalkAsync(token, poll, brake, window, (int)age).ConfigureAwait(false); }
+                        catch (CameraFeedbackTimeoutException) when (CanRetryFeedback)
+                        {
+                            // ReadGuardedWalkAsync has disarmed the brake and joined any key-up.
+                            await PauseForFeedbackAsync(beforeRead).ConfigureAwait(false);
+                            continue;
+                        }
                         if (!_forward)
                         {
                             // Discard the late result and any pre-brake background route.
@@ -566,15 +580,38 @@ internal sealed partial class RouteFollower(
                             // A combat callback can select or cast. Let the owner obtain a new
                             // world state before deciding whether pursuit is still appropriate.
                             if (pursuit) throw new RouteHazardException();
-                            if (++slowReads > 2 || request.ObstacleScan is not { } scan) throw new RouteHazardException();
+                            // A successful stationary rescan restores this route, even after repeated brakes.
+                            if (request.ObstacleScan is not { } scan) throw new RouteHazardException();
                             pose = await AwaitStationaryScanAsync(map, pose, scan, token).ConfigureAwait(false);
                         }
                     }
                     else
                     {
                         await Delay(poll, token).ConfigureAwait(false);
-                        pose = await read(token).ConfigureAwait(false);
+                        var beforeRead = _clock.GetTimestamp();
+                        try { pose = await read(token).ConfigureAwait(false); }
+                        catch (CameraFeedbackTimeoutException) when (CanRetryFeedback)
+                        {
+                            await PauseForFeedbackAsync(beforeRead).ConfigureAwait(false);
+                        }
                     }
+                }
+
+                async Task PauseForFeedbackAsync(long started)
+                {
+                    token.ThrowIfCancellationRequested();
+                    if (++pausesWithoutProgress > MaxFeedbackRetries) throw new CameraFeedbackTimeoutException();
+                    var scan = request.ObstacleScan?.Invoke();
+                    pose = await RecoverWalkPoseAsync(pose.Camera, map, token).ConfigureAwait(false);
+                    detour?.Invalidate();
+                    steering?.Stopped();
+                    previousForwardPoint = null;
+                    crossedDuringAdjustment = false;
+                    if (scan.HasValue && request.ObstacleScan is { } latest && latest() == scan)
+                        pose = await AwaitStationaryScanAsync(map, pose, latest, token).ConfigureAwait(false);
+                    lastAdvance += _clock.GetTimestamp() - started;
+                    logger?.Info("route.camera.resumed", new Dictionary<string, object?>
+                        { ["waypoint"] = index + 1, ["elapsedMs"] = _clock.GetElapsedTime(started).TotalMilliseconds });
                 }
 
                 RouteWalkBlockedException Blocked(string reason, string message, long lastProgressAt)
@@ -657,7 +694,11 @@ internal sealed partial class RouteFollower(
         finally
         {
             detour?.Dispose();
-            try { await ReleaseAsync(refreshRoute is null && groundSteering is null ? null : "route_exit").ConfigureAwait(false); }
+            try
+            {
+                await ReleaseAsync(refreshRoute is null && groundSteering is null ? null : "route_exit",
+                    forceRightUp: failure is CameraFeedbackTimeoutException).ConfigureAwait(false);
+            }
             catch (Exception releaseError) when (failure is not null)
             {
                 throw new InvalidOperationException("路径执行中断，且未能确认按键已释放。", new AggregateException(failure, releaseError));
@@ -724,9 +765,13 @@ internal sealed partial class RouteFollower(
             {
                 pose = await ReadTurnPoseAsync(map, token).ConfigureAwait(false);
                 if (precise && CrossedArrivalRadius(before.Position.Point, pose.Position.Point, target, reach, checkHeight)) return true;
-                if (pose.Camera.CapturedAt != before.Camera.CapturedAt ||
+                if (pose.Camera.CapturedAt > before.Camera.CapturedAt ||
                     Reached(pose.Position.Point, target, Distance(pose.Position.Point, target), reach, checkHeight)) break;
-                if (_clock.GetElapsedTime(started).TotalMilliseconds >= _drag.AdjustPollWaitMs) break;
+                if (_clock.GetElapsedTime(started).TotalMilliseconds >= _drag.AdjustPollWaitMs)
+                {
+                    if (CanRetryFeedback) throw new CameraFeedbackTimeoutException();
+                    break;
+                }
                 await DelayMs(1, token).ConfigureAwait(false);
             } while (true);
             return false;

@@ -6,6 +6,7 @@ namespace Wow.Core.Hunting;
 internal static class HuntReviveArea
 {
     internal static bool CanLand(HuntWorld ghost, HuntRevivalSurvey? survey, MonsterAvoidanceSettings settings) =>
+        !settings.ReviveAvoidance ||
         survey is not null && survey.Session == ghost.Session && Clearance(ghost.Position.Point, survey, settings) > 0;
 
     internal static double Clearance(HuntRoutePoint point, HuntRevivalSurvey survey, MonsterAvoidanceSettings settings)

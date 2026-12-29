@@ -26,17 +26,37 @@ internal sealed record RadarPolygon(long Reference, int Component, HuntRoutePoin
     public byte[] Triangles { get; init; } = [];
 }
 internal sealed record RadarScene(uint MapId, RadarPolygon[] Polygons, RadarWall[] Collision,
-    RadarDoorCandidate[] Candidates, HuntRoutePoint[] Route, bool Reached);
+    RadarDoorCandidate[] Candidates, HuntRoutePoint[] Route, bool Reached)
+{
+    // The far view is a display-only downsample. Never use it to pick a walkable height.
+    [System.Text.Json.Serialization.JsonIgnore]
+    public RadarMapImage? Overview { get; init; }
+}
+
+[Flags]
+internal enum RadarPixel : byte
+{
+    Terrain = 1, Water = 2, Steep = 4, Ground = 8, OtherFloor = 16, Wall = 32
+}
+
+internal sealed record RadarMapImage(RadarBounds Bounds, int Width, int Height, byte[] Pixels);
 
 internal readonly record struct RadarSceneView(uint MapId, decimal Floor, RadarBounds Bounds, RadarDoor[] Doors)
 {
     internal bool Covers(RadarSceneView view) => MapId == view.MapId && Floor == view.Floor && Bounds.Contains(view.Bounds) &&
+        Bounds.OverviewStep == view.Bounds.OverviewStep &&
         Doors.AsSpan().SequenceEqual(view.Doors);
 }
 
 internal readonly record struct RadarBounds(float MinX, float MinY, float MaxX, float MaxY)
 {
-    private const float MaxSceneSpan = 448;
+    // One detailed view fits comfortably within the Detour budget. Distant views
+    // are still scanned, but use tiles at a bounded resolution instead of a continent-sized mesh.
+    private const float MaxSceneSpan = 896;
+    public int OverviewStep => Math.Max(Width, Height) switch
+    {
+        <= MaxSceneSpan => 0, <= 6144 => 4, <= 12288 => 8, <= 24576 => 16, _ => 32
+    };
     public float Width => MaxX - MinX;
     public float Height => MaxY - MinY;
     public bool CanScanScene => Width is > 0 and <= MaxSceneSpan && Height is > 0 and <= MaxSceneSpan;

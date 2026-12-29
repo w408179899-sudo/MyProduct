@@ -77,10 +77,10 @@ internal sealed partial class HuntController
         var distance = PathRecordingBuffer.Distance(frame.Position.Point, corpse.Point);
         var survey = button == true || distance <= RecoveryUiWatchRange
             ? await ReadReviveSurveyAsync(frame, token).ConfigureAwait(false) : null;
-        if (button == true && (survey is null || HuntReviveArea.CanLand(frame, survey, _monsterAvoidance)))
+        if (button == true && _monsterAvoidance.ReviveAvoidance && survey is null) return;
+        if (button == true && HuntReviveArea.CanLand(frame, survey, _monsterAvoidance))
         {
-            if (survey is not null)
-                await ReclaimAtLandingAsync(frame, token).ConfigureAwait(false);
+            await ReclaimAtLandingAsync(frame, token).ConfigureAwait(false);
             return;
         }
 
@@ -135,7 +135,9 @@ internal sealed partial class HuntController
     }
 
     private Task<HuntRevivalSurvey?> ReadReviveSurveyAsync(HuntWorld frame, CancellationToken token) =>
-        game.ReadRevivalSurveyAsync(frame.Session, token);
+        _monsterAvoidance.ReviveAvoidance
+            ? game.ReadRevivalSurveyAsync(frame.Session, token)
+            : Task.FromResult<HuntRevivalSurvey?>(null);
 
     private async Task ReachCorpseAsync(HuntWorld frame, RoutePosition corpse, HuntRevivalSurvey? hazards, CancellationToken token)
     {

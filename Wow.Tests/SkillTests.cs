@@ -6,6 +6,7 @@ using Wow.Core.Common;
 using Wow.Core.Diagnostics;
 using Wow.Core.Input;
 using Wow.Core.Hunting;
+using Wow.Core.Paths;
 using Wow.Core.Skills;
 using Wow.Desktop.Accounts;
 using Wow.Infrastructure.Vmm;
@@ -686,6 +687,31 @@ internal static class SkillTests
         }
     }
 
+    internal static async Task SkillSwitchRechecksAfterWaitAsync()
+    {
+        var ready = Frame(100);
+        var reader = new FakeReader { Combat = new(ready, true) };
+        var input = new RecordingKeyboard();
+        using var provider = new WowSkillSnapshotProvider(reader, NoOpAppLogger.Instance, input);
+        Check(await provider.TryCastAsync(ready, 3044, default) is not null);
+        using var stop = new CancellationTokenSource();
+        var cancelled = provider.TryCastAsync(ready, 1978, stop.Token);
+        Check(!cancelled.IsCompleted);
+        stop.Cancel();
+        try { await cancelled; throw new InvalidOperationException("switch did not cancel"); }
+        catch (OperationCanceledException) when (stop.IsCancellationRequested) { }
+
+        Check(await provider.TryCastAsync(ready, 3044, default) is not null);
+        var pending = provider.TryCastAsync(ready, 1978, default);
+        Check(!pending.IsCompleted);
+        reader.Combat = new(ready with { Target = Guid.NewGuid(), GameTick = 101 }, true);
+        Check((await provider.ReadAsync(default)).Target != ready.Target && !pending.IsCompleted);
+        Check(await pending is null && input.Keys.SequenceEqual(["D2", "D2"]));
+        var current = reader.Combat.Value;
+        Check(await provider.TryCastAsync(current, 1978, default) is not null);
+        Check(input.Keys.SequenceEqual(["D2", "D2", "D3"]));
+    }
+
     internal static async Task RangedPriorityYieldsOnUnavailableAsync()
     {
         var clock = new TestClock();
@@ -977,6 +1003,33 @@ internal static class SkillTests
         reader.Combat=Sample(false,40);
         var far=await provider.ReadAsync(default);
         Check(far.OpeningKey(2764) is null && far.OpeningSkills![2764].ApproachRange>0 && far.HunterRange is null);
+    }
+
+    internal static async Task ThrowStationaryAsync()
+    {
+        var frame = Frame(100) with
+        {
+            OpeningSkills = ImmutableDictionary<uint,OpeningSkillStatus>.Empty.Add(2764, new("D4", SkillReadiness.Ready))
+        };
+        foreach (var scenario in new[] { "moving", "short", "session", "target", "stopped" })
+        {
+            var reader = new FakeReader { Combat = new(frame, true) };
+            var keyboard = new RecordingKeyboard();
+            using var provider = new WowSkillSnapshotProvider(reader, NoOpAppLogger.Instance, keyboard);
+            var expected = await provider.ReadAsync(default);
+            var samples = 0;
+            reader.PositionRead = () =>
+            {
+                var second = ++samples == 2;
+                if (second && scenario == "target") reader.Combat = new(frame with { Target = Guid.NewGuid() }, true);
+                if (scenario == "session") reader.Scope = Game with { ProcessId = Game.ProcessId + 1 };
+                return new(new(Game.Map, new(second && scenario == "moving" ? .7m : 0, 0, 0), DateTimeOffset.UtcNow),
+                    !(second && scenario == "short"));
+            };
+            var sent = await provider.TryCastAsync(expected, 2764, default, opening: true);
+            Check((sent != null) == (scenario == "stopped") && keyboard.Keys.Count == (scenario == "stopped" ? 1 : 0),
+                "投掷停步复核 " + scenario);
+        }
     }
 
     internal static async Task ThrowVetoUsesPublicationAsync()
@@ -1559,8 +1612,11 @@ internal static class SkillTests
         Check(keyboard.Keys.SequenceEqual(["D7", "D7", "D7", "D7"]));
     }
 
-    private sealed class FakeReader : IWowSkillObservationSource
+    private sealed class FakeReader : IWowSkillObservationSource, IWowPositionObservationSource
     {
+        internal Func<SkillObservation<RoutePosition>>? PositionRead;
+        public SkillObservation<RoutePosition> ObservePosition(SkillGameSession session, CancellationToken token) =>
+            PositionRead?.Invoke() ?? new(new(session.Map, default, DateTimeOffset.UtcNow), true);
         public SkillGameSession? Scope = Game;
         public bool Error;
         public SkillObservation<SkillCombatFrame> Combat = null!;

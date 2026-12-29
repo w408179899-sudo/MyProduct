@@ -1,12 +1,42 @@
 using System.Collections.Immutable;
 using System.Numerics;
 using Wow.Core.Accounts;
+using Wow.Core.Hunting;
 using Wow.Core.Input;
 using Wow.Core.Skills;
 using static System.Buffers.Binary.BinaryPrimitives;
 using static Wow.Infrastructure.Vmm.WowSkillMemory;
 
 namespace Wow.Infrastructure.Vmm;
+
+internal sealed class ScanDevice(Action<Action> execute)
+{
+    // Even the optimistic whole-table pass must yield between bounded reads.
+    internal Func<ulong, uint, uint, byte[]?> Bounded(Func<ulong, uint, uint, byte[]?> read) =>
+        (address, size, flags) =>
+        {
+            const uint block = 64 * 1024;
+            if (size <= block) return Read(() => read(address, size, flags));
+            var bytes = new byte[size];
+            for (uint offset = 0; offset < size; offset += block)
+            {
+                var length = Math.Min(block, size - offset);
+                var part = Read(() => read(address + offset, length, flags));
+                if (part is null || part.Length != length)
+                    throw new WowDmaShortReadException("怪物扫描分块读取不完整。", address + offset,
+                        (int)length, flags != 0 ? part?.Length : null, flags == 0 ? part?.Length : null);
+                part.CopyTo(bytes, (int)offset);
+            }
+            return bytes;
+        };
+
+    internal T Read<T>(Func<T> read)
+    {
+        T result = default!;
+        execute(() => result = read());
+        return result;
+    }
+}
 
 internal sealed record NearbyPlayers(SkillGameSession Session, ImmutableDictionary<Guid, float> Distances)
 {
@@ -17,12 +47,27 @@ internal sealed record NearbyPlayers(SkillGameSession Session, ImmutableDictiona
 internal interface IWowPlayerSource
 {
     SkillObservation<NearbyPlayers> ObservePlayers(SkillGameSession session, CancellationToken token);
+
+    // Prepared under the device lease. The returned scan owns its traversal state and
+    // must use access for every device read. In-memory sources have no device.
+    Func<SkillObservation<NearbyPlayers>> PreparePlayerScan(SkillGameSession session, CancellationToken token,
+        Func<Func<byte[]>, byte[]> access) => () => ObservePlayers(session, token);
 }
 
 internal sealed partial class WowSkillReader : IWowPlayerSource
 {
     public SkillObservation<NearbyPlayers> ObservePlayers(SkillGameSession session, CancellationToken token) =>
         _units.ReadPlayers(session, token);
+
+    public Func<SkillObservation<NearbyPlayers>> PreparePlayerScan(SkillGameSession session, CancellationToken token,
+        Func<Func<byte[]>, byte[]> access)
+    {
+        var memory = _memory;
+        var units = new WowSkillUnits(new WowSkillMemory(session.Module, memory.Layout,
+            (address, length) => access(() => memory.Read(address, length)),
+            (address, length) => access(() => memory.ReadUncached(address, length))));
+        return () => units.ReadPlayers(session, token);
+    }
 }
 
 internal sealed partial class WowSkillUnits
@@ -30,12 +75,29 @@ internal sealed partial class WowSkillUnits
     internal SkillObservation<NearbyPlayers> ReadPlayers(SkillGameSession session, CancellationToken token)
     {
         var manager = Pointer(memory.Relative(memory.Layout.World.ObjectManagerRva, 8));
-        var player = Resolve(ref _player, manager, 0x60, session.Player, token);
-        var origin = Position(player);
         var header = memory.ReadUncached(manager + 0x60, 16);
         var count = BoundedCount(ReadUInt64LittleEndian(header), 524288);
         var address = Pointer(header.AsSpan(8));
-        var rows = memory.ReadUncached(address, count * 32);
+        const int batch = 64 * 1024;
+        var rows = new byte[count * 32];
+        var local = -1;
+        for (var offset = 0; offset < rows.Length; offset += batch)
+        {
+            token.ThrowIfCancellationRequested();
+            var length = Math.Min(batch, rows.Length - offset);
+            memory.ReadUncached(address + (uint)offset, length).CopyTo(rows, offset);
+            // Resolve() on a fresh units reader would fetch this entire table again in one device read.
+            for (var slot = offset; slot < offset + length; slot += 32)
+            {
+                if (new Guid(rows.AsSpan(slot, 16)) != session.Player) continue;
+                Require(local < 0, "玩家表出现重复的本地角色。");
+                local = slot;
+            }
+        }
+        Require(local >= 0, "玩家表未包含本地角色。");
+        var player = ResolveEntity(manager, session.Player, rows.AsSpan(local, 32));
+        Require(Valid(player), "本地角色身份已变化。");
+        var origin = Position(player);
         var result = ImmutableDictionary.CreateBuilder<Guid, float>();
         var positions = ImmutableDictionary.CreateBuilder<Guid, HuntRoutePoint>();
         var seen = new HashSet<Guid>();
@@ -64,6 +126,7 @@ internal sealed partial class WowSkillUnits
             catch (Exception error) when (IsReadIssue(error)) { complete = false; }
         }
         Require(seen.Contains(session.Player) && Valid(player) &&
+            rows.AsSpan(local, 32).SequenceEqual(memory.ReadUncached(address + (uint)local, 32)) &&
             memory.ReadUncached(manager + 0x60, 16).AsSpan().SequenceEqual(header), "玩家表已变化。");
         return new(new(session, result.ToImmutable()) { Positions = positions.ToImmutable() }, complete);
     }
@@ -79,6 +142,78 @@ internal sealed partial class WowSkillSnapshotProvider
         });
 
     internal Task<NearbyPlayers> ReadPlayersAsync(CancellationToken token) => ReadAsync(Players, token);
+
+    private PublishedWowSnapshot<NearbyPlayers>? _lastPlayers;
+    private readonly Dictionary<object, TaskCompletionSource> _activeScans = new();
+    private sealed class ScanInvalidatedException : Exception;
+
+    // The channel lease spans the entire scan. Only individual native reads and
+    // publication need the device. A logout recheck still owns it end to end.
+    private SkillObservation<T>? Scan<T>(Channel<T> channel, SkillGameSession session, CancellationToken token,
+        Func<ScanDevice, Func<SkillObservation<T>>> prepare) where T : class
+    {
+        if (_activeScans.ContainsKey(channel)) return null;
+        var generation = _publicationGeneration;
+        var previous = GetPublication(channel);
+        var trace = _deviceRead;
+        var collect = prepare(new ScanDevice(Access));
+        var done = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        _activeScans.Add(channel, done);
+        _deviceRead = null;
+        _gate.Release();
+        SkillObservation<T> result;
+        try { result = collect(); }
+        catch (ScanInvalidatedException) { return null; }
+        finally
+        {
+            // Restore the outer lease even on cancellation or a failed native read.
+            _gate.Wait();
+            _deviceRead = trace;
+            _activeScans.Remove(channel);
+            done.TrySetResult();
+        }
+        return Current() ? result : null;
+
+        bool Current() => generation == _publicationGeneration && _session == session &&
+            ReferenceEquals(previous, GetPublication(channel));
+
+        void Access(Action read)
+        {
+            _gate.Wait(token);
+            try
+            {
+                _deviceRead = trace;
+                token.ThrowIfCancellationRequested();
+                if (!Current()) throw new ScanInvalidatedException();
+                read();
+            }
+            finally
+            {
+                _deviceRead = null;
+                _gate.Release();
+            }
+        }
+    }
+
+    internal async Task RefreshMovementPlayersAsync(SkillGameSession session, CancellationToken token)
+    {
+        // Background refreshes must not count against the hunt step's foreground wait budget.
+        _waitScope.Value = null;
+        while (true)
+        {
+            await Task.Delay(300, token).ConfigureAwait(false);
+            try
+            {
+                if (await ReadPublishedAsync(Players, token, expectedSession: session, forHunt: true)
+                        .ConfigureAwait(false) is null) return;
+            }
+            catch (HuntSnapshotTimeoutException error) when (error.Channel == Players.Name)
+            {
+                token.ThrowIfCancellationRequested();
+                // Retain the last published roster until the next successful refresh.
+            }
+        }
+    }
 
     internal async Task<bool> CanLogoutAsync(SkillGameSession actor, CancellationToken token)
     {

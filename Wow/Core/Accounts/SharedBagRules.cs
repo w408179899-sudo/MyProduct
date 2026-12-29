@@ -15,6 +15,13 @@ internal static class SharedBagRules
         return settings with { Maintenance = maintenance with { BagFilter = lists with
         {
             SellWhiteEquipment = local.SellWhiteEquipment,
+            DiscardMinLevel = local.DiscardMinLevel,
+            DiscardMinLevelEnabled = local.DiscardMinLevelEnabled,
+            AllAuction = local.AllAuction,
+            PoorPercent = local.PoorPercent,
+            CommonPercent = local.CommonPercent,
+            UncommonPercent = local.UncommonPercent,
+            AutoDiscardPoor = local.AutoDiscardPoor,
             SellGreenEquipment = local.SellGreenEquipment
         } } };
     }

@@ -17,8 +17,8 @@ internal sealed record NavigationWarmHint(string Directory, RoutePosition Positi
 internal readonly record struct NavigationCacheStatistics(long MemoryHits, long DiskHits, long Builds,
     long Decodes, long SharedWaits, long StorageErrors);
 
-internal sealed class NavigationMeshCache(string root, string? bundledRoot = null, int memoryTileLimit = 384,
-    bool requireStorage = false, string? profileRoot = null)
+internal sealed partial class NavigationMeshCache(string root, string? bundledRoot = null, int memoryTileLimit = 384,
+    bool requireStorage = false, string? profileRoot = null, bool preparedOnly = false) : IDisposable
 {
     // Bump when collision interpretation, voxel settings or the cache record format changes.
     private const string Revision = "recast-2026.3.1-v1";
@@ -37,7 +37,9 @@ internal sealed class NavigationMeshCache(string root, string? bundledRoot = nul
     // Account-specific warm-up hints stay in the profile that recorded them.
     public static NavigationMeshCache ForRuntime(WowDataPaths paths, string installRoot, string? sharedRoot = null) =>
         new(sharedRoot ?? WowDataPaths.Current.NavigationCache, Path.Combine(installRoot, "navigation-mesh"),
-            profileRoot: paths.NavigationCache);
+            profileRoot: paths.NavigationCache, preparedOnly: true);
+
+    internal bool PreparedOnly => preparedOnly;
 
     public NavigationCacheStatistics Statistics => new(Interlocked.Read(ref _memoryHits), Interlocked.Read(ref _diskHits),
         Interlocked.Read(ref _builds), Interlocked.Read(ref _decodes), Interlocked.Read(ref _sharedWaits),
@@ -51,6 +53,15 @@ internal sealed class NavigationMeshCache(string root, string? bundledRoot = nul
     };
 
     // Optional refinements during pursuit may use a warmed tile, never start a load.
+    internal DtNavMeshCreateParams? GetResidentDetail(IWowNavigationArchive archive, uint map, int x, int z)
+    {
+        var identity = Identity(archive) + ClientGroundNavigation.DetailedCacheSuffix;
+        var owner = SourceMap(archive, map, x, z);
+        if (SharedTileFor(archive, map, x, z, SharedLayer.Detailed, residentOnly: true) is { } block)
+            return QueryParameters(block, new TileKey(identity, owner, x, z));
+        return GetResident(identity, owner, x, z);
+    }
+
     internal DtNavMeshCreateParams? GetResident(string identity, uint map, int x, int z) =>
         Copy(ReadMemory(new TileKey(identity, map, x, z))?.Parameters);
 
@@ -113,6 +124,21 @@ internal sealed class NavigationMeshCache(string root, string? bundledRoot = nul
         yield return TilePath(root, old);
         if (localProfile) yield return TilePath(profileRoot!, old);
         if (bundledRoot is not null) yield return TilePath(bundledRoot, old);
+    }
+
+    internal IDisposable LockPreparation(string path, CancellationToken token)
+    {
+        var mutex = AcquireTile(path, token) ?? throw new IOException("无法锁定待预生成的区块。");
+        return new Lease(mutex);
+    }
+
+    private sealed class Lease(Mutex mutex) : IDisposable
+    {
+        public void Dispose()
+        {
+            mutex.ReleaseMutex();
+            mutex.Dispose();
+        }
     }
 
     private Mutex? AcquireTile(string path, CancellationToken token)
@@ -236,7 +262,7 @@ internal sealed class NavigationMeshCache(string root, string? bundledRoot = nul
         catch (Exception error) when (error is IOException or InvalidDataException or UnauthorizedAccessException) { return false; }
     }
 
-    private static void WriteAtomically(string path, byte[] bytes)
+    internal static void WriteAtomically(string path, byte[] bytes)
     {
         Directory.CreateDirectory(Path.GetDirectoryName(path)!);
         var temporary = path + "." + Guid.NewGuid().ToString("N") + ".tmp";
@@ -290,7 +316,12 @@ internal sealed class NavigationMeshCache(string root, string? bundledRoot = nul
     private static DtNavMeshCreateParams? Decode(byte[] bytes, TileKey key)
     {
         using var stream = new MemoryStream(bytes, 0, bytes.Length - 32, writable: false);
-        using var reader = new BinaryReader(stream);
+        return Decode(stream, key);
+    }
+
+    private static DtNavMeshCreateParams? Decode(Stream stream, TileKey key)
+    {
+        using var reader = new BinaryReader(stream, Encoding.UTF8, leaveOpen: true);
         if (reader.ReadUInt32() != Magic || reader.ReadUInt32() != key.Map ||
             reader.ReadInt32() != key.X || reader.ReadInt32() != key.Z)
             throw new InvalidDataException("导航网格缓存区块标识无效。");

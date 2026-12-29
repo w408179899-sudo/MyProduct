@@ -109,6 +109,8 @@ internal static class MonsterSnapshotTests
             new(process, session, [new(first.Id, changed)]),
             new(process, session),
             new(process, session, [new(first.Id, null)]),
+            new(process, session, [new(first.Id, first)], TraversalVerified: true),
+            new(process, session, [new(second.Id, second)], VerifiedRoster: new HashSet<Guid> { second.Id }),
             new(process, Owner: otherMap.Game),
             new(process, otherMap, [], true)
         ]);
@@ -118,6 +120,8 @@ internal static class MonsterSnapshotTests
         Check((await provider.ReadAsync(token)).ToHashSet().SetEquals([first, second]));
         Check((await provider.ReadAsync(token)).ToHashSet().SetEquals([changed, second]));
         Check((await provider.ReadAsync(token)).ToHashSet().SetEquals([changed, second]));
+        Check((await provider.ReadAsync(token)).SequenceEqual([second]));
+        Check((await provider.ReadAsync(token)).SequenceEqual([first]));
         Check((await provider.ReadAsync(token)).SequenceEqual([second]));
         Check((await provider.ReadAsync(token)).Length == 0 && inputs.Count == 0);
     }
@@ -487,14 +491,19 @@ internal static class MonsterSnapshotTests
 
         if (changingStorage)
         {
-            var cache = new WowMonsterFactionTemplates(module, Read);
-            var before = new WowMonsterFactionTable(module, Read, cache);
+            var cache = new WowMonsterFactionTemplates.SessionCache(module);
+            var expired = false;
+            byte[] FirstRead(ulong address, int length) => expired
+                ? throw new InvalidOperationException("第二轮扫描复用了第一轮的设备读取。")
+                : Read(address, length);
+            var before = new WowMonsterFactionTable(module, FirstRead, cache.Open(FirstRead));
             Check(before.AllowsTarget(player, 14) && before.IsHostileToPlayer(player, 14));
             Check(before.AllowsTarget(player, 189) && !before.IsHostileToPlayer(player, 189));
             Check(!before.AllowsTarget(player, 35));
             before.Confirm();
 
-            var next = new WowMonsterFactionTable(module, Read, cache);
+            expired = true;
+            var next = new WowMonsterFactionTable(module, Read, cache.Open(Read));
             Check(next.AllowsTarget(player, 14) && next.IsHostileToPlayer(player, 14));
             next.Confirm();
             Check(indexPrefixReads == 1);
@@ -511,10 +520,11 @@ internal static class MonsterSnapshotTests
             }
             catch (InvalidDataException) { }
 
-            var replaced = new WowMonsterFactionTable(module, Read, cache);
+            var refreshed = cache.Open(Read);
+            var replaced = new WowMonsterFactionTable(module, Read, refreshed);
             Check(replaced.AllowsTarget(player, 14) && !replaced.IsHostileToPlayer(player, 14));
             replaced.Confirm();
-            Check(cache.Template(14).Faction == 7);
+            Check(refreshed.Template(14).Faction == 7);
             return;
         }
 

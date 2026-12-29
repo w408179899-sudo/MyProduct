@@ -121,7 +121,6 @@ internal static partial class ClientGroundNavigation
     internal static SmoothGround? ResidentApproach(IWowNavigationArchive archive, NavigationMeshCache cache,
         CoordinateRoute route, Func<HuntRoutePoint, HuntRoutePoint, bool> passage, CancellationToken token)
     {
-        var key = NavigationMeshCache.Identity(archive) + DetailedCacheSuffix;
         var mesh = NewMesh();
         var covered = new HashSet<(int X, int Z)>();
         var prior = ToMesh(route.Start);
@@ -132,7 +131,7 @@ internal static partial class ClientGroundNavigation
             {
                 token.ThrowIfCancellationRequested();
                 if (!covered.Add(tile)) continue;
-                if (covered.Count > 16 || cache.GetResident(key, route.MapId, tile.X, tile.Z) is not { } parameters ||
+                if (covered.Count > 16 || cache.GetResidentDetail(archive, route.MapId, tile.X, tile.Z) is not { } parameters ||
                     DtNavMeshBuilder.CreateNavMeshData(parameters) is not { } data ||
                     !mesh.AddTile(data, 0, 0, out _).Succeeded()) return null;
             }

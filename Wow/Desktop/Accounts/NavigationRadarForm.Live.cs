@@ -98,7 +98,7 @@ internal sealed partial class NavigationRadarForm
         if (_displayedUnits == units?.CapturedAt) return;
         _displayedUnits = units?.CapturedAt;
         _canvas.Monsters = units?.Monsters ?? [];
-        _canvas.EnemyPlayers = units?.EnemyPlayers ?? [];
+        _canvas.Players = units?.Players ?? [];
         _canvas.Invalidate();
     }
 

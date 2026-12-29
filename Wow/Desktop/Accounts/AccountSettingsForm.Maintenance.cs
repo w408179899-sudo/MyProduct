@@ -13,9 +13,34 @@ internal sealed partial class AccountSettingsForm
     private readonly TextBox _maintenanceRepairNpc = MaintenanceNpcField("maintenanceRepairNpc");
     private readonly TextBox _maintenanceArrowNpc = MaintenanceNpcField("maintenanceArrowNpc");
     private readonly TextBox _maintenanceAuctionNpc = MaintenanceNpcField("maintenanceAuctionNpc");
+    private readonly CheckBox _allAuction = Check(UiText.Get("全拍卖整备模式"), "maintenanceAllAuction");
+    private readonly ComboBox _poorDiscount = AuctionDiscount("Poor");
+    private readonly ComboBox _commonDiscount = AuctionDiscount("Common");
+    private readonly ComboBox _uncommonDiscount = AuctionDiscount("Uncommon");
+
+    private static ComboBox AuctionDiscount(string quality)
+    {
+        var box = new ComboBox { Name = "maintenanceDiscount" + quality, DropDownStyle = ComboBoxStyle.DropDownList, Width = 82 };
+        for (int percent = 100; percent >= 80; percent--)
+            box.Items.Add(UiText.Format("{0} 折", (percent / 10m).ToString("0.0", System.Globalization.CultureInfo.InvariantCulture)));
+        box.SelectedIndex = 1;
+        return box;
+    }
+
+    private void ApplySaleMode()
+    {
+        _sellWhiteEquipment.Enabled = _sellGreenEquipment.Enabled = !_allAuction.Checked;
+        _poorDiscount.Enabled = _commonDiscount.Enabled = _uncommonDiscount.Enabled = _allAuction.Checked;
+    }
+
     private readonly CheckBox _sellWhiteEquipment = Check(UiText.Get("自动出售白色装备"), "maintenanceSellWhiteEquipment");
     private readonly CheckBox _sellGreenEquipment = Check(UiText.Get("自动出售绿色装备"), "maintenanceSellGreenEquipment");
     private BagFilterSettings _bagBaseline = new();
+    private readonly CheckBox _autoDiscardPoor = Check(UiText.Get("4级起自动丢弃灰色物品（单价铜币数 ≤ 角色等级）"), "maintenanceAutoDiscardPoor");
+    private readonly CheckBox _cityBuff = Check(UiText.Get("每"), "maintenanceCityBuffEnabled");
+    private readonly NumericUpDown _cityBuffMinutes = Number("maintenanceCityBuffMinutes", 1, MaintenanceSettings.MaxCityBuffMinutes);
+    private readonly CheckBox _discardMinLevelEnabled = Check(UiText.Get("限制背包丢弃起始等级"), "maintenanceDiscardMinLevelEnabled");
+    private readonly NumericUpDown _discardMinLevel = Number("maintenanceDiscardMinLevel", 1, BagFilterSettings.MaximumDiscardLevel);
     private readonly DataGridView _bagKeep = BagFilterList("maintenanceBagKeep");
     private readonly DataGridView _bagSell = BagFilterList("maintenanceBagSell");
     private readonly DataGridView _bagDiscard = BagFilterList("maintenanceBagDiscard");
@@ -57,6 +82,7 @@ internal sealed partial class AccountSettingsForm
             UiText.Get("在游戏里选中能提供相应服务的 NPC，点对应行的「绑定当前 NPC」，再点「保存账号设置」。同一 NPC 可绑定多项服务。"),
             UiText.Get("猎人在清包或修理时按远程武器补给。枪只买轻弹丸，需装备弹药袋。弓和弩补充箭袋。"),
             UiText.Get("点击「出售并整备」会到同地图的清包商人出售物品，并按商人提供的服务修理和补充弹药。仅在已绑定拍卖师且包内有可按最低价上架的物品时前往拍卖行。固定路线需绑定该城指定拍卖师。")));
+        guide.Text += Environment.NewLine + UiText.Get("全拍卖模式保留修理和补给，停用商人出售。满包先清理，仍满才自动前往拍卖行。拍卖名单按原设置处理，其余灰、白、绿物品按最低单价打折，无报价则保留。");
         if (_maintenanceSchemes is not null)
             guide.Text += Environment.NewLine + UiText.Get("「更新整备」修改共用方案。只保存账号时，整备改动保存为账号自定义。");
         guide.Name = "maintenanceUsage";
@@ -64,8 +90,16 @@ internal sealed partial class AccountSettingsForm
         guide.Margin = new Padding(3, 1, 4, 7);
         var routeHint = UiText.Get("商人 → 按需前往邮箱和拍卖师 → 飞行师（挂机返程）");
         var hint = new Label { AutoSize = true, ForeColor = SettingsPalette.Muted };
+        void UpdateBuff()
+        {
+            _cityBuff.Enabled = _maintenanceEnabled.Checked && _fixedCity.Checked;
+            _cityBuffMinutes.Enabled = _cityBuff.Enabled && _cityBuff.Checked;
+        }
+        _maintenanceEnabled.CheckedChanged += (_, _) => UpdateBuff();
+        _cityBuff.CheckedChanged += (_, _) => UpdateBuff();
         void UpdateCity()
         {
+            UpdateBuff();
             var enabled = _fixedCity.Checked;
             hint.Text = _cityChoice.SelectedIndex == 2
                 ? routeHint + Environment.NewLine + UiText.Get("在铁炉堡，枪找楼下的布雷塔，弓和弩找楼上的斯克米。")
@@ -87,12 +121,22 @@ internal sealed partial class AccountSettingsForm
         _fixedCity.CheckedChanged += (_, _) => UpdateCity();
         _cityHearth.CheckedChanged += (_, _) => UpdateCity();
         UpdateCity();
-        TrackChanges(_fixedCity, _cityChoice, _cityHearth);
-        var controls = new List<Control> { guide, auctioneer, cleanup, repair, arrows,
-            Row(_fixedCity, _cityChoice, _cityHearth), hint, Row(sellNow) };
+        TrackChanges(_fixedCity, _cityChoice, _cityHearth, _cityBuff, _cityBuffMinutes);
+        var controls = new List<Control>
+        {
+            guide, Row(_cityBuff, _cityBuffMinutes, Caption(UiText.Get("分钟回主城飞行师，等两个 Buff 到齐再挂机（需固定整备路线）"))),
+            Row(_discardMinLevelEnabled, _discardMinLevel), Row(_autoDiscardPoor),
+            Row(_allAuction),
+            Row(Caption(UiText.Get("灰色折扣")), _poorDiscount, Caption(UiText.Get("白色折扣")), _commonDiscount),
+            Row(Caption(UiText.Get("绿色折扣")), _uncommonDiscount),
+            auctioneer, cleanup, repair, arrows,
+            Row(_fixedCity, _cityChoice, _cityHearth), hint, Row(sellNow)
+        };
         if (_cloudDraft is null && scanCampNpcs is not null) controls.Add(Row(CreateCampNpcScanButton(scanCampNpcs)));
         var supplies = SettingsLayout.Section(CreateMaintenanceHeading(), controls.ToArray());
         var quality = SettingsLayout.Section(UiText.Get("品质处理"), Row(_sellWhiteEquipment), Row(_sellGreenEquipment));
+        _discardMinLevel.Enabled = _discardMinLevelEnabled.Checked;
+        _discardMinLevelEnabled.CheckedChanged += (_, _) => _discardMinLevel.Enabled = _discardMinLevelEnabled.Checked;
         var bagRules = CreateBagRulesSection();
         if (_cloudDraft is not null)
         {
@@ -118,7 +162,10 @@ internal sealed partial class AccountSettingsForm
             columns.Controls.Add(right, 1, 0);
             _maintenancePage.Controls.Add(columns);
         }
-        TrackChanges(_sellWhiteEquipment, _sellGreenEquipment);
+        _allAuction.CheckedChanged += (_, _) => ApplySaleMode();
+        ApplySaleMode();
+        TrackChanges(_allAuction, _poorDiscount, _commonDiscount, _uncommonDiscount);
+        TrackChanges(_sellWhiteEquipment, _sellGreenEquipment, _discardMinLevelEnabled, _discardMinLevel, _autoDiscardPoor);
 
         void UpdateHunterSettings() => arrows.Enabled = !_fixedCity.Checked;
     }
@@ -201,7 +248,7 @@ internal sealed partial class AccountSettingsForm
             [
                 "请填写物品全名，英文不区分大小写。填「厚皮」只匹配「厚皮」，不会匹配「厚皮帽」。",
                 "同一物品碰上多条规则时，顺序是保留、丢弃、拍卖行、出售。比如「厚皮」同时在保留和出售名单里，就会留在包里。",
-                "「出售」交给商人处理。「丢弃」会在开始挂机和拾取后销毁同名物品，整组一起删除。任务物品也会自动点「是」，可能同时放弃相关任务。"
+                "「出售」交给商人处理。「丢弃」名单和可自动丢弃的灰色物品合计达到每批随机的 3～10 件后整组删除。满包时不等数量。任务物品也会自动点「是」，可能同时放弃相关任务。"
             ],
             Caption(UiText.Get(_cloudDraft is null ? "所有账号共享名单。按物品全名匹配，保留、丢弃和拍卖行优先于出售。" :
                 "每行一个物品全名，精确匹配。保留、丢弃和拍卖行优先于出售。")), selector, editor);
@@ -511,17 +558,22 @@ internal sealed partial class AccountSettingsForm
         Func<MaintenanceSettings, CancellationToken, Task<MerchantSaleResult>>? sellInventory, Action<BagInventory> displayInventory)
     {
         var button = Button(UiText.Get("出售并整备"), "maintenanceSellInventory");
+        void UpdateCaption() => button.Text = UiText.Get(_allAuction.Checked ? "拍卖并整备" : "出售并整备");
+        _allAuction.CheckedChanged += (_, _) => UpdateCaption();
+        UpdateCaption();
         button.Margin = new(12, 3, 0, 3);
-        button.Enabled = sellInventory is not null;
+        void UpdateEnabled() => button.Enabled = sellInventory is not null && _maintenanceEnabled.Checked;
+        _maintenanceEnabled.CheckedChanged += (_, _) => UpdateEnabled();
+        UpdateEnabled();
         button.Click += async (_, _) => await EditSettingsAsync(async () =>
         {
-            if (sellInventory is null) return;
+            if (sellInventory is null || !_maintenanceEnabled.Checked) return;
             using var request = new CancellationTokenSource();
             _manualMaintenanceRequest = request;
             try
             {
                 var settings = CityRoute.Resolve(ReadMaintenanceSettings());
-                _status.Text = UiText.Get("正在前往清包商人并整备…");
+                _status.Text = UiText.Get(settings.BagFilter.AllAuction ? "正在执行全拍卖整备…" : "正在前往清包商人并整备…");
                 var result = await sellInventory(settings, request.Token);
                 if (IsDisposed || Disposing) return;
                 ShowMaintenanceResult(result);
@@ -614,9 +666,19 @@ internal sealed partial class AccountSettingsForm
 
     private void ApplyMaintenanceSettings(MaintenanceSettings settings)
     {
+        _maintenanceEnabled.Checked = settings.Enabled;
+        _cityBuff.Checked = settings.CityBuffEnabled;
+        _cityBuffMinutes.Value = settings.CityBuffMinutes;
         ApplyMaintenanceNpcSettings(FindMaintenanceScheme(settings.SchemeId)?.Npcs.ApplyTo(settings) ?? settings);
+        _allAuction.Checked = settings.BagFilter.AllAuction;
+        _poorDiscount.SelectedIndex = 100 - settings.BagFilter.PoorPercent;
+        _commonDiscount.SelectedIndex = 100 - settings.BagFilter.CommonPercent;
+        _uncommonDiscount.SelectedIndex = 100 - settings.BagFilter.UncommonPercent;
         _sellWhiteEquipment.Checked = settings.BagFilter.SellWhiteEquipment;
         _sellGreenEquipment.Checked = settings.BagFilter.SellGreenEquipment;
+        _discardMinLevel.Value = settings.BagFilter.DiscardMinLevel;
+        _discardMinLevelEnabled.Checked = settings.BagFilter.DiscardMinLevelEnabled;
+        _autoDiscardPoor.Checked = settings.BagFilter.AutoDiscardPoor;
         ApplyBagLists(settings.BagFilter);
     }
 
@@ -680,11 +742,21 @@ internal sealed partial class AccountSettingsForm
         }
         return draft with
         {
+            Enabled = _maintenanceEnabled.Checked,
+            CityBuffEnabled = _cityBuff.Checked,
+            CityBuffMinutes = (int)_cityBuffMinutes.Value,
             SchemeId = MaintenanceNpcSettings.From(draft) == _maintenanceSchemeBaseline ? draft.SchemeId : null,
             BagFilter = new()
             {
+                AllAuction = _allAuction.Checked,
+                PoorPercent = 100 - _poorDiscount.SelectedIndex,
+                CommonPercent = 100 - _commonDiscount.SelectedIndex,
+                UncommonPercent = 100 - _uncommonDiscount.SelectedIndex,
                 SellWhiteEquipment = _sellWhiteEquipment.Checked,
                 SellGreenEquipment = _sellGreenEquipment.Checked,
+                DiscardMinLevel = (int)_discardMinLevel.Value,
+                DiscardMinLevelEnabled = _discardMinLevelEnabled.Checked,
+                AutoDiscardPoor = _autoDiscardPoor.Checked,
                 Keep = ReadBagEntries(_bagKeep),
                 Sell = ReadBagEntries(_bagSell),
                 Discard = ReadBagEntries(_bagDiscard),

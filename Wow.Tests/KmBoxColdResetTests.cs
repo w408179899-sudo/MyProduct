@@ -12,6 +12,9 @@ internal static class KmBoxColdResetTests
     public static Task BoundedNormalTimingAsync()
     {
         Verify(InputTiming.MouseHold, 45, 5);
+        Verify(InputTiming.ExitMouseHold, 110, 15);
+        Verify(InputTiming.ExitEscapeHold, 75, 12.5);
+        Verify(InputTiming.DiscardDragLead, 120, 15);
         Verify(InputTiming.Combat, 85, 20);
         Verify(InputTiming.Care, 105, 25);
         Verify(InputTiming.Tab, 90, 20);
@@ -22,6 +25,17 @@ internal static class KmBoxColdResetTests
         Verify(InputTiming.ModifierLead, 55, 12.5);
         Verify(InputTiming.ModifierTail, 42.5, 11.25);
         Verify(InputTiming.TabInterval, 280, 60);
+        Verify(InputTiming.TabRetry, 400, 25);
+        Verify(InputTiming.SelectionVetoRetry, 900, 50);
+        Verify(InputTiming.MerchantSelection, 400, 25);
+        Verify(InputTiming.AuctionKeyGap, 120, 20);
+        Verify(InputTiming.AuctionWheelGap, 40, 7.5);
+        Verify(InputTiming.AuctionScrollSettle, 100, 15);
+        Verify(InputTiming.AuctionRetry, 300, 25);
+        Verify(InputTiming.TaxiJumpGap, 1100, 50);
+        Verify(InputTiming.TaxiRetry, 2150, 75);
+        Verify(InputTiming.TaxiSettle, 400, 50);
+        Verify(InputTiming.SkillSwitch, 200, 30);
         Verify(InputTiming.PanelInterval, 320, 70);
         Verify(InputTiming.Poll, 80, 5);
         Verify(InputTiming.Retry, 175, 30);

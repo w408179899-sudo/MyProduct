@@ -1,6 +1,7 @@
 using Wow.Application.Paths;
 using Wow.Core.Accounts;
 using Wow.Core.Hunting;
+using Wow.Core.Input;
 using Wow.Core.Paths;
 using Wow.Core.Skills;
 
@@ -30,9 +31,8 @@ internal sealed partial class HuntController
     private HuntRoutePoint? _freeCenterLanding;
     private bool _freeStarted;
     private int _freeSelectAttempts;
-    private static readonly TimeSpan BlockedSelectionRetry = TimeSpan.FromMilliseconds(800);
     private static readonly TimeSpan SelectionDeferral = TimeSpan.FromSeconds(5);
-    private (SkillGameSession Session, Guid Id, long Started, long? LastVeto)? _blockedSelection;
+    private (SkillGameSession Session, Guid Id, long Started, long? LastVeto, TimeSpan Retry)? _blockedSelection;
     private readonly Dictionary<Guid, long> _selectionDeferred = [];
     private SkillGameSession? _selectionScope;
     private (NearbyMonster Unit, long Started, int Count)? _pursuitVeto;
@@ -212,8 +212,8 @@ internal sealed partial class HuntController
             return;
         }
 
-        if (game is IHuntMovementPanels panels &&
-            !await panels.RetryMovementPanelsAsync(frame, token).ConfigureAwait(false)) return;
+        if (game is IHuntMovementReadiness movement &&
+            !await movement.PrepareMovementPlanAsync(frame, token).ConfigureAwait(false)) return;
         var dynamicObstacles = monsterObstacles;
         monsterObstacles = WithBlocks(monsterObstacles);
         var routeChanged = false;
@@ -788,7 +788,7 @@ internal sealed partial class HuntController
             }
             if (_engaged == id)
             {
-                if (stopReason is "cast_distance" or "melee_distance")
+                if (!_openingRejected && stopReason is ("cast_distance" or "melee_distance"))
                     await ContinueCombatAsync(await game.ReadWorldAsync(token).ConfigureAwait(false), token).ConfigureAwait(false);
             }
             else if (moved == HuntMove.Blocked)
@@ -971,8 +971,10 @@ internal sealed partial class HuntController
                         }
                         if (FacingFreeCandidate(current, latest))
                         {
-                            nextTab = now + InputWait;
+                            var allowRetryJitter = !_nominatedDefense && (!_snap.UseLeftClick || _hybridTab);
                             await TryRequestFreeSelectionAsync(current, id, started, cancellation).ConfigureAwait(false);
+                            // A sent Tab already has its own deadline. Pace only attempts that did not send.
+                            nextTab = now + (allowRetryJitter && _selectedAt is null ? InputTiming.TabRetry() : InputWait);
                             if (_nominated != id && _pausedPursuits.ContainsKey(id))
                             {
                                 stopReason = "selection_paused";
@@ -998,6 +1000,8 @@ internal sealed partial class HuntController
                     if (current.TargetDistance is not { } distance) return false;
                     if (distance > settings.MeleeReach) return true;
                     stopReason = "melee_distance";
+                    if (_skills.HasSinisterStrike && !_skills.HasPendingAction)
+                        await TryWalkingStrikeAsync(current, await game.ReadAsync(cancellation).ConfigureAwait(false), cancellation).ConfigureAwait(false);
                     return false;
                 }
                 stopReason = await CheckFreeSkillApproachAsync(current, cancellation).ConfigureAwait(false);
@@ -1144,6 +1148,11 @@ internal sealed partial class HuntController
                 if (!_nominatedDefense)
                 {
                     monsterObstacles = MonsterObstacles(current, snapshot.Units);
+                    if (_engaged == id && !OpeningStillSafe(current, snapshot.Units, monsterObstacles, approaching: true))
+                    {
+                        stopReason = "opening_cancelled";
+                        return false;
+                    }
                     if (monsterObstacles.BlocksTarget(id, target.Position))
                     {
                         stopReason = monsterObstacles.CoversDanger(target.Position!.Value)
@@ -1197,7 +1206,7 @@ internal sealed partial class HuntController
         // Only pace a repeatedly vetoed fallback. New targets, defense and
         // existing selection confirmations continue on every normal tick.
         if (_blockedSelection is { LastVeto: { } last } pending && pending.Session == frame.Session &&
-            pending.Id == target && CanDeferSelection(target) && _clock.GetElapsedTime(last) < BlockedSelectionRetry)
+            pending.Id == target && CanDeferSelection(target) && _clock.GetElapsedTime(last) < pending.Retry)
             return;
         HuntSelectionVeto? blocked = null;
         if (!await SelectEnemyAsync(frame, token,
@@ -1308,19 +1317,20 @@ internal sealed partial class HuntController
         var now = _clock.GetTimestamp();
         if (_blockedSelection is not { } pending || pending.Session != frame.Session || pending.Id != id)
         {
-            _blockedSelection = (frame.Session, id, now, null);
+            _blockedSelection = (frame.Session, id, now, null, default);
             return;
         }
         var elapsed = _clock.GetElapsedTime(pending.Started, now);
         if (elapsed < TimeSpan.FromSeconds(2)) return;
-        _blockedSelection = (frame.Session, id, pending.Started, now);
+        var retry = InputTiming.SelectionVetoRetry();
+        _blockedSelection = (frame.Session, id, pending.Started, now, retry);
         if (deferred) return;
         _selectionDeferred[id] = now;
         logger.Info("hunt.smart.selection_deferred", new Dictionary<string, object?>
         {
             ["targetId"] = id, ["elapsedMs"] = elapsed.TotalMilliseconds, ["deferMs"] = SelectionDeferral.TotalMilliseconds,
             ["approachLimitMs"] = ReplacementSelectionDeferral.TotalMilliseconds,
-            ["retryMs"] = BlockedSelectionRetry.TotalMilliseconds
+            ["retryMs"] = retry.TotalMilliseconds
         });
     }
 
@@ -1392,11 +1402,24 @@ internal sealed partial class HuntController
 
     private async Task<HuntMonsters?> ReadNearbySnapshotAsync(HuntWorld frame, CancellationToken token, bool planning = false)
     {
+        var snapshot = planning ? await game.ReadMonstersAsync(token).ConfigureAwait(false)
+            : await game.ReadMonstersInSessionAsync(frame.Session, token).ConfigureAwait(false);
+        return ObserveNearby(frame, snapshot);
+    }
+
+    private async ValueTask<(bool Pending, HuntMonsters? Survey)> PollNearbyAsync(HuntWorld frame, CancellationToken token)
+    {
+        if (game is not ITravelSurveySource source)
+            return (false, await ReadNearbySnapshotAsync(frame, token).ConfigureAwait(false));
+        var result = await source.PollTravelSurveyAsync(frame, token).ConfigureAwait(false);
+        return result.Pending ? result : (false, ObserveNearby(frame, result.Survey));
+    }
+
+    private HuntMonsters? ObserveNearby(HuntWorld frame, HuntMonsters? snapshot)
+    {
         var now = _clock.GetUtcNow();
         foreach (var id in _skipped.Where(entry => entry.Value <= now).Select(entry => entry.Key).ToArray())
             _skipped.Remove(id);
-        var snapshot = planning ? await game.ReadMonstersAsync(token).ConfigureAwait(false)
-            : await game.ReadMonstersInSessionAsync(frame.Session, token).ConfigureAwait(false);
         if (snapshot?.Session == frame.Session)
         {
             ReconcilePursuits(frame, snapshot);
@@ -1459,7 +1482,7 @@ internal sealed partial class HuntController
                 frame.Position.Point.Z)).ToArray();
         monsterObstacles = WithBlocks(monsterObstacles);
         var options = FreeNavigation.PlanLocal(frame.Position, destinations, projectGround: true, token, monsterObstacles);
-        var nextScan = _clock.GetUtcNow() + MovingScanInterval;
+        var nextScan = game is ITravelSurveySource ? DateTimeOffset.MinValue : _clock.GetUtcNow() + MovingScanInterval;
         HuntRouteProgress? routeProgress = null;
         var route = options.OfType<CoordinateRoute>()
             .Where(option => option.Waypoints.Count != 0 && option.Length >= 10 && !monsterObstacles.Blocks(option))
@@ -1502,8 +1525,9 @@ internal sealed partial class HuntController
         {
             if (PauseTravelForPet(next)) return false;
             if (_clock.GetUtcNow() < nextScan) return true;
-            nextScan = _clock.GetUtcNow() + MovingScanInterval;
-            var snapshot = await ReadNearbySnapshotAsync(next, cancellation).ConfigureAwait(false);
+            var (pending, snapshot) = await PollNearbyAsync(next, cancellation).ConfigureAwait(false);
+            if (pending) return true;
+            if (game is not ITravelSurveySource) nextScan = _clock.GetUtcNow() + MovingScanInterval;
             if (snapshot?.Session != next.Session) return false;
             var obstacles = MonsterObstacles(next, snapshot.Units);
             var verified = snapshot.Units;

@@ -26,7 +26,7 @@ internal enum HuntState
 {
     Acquire, Patrol, Approach, Fight, Loot, ReturnHome, ReleaseSpirit, ReachCorpse, ReclaimCorpse, ReviveReturn,
     TravelToStart, Explore, SummonPet, TravelToMerchant, MerchantMaintenance, MaintenanceReturn, MaintenanceBlocked, Care,
-    HearthstoneReturn, SpiritHealer, TravelToAuction, AuctionMaintenance, Resting, TravelToRest
+    HearthstoneReturn, SpiritHealer, TravelToAuction, AuctionMaintenance, Resting, TravelToRest, TravelToCityBuff, WaitingForCityBuff
 }
 
 internal sealed record HuntTarget(Guid Id, long Health, bool Eligible, bool Lootable, HuntRoutePoint? Position = null,

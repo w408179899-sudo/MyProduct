@@ -122,6 +122,7 @@ internal sealed partial class HuntController
             if (!u.Aggressive && !u.IsElite) continue;
             if (u.Position is not { } p) return false;
             bool danger=u.IsElite || u.Level==null || u.Level-frame.PlayerLevel>=_monsterAvoidance.DangerLevelDifference;
+            if (danger && !_monsterAvoidance.DangerAvoidance) continue;
             var circle=new HuntMonsterCircle(p,danger ? _monsterAvoidance.DangerRadius :
                 _monsterAvoidance.LowAggressorRadius,_monsterAvoidance.FloorTolerance,danger);
             if (HuntMonsterObstacles.Intersects(here,here,circle)) return false;

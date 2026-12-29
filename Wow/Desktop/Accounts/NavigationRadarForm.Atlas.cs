@@ -259,7 +259,7 @@ internal sealed partial class NavigationRadarForm
             _sceneLoaded = null;
             _canvas.Atlas = null;
             _canvas.Monsters = [];
-            _canvas.EnemyPlayers = [];
+            _canvas.Players = [];
             _displayedUnits = null;
             _loadedAtlas = null;
             _matches.Items.Clear();

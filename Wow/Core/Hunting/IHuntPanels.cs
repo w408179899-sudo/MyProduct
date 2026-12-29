@@ -1,8 +1,13 @@
 namespace Wow.Core.Hunting;
 
-internal interface IHuntMovementPanels
+internal interface ITravelSurveySource
 {
-    Task<bool> RetryMovementPanelsAsync(HuntWorld frame, CancellationToken token);
+    ValueTask<(bool Pending, HuntMonsters? Survey)> PollTravelSurveyAsync(HuntWorld frame, CancellationToken token);
+}
+
+internal interface IHuntMovementReadiness
+{
+    Task<bool> PrepareMovementPlanAsync(HuntWorld frame, CancellationToken token);
 }
 
 internal interface IHuntPanels

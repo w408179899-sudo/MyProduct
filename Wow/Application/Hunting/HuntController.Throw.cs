@@ -35,7 +35,9 @@ internal sealed partial class HuntController
             if (StillValid(current) && AttackLine(current, token) == AttackSight.Clear &&
                 await game.ReadMonstersInSessionAsync(current.Session, token).ConfigureAwait(false) is { } nearby &&
                 learning.ConfirmThrowSafety(combat, current, nearby) &&
-                !MonsterObstacles(current, nearby.Units).CoversDanger(current.Target.Position!.Value) &&
+                MonsterObstacles(current, nearby.Units) is { } obstacles &&
+                !obstacles.CoversDanger(current.Target.Position!.Value) &&
+                OpeningStillSafe(current, nearby.Units, obstacles) &&
                 await _skills.TryFinishingThrowAsync(combat, token, gapTick).ConfigureAwait(false)) return;
         }
         learning?.ThrowFeedback(true, "blocked");

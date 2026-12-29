@@ -119,7 +119,9 @@ internal sealed class DmaHuntNavigation(Func<string> readDirectory, INavigationR
             try { if (Accept(start.Point)) return new(start.MapId, start.Point, [], 0); }
             catch (Exception error) when (IsNavigationFailure(error)) { LogFailure(start.MapId, error); }
         }
-        var route = stormwindCounter && RouteDistance(start.Point, city.Flight) <= 30
+        // Hilton stands behind the counter. Join the recorded mailbox-to-hall leg on its own floor.
+        var route = stormwindCounter && (RouteDistance(start.Point, city.Flight) <= 30 ||
+            city.Legs[2].Approach.Any(p => Math.Abs(start.Point.Z - p.Z) <= 1.5m && RouteDistance(start.Point, p) <= 12))
             ? city.Plan(start, city.Auction.Position!.Value, this, monsterObstacles, token)
             : null;
         if (start.MapId == 0 && TryCounterStand(destination, arrival) is { } stand)
@@ -136,7 +138,7 @@ internal sealed class DmaHuntNavigation(Func<string> readDirectory, INavigationR
                 arrival.Contains(endPoint, destination) && HandDrawnRadar.IsDirect(endPoint, destination, map, _wallSettings) &&
                 !CrossesWallOnSlope(endPoint, destination, map.Walls))
             {
-                var geometry = new WowMapGeometry(GetArchive(token), start.MapId);
+                var geometry = new WowMapGeometry(GetArchive(token), start.MapId, cache);
                 var x = (float)destination.X;
                 var y = (float)destination.Y;
                 var counter = new RadarSurfaceProbe(geometry.Read(x - 8, y - 8, x + 8, y + 8, token));
@@ -187,7 +189,7 @@ internal sealed class DmaHuntNavigation(Func<string> readDirectory, INavigationR
             if (stormwindCounter && point == city.Legs[2].Approach[^1]) return true;
             if (probe is null)
             {
-                var source = new WowMapGeometry(GetArchive(token), start.MapId);
+                var source = new WowMapGeometry(GetArchive(token), start.MapId, cache);
                 var center = RadarSurfaceProbe.ToMesh(destination);
                 var pad = (float)arrival.Radius + 1;
                 var geometry = source.Read(center.X - pad, center.Z - pad, center.X + pad, center.Z + pad, token);
@@ -232,19 +234,27 @@ internal sealed class DmaHuntNavigation(Func<string> readDirectory, INavigationR
             { Y: > 770 } => [canal],
             _ => []
         };
+        return PlanGridLegs(start, via, goal, arrival.Radius, .2, obstacles, token, accept);
+    }
+
+    private CoordinateRoute? PlanGridLegs(RoutePosition start, HuntRoutePoint[] via, HuntRoutePoint goal,
+        double radius, double reserve, HuntMonsterObstacles? obstacles, CancellationToken token,
+        Func<HuntRoutePoint, bool>? accept)
+    {
         var current = start;
         var legs = new List<CoordinateRoute>();
-        foreach (var stop in via.Append(goal))
+        for (var i = 0; i <= via.Length; i++)
         {
-            var final = stop == goal;
-            var leg = PlanCollisionGrid(current, stop, final ? arrival.Radius - .2 : 4,
+            var final = i == via.Length;
+            var stop = final ? goal : via[i];
+            var leg = PlanCollisionGrid(current, stop, final ? radius - reserve : 4,
                 IncludeWalls(current, [stop], obstacles), token, acceptLanding: final ? accept : _ => true);
             if (leg is null || !final && leg.ThroughDoor || legs.Count > 0 && leg.StartCorrection.HasValue) return null;
             legs.Add(leg);
             current = current with { Point = leg.Waypoints[^1] };
         }
-        var margin = arrival.Radius - RouteDistance(current.Point, goal);
-        if (margin < .19 || !accept(current.Point)) return null;
+        var margin = radius - RouteDistance(current.Point, goal);
+        if (margin < reserve - .01 || accept?.Invoke(current.Point) == false) return null;
         return legs[0] with
         {
             Waypoints = legs.SelectMany(l => l.Waypoints).ToArray(),
@@ -292,6 +302,27 @@ internal sealed class DmaHuntNavigation(Func<string> readDirectory, INavigationR
         }
 
         var distance = RouteDistance(start.Point, destination);
+        // Long-range mesh searches can stop inside the auction hall. Use the gate
+        // and the bends of the mountain road only as search targets.
+        // Each grid starts at the preceding leg's actual landing, including its height.
+        static bool AtHall(HuntRoutePoint p) => p.Z is > 490 and < 515 &&
+            CollisionWalkGrid.WithinDistance(p, IronforgeMaintenance.Auction.Position!.Value, 90);
+        static bool BelowPass(HuntRoutePoint p) => p is { Z: > 370 and < 420, Y: < -715 } &&
+            CollisionWalkGrid.WithinDistance(p, new(-5339, -711, 393), 300);
+        if (start.MapId == 0 && reach is >= 1.4 and <= 7 && distance > CollisionWalkGrid.MaxDistance &&
+            (AtHall(start.Point) && BelowPass(destination) || BelowPass(start.Point) && AtHall(destination)))
+        {
+            HuntRoutePoint[] bends = [new(-5063, -783, 494), new(-5192, -746, 447.6m),
+                new(-5264, -524, 388), new(-5339, -711, 393)];
+            var returning = AtHall(destination);
+            if (returning) Array.Reverse(bends);
+            if (PlanGridLegs(start, bends, destination, reach, .85, monsterObstacles, token, acceptLanding) is { } road)
+            {
+                logger.Info(returning ? "hunt.navigation.ironforge_return" : "hunt.navigation.ironforge_exit",
+                    new Dictionary<string, object?> { ["length"] = road.Length, ["waypointCount"] = road.Waypoints.Count });
+                return road;
+            }
+        }
         // Prefer a local grid for short transfers before building cold mesh tiles.
         var preferDetailed = taxiLeg && CollisionWalkGrid.WithinDistance(start.Point, destination, CollisionWalkGrid.MaxTaxiDistance) ||
             Math.Abs(start.Point.Z - destination.Z) > 2.5m && distance <= LocalTravelDistance;
@@ -529,7 +560,14 @@ internal sealed class DmaHuntNavigation(Func<string> readDirectory, INavigationR
             var grid = current;
             CollisionWalkGrid BuildGrid(bool detour)
             {
-                var source = new WowMapGeometry(archive, start.MapId);
+                if (cache?.IsPrepared(archive, start.MapId) == true)
+                {
+                    phase = "grid_load";
+                    var prepared = cache.LoadCollision(archive, start.MapId, start.Point, destination, taxiLeg, detour, budget.Token);
+                    cached = true;
+                    return prepared;
+                }
+                var source = new WowMapGeometry(archive, start.MapId, cache);
                 return new CollisionWalkGrid(start.Point, destination,
                     (x, y, x2, y2) => source.Read(x, y, x2, y2, budget.Token), budget.Token, taxiLeg, detour);
             }
@@ -663,7 +701,7 @@ internal sealed class DmaHuntNavigation(Func<string> readDirectory, INavigationR
         }
         else if (Math.Min(RouteDistance(start.Point, inside), RouteDistance(destination, inside)) > 15) return null;
         if (!grid.Covers(outside) || !grid.Covers(inside)) return null;
-        var geometry = new WowMapGeometry(GetArchive(token), start.MapId);
+        var geometry = new WowMapGeometry(GetArchive(token), start.MapId, cache);
         var x = (float)outside.X;
         var y = (float)outside.Y;
         var probe = new RadarSurfaceProbe(geometry.Read(x - 5, y - 5, x + 5, y + 5, token));
@@ -897,7 +935,7 @@ internal sealed class DmaHuntNavigation(Func<string> readDirectory, INavigationR
                 var padding = new Vector3(24, 0, 24);
                 var lower = min - padding;
                 var upper = max + padding;
-                var mesh = new WowMapGeometry(archive, origin.MapId).Read(lower.X, lower.Z, upper.X, upper.Z, token);
+                var mesh = new WowMapGeometry(archive, origin.MapId, cache).Read(lower.X, lower.Z, upper.X, upper.Z, token);
                 if (mesh.Triangles.Count == 0) return AttackSight.Unavailable;
                 area = (origin.MapId, lower, upper, new RadarSurfaceProbe(mesh));
                 _shotArea = area;
@@ -1129,7 +1167,7 @@ internal sealed class DmaHuntNavigation(Func<string> readDirectory, INavigationR
         : map.Walls;
 
     private static bool IsNavigationFailure(Exception error) =>
-        error is IOException or InvalidOperationException or ArgumentException or UnauthorizedAccessException;
+        error is IOException or InvalidDataException or InvalidOperationException or ArgumentException or UnauthorizedAccessException;
 
     private sealed record PlanFailure(string Kind, string Reason, double ElapsedMs, IReadOnlyDictionary<string, object?>? Search);
 

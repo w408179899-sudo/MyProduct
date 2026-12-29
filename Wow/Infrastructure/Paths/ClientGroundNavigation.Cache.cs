@@ -1,21 +1,18 @@
 using System.Diagnostics;
 using DotRecast.Detour;
-using DotRecast.Recast;
-using DotRecast.Recast.Geom;
 using Wow.Core.Accounts;
 using Wow.Core.Diagnostics;
-using Wow.Core.Hunting;
 using Wow.Core.Paths;
 
 namespace Wow.Infrastructure.Paths;
 
 internal static partial class ClientGroundNavigation
 {
-    private const string DetailedCacheSuffix = "-local-stairs-v1";
+    internal const string DetailedCacheSuffix = "-local-stairs-v1";
     public static void WarmHuntStart(Func<string> directory, AccountAutomationSettings settings,
         NavigationMeshCache cache, IAppLogger logger, CancellationToken token)
     {
-        if (!settings.AutoHuntEnabled || !settings.SmoothNavigation) return;
+        if (!settings.AutoHuntEnabled || !settings.SmoothNavigation && !cache.PreparedOnly) return;
         var anchor = settings.Mode switch
         {
             HuntMode.Stationary => settings.StationaryCenter,
@@ -58,12 +55,25 @@ internal static partial class ClientGroundNavigation
         var center = ToMesh(point);
         token.ThrowIfCancellationRequested();
         using var archive = BundledNavigationArchive.Open(directory);
-        var source = new WowMapGeometry(archive, map);
+        var source = new WowMapGeometry(archive, map, cache);
         var tiles = new NavigationTiles(archive, source, map, cache, token);
         var fine = includeDetailed ? new NavigationTiles(archive, source, map, cache, token, detailed: true) : null;
+        var prepared = cache.IsPrepared(archive, map);
         foreach (var tile in Corridor(center, center, margin).OrderBy(t =>
             Math.Abs(t.X - TileIndex(center.X)) + Math.Abs(t.Z - TileIndex(center.Z))))
         {
+            token.ThrowIfCancellationRequested();
+            if (prepared)
+            {
+                // Touch the shared pages once without allocating Detour query arrays.
+                _ = cache.SharedTileFor(archive, map, tile.X, tile.Z, SharedLayer.Normal);
+                if (includeDetailed)
+                {
+                    _ = cache.SharedTileFor(archive, map, tile.X, tile.Z, SharedLayer.Detailed);
+                    _ = cache.SharedTileFor(archive, map, tile.X, tile.Z, SharedLayer.Collision);
+                }
+                continue;
+            }
             _ = tiles.Get(tile.X, tile.Z);
             _ = fine?.Get(tile.X, tile.Z);
         }
@@ -79,46 +89,104 @@ internal static partial class ClientGroundNavigation
     }
 
     public static void Prebuild(string directory, NavigationMeshCache cache, uint? mapId,
-        Action<uint, int, int>? report, CancellationToken token, bool includeDetailed = false)
+        Action<uint, int, int>? report, CancellationToken token, bool includeDetailed = false, int parallelism = 1, bool complete = false)
     {
         using var archive = BundledNavigationArchive.Open(directory);
+        if (complete) includeDetailed = true;
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(parallelism);
         var maps = mapId is uint id ? new[] { id } : archive is BundledNavigationArchive bundle
             ? bundle.Coverage.Where(map => map.Included).Select(map => map.Id).ToArray()
             : throw new ArgumentException("从游戏安装目录预生成时，请指定地图 ID。");
         foreach (var map in maps)
         {
             token.ThrowIfCancellationRequested();
+            using var preparation = complete
+                ? cache.LockPreparation(Path.Combine(cache.PreparedDirectory(archive, map), "ready.bin"), token) : null;
             var source = new WowMapGeometry(archive, map);
             var tiles = new NavigationTiles(archive, source, map, cache, token);
             var fine = includeDetailed ? new NavigationTiles(archive, source, map, cache, token, detailed: true) : null;
-            var coordinates = new HashSet<(int X, int Z)>();
-            foreach (var (minX, minZ, maxX, maxZ) in source.NavigationRegions(token))
-            {
-                for (var z = TileIndex(minZ); z <= TileIndex(maxZ); z++)
-                for (var x = TileIndex(minX); x <= TileIndex(maxX); x++)
-                    coordinates.Add((x, z));
-            }
             var completed = 0;
-            report?.Invoke(map, completed, coordinates.Count);
-            foreach (var (x, z) in coordinates.OrderBy(tile => tile.Z).ThenBy(tile => tile.X))
+            var ordered = MapTiles(source, token);
+            report?.Invoke(map, completed, ordered.Length);
+            var parent = WowNavigationMaps.Get(map).ParentMapId;
+            var inherited = complete && parent >= 0 ? ordered.Where(t =>
+                source.InheritsRegion(Origin + t.X * TileSize, Origin + t.Z * TileSize, TileSize) &&
+                cache.CanInherit(archive, (uint)parent, t.X, t.Z)).ToHashSet() : [];
+            const int batch = 32;
+            var cursor = 0;
+            var workers = Math.Min(parallelism, Math.Max(1, (ordered.Length + 63) / 64));
+            if (workers == 1) Run(0);
+            else Parallel.For(0, workers, new ParallelOptions { CancellationToken = token, MaxDegreeOfParallelism = workers }, Run);
+
+            if (complete)
             {
-                _ = tiles.Get(x, z);
-                _ = fine?.Get(x, z);
-                completed++;
-                if (completed % 256 == 0) source.ClearTransientGeometry();
-                if (completed % 256 == 0 || completed == coordinates.Count)
-                    report?.Invoke(map, completed, coordinates.Count);
+                RadarOverview.Complete(cache, archive, map, token, ordered);
+                token.ThrowIfCancellationRequested();
+                cache.Pack(archive, map, ordered, inherited, token);
+                cache.CommitMap(archive, map, ordered, inherited);
+            }
+
+            void Run(int worker)
+            {
+                using var other = worker == 0 ? null : BundledNavigationArchive.Open(directory);
+                var local = other is null ? source : new WowMapGeometry(other, map);
+                var normal = other is null ? tiles : new NavigationTiles(other, local, map, cache, token);
+                var detailed = other is null ? fine : includeDetailed
+                    ? new NavigationTiles(other, local, map, cache, token, detailed: true) : null;
+                var processed = 0;
+                while (true)
+                {
+                    var first = Interlocked.Add(ref cursor, batch) - batch;
+                    if (first >= ordered.Length) return;
+                    for (int i = first; i < Math.Min(first + batch, ordered.Length); i++)
+                        Prepare(ordered[i].X, ordered[i].Z);
+                }
+
+                void Prepare(int x, int z)
+                {
+                    token.ThrowIfCancellationRequested();
+                    var shared = inherited.Contains((x,z));
+                    var tile = shared ? null : normal.Get(x, z);
+                    if (!shared) _ = detailed?.Get(x, z);
+                    if (shared)
+                    {
+                        RadarOverview.CopyInherited(cache, other ?? archive, (uint)parent, map, x, z, token);
+                    }
+                    else if (complete)
+                    {
+                        cache.PrepareSurface(other ?? archive, local, map, x, z, token);
+                        cache.PrepareCollision(other ?? archive, local, map, x, z, token);
+                        RadarOverview.Prepare(cache, other ?? archive, local, map, x, z, tile, token);
+                    }
+                    var done = Interlocked.Increment(ref completed);
+                    if (++processed % 256 == 0) local.ClearTransientGeometry();
+                    if (done % 256 == 0 || done == ordered.Length)
+                        report?.Invoke(map, done, ordered.Length);
+                }
             }
         }
     }
 
+    internal static (int X, int Z)[] MapTiles(WowMapGeometry source, CancellationToken token)
+    {
+        var coordinates = new HashSet<(int X, int Z)>();
+        foreach (var (minX, minZ, maxX, maxZ) in source.NavigationRegions(token))
+        {
+            for (var z = TileIndex(minZ); z <= TileIndex(maxZ); z++)
+            for (var x = TileIndex(minX); x <= TileIndex(maxX); x++)
+                coordinates.Add((x, z));
+        }
+        return coordinates.OrderBy(tile => tile.Z).ThenBy(tile => tile.X).ToArray();
+    }
+
     private sealed class NavigationTiles(IWowNavigationArchive archive, WowMapGeometry source, uint map,
-        NavigationMeshCache? cache, CancellationToken token, HuntMonsterObstacles? monsterObstacles = null, bool detailed = false,
+        NavigationMeshCache? cache, CancellationToken token, bool detailed = false,
         IReadOnlySet<(int X, int Z)>? fineTiles = null)
     {
         private readonly string? _identity = cache is null ? null : NavigationMeshCache.Identity(archive);
         private readonly string? _legacyIdentity = cache is not null && archive is BundledNavigationArchive bundle
             ? bundle.LegacyCacheIdentity : null;
+        private readonly bool _prepared = cache?.IsPrepared(archive, map) == true;
         private int _built;
         private int _disk;
         private int _memory;
@@ -127,26 +195,11 @@ internal static partial class ClientGroundNavigation
         {
             token.ThrowIfCancellationRequested();
             var fine = fineTiles?.Contains((x, z)) ?? detailed;
-            if (monsterObstacles is { Circles.Count: > 0 })
-            {
-                var minX = Origin + x * TileSize;
-                var minY = Origin + z * TileSize;
-                var circles = monsterObstacles.Circles.Where(IntersectsTile).ToArray();
-                // Runtime exclusions belong to this query. Cache only the original ground tiles.
-                if (circles.Length != 0) return BuildTile(source, x, z, token, circles, fine);
-
-                bool IntersectsTile(HuntMonsterCircle circle)
-                {
-                    var padding = (float)circle.Radius + MonsterVolumeClearance + Border * CellSize;
-                    var center = circle.Center;
-                    return (float)center.X >= minX - padding && (float)center.X <= minX + TileSize + padding &&
-                        (float)center.Y >= minY - padding && (float)center.Y <= minY + TileSize + padding;
-                }
-            }
             if (cache is null) return BuildTile(source, x, z, token, detailed: fine);
             var identity = fine ? _identity + DetailedCacheSuffix : _identity!;
             var legacy = fine && _legacyIdentity is not null ? _legacyIdentity + DetailedCacheSuffix : _legacyIdentity;
-            var result = cache.Get(identity, map, x, z, () => BuildTile(source, x, z, token, detailed: fine), token, legacy);
+            var result = _prepared ? cache.ReadPrepared(archive, identity, map, x, z, token)
+                : cache.Get(identity, map, x, z, () => BuildTile(source, x, z, token, detailed: fine), token, legacy);
             switch (result.Source)
             {
                 case NavigationTileSource.Built: _built++; break;
@@ -173,27 +226,4 @@ internal static partial class ClientGroundNavigation
         }
     }
 
-    // The extra clearance covers rasterization, contour simplification and corner arrival tolerance.
-    private const float MonsterVolumeClearance = 1.25f;
-
-    private static void AddMonsterVolumes(RcSampleInputGeomProvider input, IReadOnlyList<HuntMonsterCircle> circles)
-    {
-        const int sides = 32;
-        foreach (var circle in circles)
-        {
-            var center = circle.Center;
-            var radius = (float)circle.Radius + MonsterVolumeClearance;
-            var vertices = new float[sides * 3];
-            for (var i = 0; i < sides; i++)
-            {
-                var angle = 2 * MathF.PI * i / sides;
-                vertices[i * 3] = (float)center.X + radius * MathF.Cos(angle);
-                vertices[i * 3 + 1] = (float)center.Z;
-                vertices[i * 3 + 2] = (float)center.Y + radius * MathF.Sin(angle);
-            }
-
-            input.AddConvexVolume(vertices, (float)(center.Z - circle.HalfHeight),
-                (float)(center.Z + circle.HalfHeight), new RcAreaModification(0));
-        }
-    }
 }

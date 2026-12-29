@@ -87,6 +87,24 @@ internal static class WowRoutePositionProbe
             }
         }
 
+        internal (RouteActor Actor, RouteCamera Camera) ObserveCamera()
+        {
+            var process = vmm.Process(ImageName);
+            if (process is null || !process.IsValid) throw new IOException("无法确认镜头进程");
+            var module = process.GetModuleBase(ImageName);
+            if (module == 0) throw new IOException("无法确认镜头模块");
+            var identity = new RouteProcess(process.PID, module);
+            try
+            {
+                var actor = ReadActor(process, identity, out var guid);
+                var camera = TryReadCamera(process, module, guid);
+                if (camera is null || actor != ReadActor(process, identity, out _) || process.GetModuleBase(ImageName) != module)
+                    throw new IOException("镜头或角色身份未通过核验");
+                return (actor, camera);
+            }
+            catch (RouteWorldUnavailableException ex) { throw new IOException("镜头所属世界不可用", ex); }
+        }
+
         public RouteFollowObservation ObservePose()
         {
             var process = vmm.Process(ImageName);

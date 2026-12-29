@@ -9,12 +9,13 @@ using Wow.Core.Paths;
 
 namespace Wow.Infrastructure.Vmm;
 
-internal sealed class DmaAuctionListing(WowSkillSnapshotProvider snapshots, IKeyboardInput input, IAppLogger? logger = null,
+internal sealed partial class DmaAuctionListing(WowSkillSnapshotProvider snapshots, IKeyboardInput input, IAppLogger? logger = null,
     PointMouseMovementMode movementMode = PointMouseMovementMode.Standard, DmaHuntSession? game = null)
 {
     private const int AuctionOpenRetries = 5;
     private const int RegistrationRetries = 2;
     private sealed class RegistrationRejected(string message) : InvalidOperationException(message);
+    internal sealed class OpenConfirmationTimeout() : InvalidOperationException("等待拍卖行开窗确认超时。");
     private sealed class OpenInputTimeout() : TimeoutException("拍卖师交互前未能在限时内完成核验。");
     private static readonly TimeSpan AuctionOpenInputTimeout = TimeSpan.FromSeconds(7);
     private static readonly TimeSpan AuctionOpenConfirmationTimeout = TimeSpan.FromSeconds(2);
@@ -30,6 +31,7 @@ internal sealed class DmaAuctionListing(WowSkillSnapshotProvider snapshots, IKey
 
         var reloaded = false;
         var completed = new HashSet<Guid>();
+        var skipped = new HashSet<Guid>();
         long quantity = 0;
         while (true)
         {
@@ -62,7 +64,8 @@ internal sealed class DmaAuctionListing(WowSkillSnapshotProvider snapshots, IKey
                 filter = snapshots.CurrentRules(filter);
                 var before = completed.Count;
                 var registered = snapshots.RegisteredItem(arrived.Session);
-                var remaining = RegistrationOrder(inventory.Items.Where(item => !completed.Contains(item.Id)), filter, registered);
+                var remaining = RegistrationOrder(inventory.Items.Where(item =>
+                    !completed.Contains(item.Id) && !skipped.Contains(item.Id)), filter, registered);
                 if (review) logger?.Info("maintenance.auction.review", new Dictionary<string, object?>
                     { ["listed"] = before, ["remaining"] = remaining.Length });
                 var batch = await RunQueueAsync(new(remaining), filter, ListItemAsync, token, snapshots.ReadBagRules).ConfigureAwait(false);
@@ -77,6 +80,7 @@ internal sealed class DmaAuctionListing(WowSkillSnapshotProvider snapshots, IKey
                     if (keepTrading is not null && !await keepTrading(cancellation).ConfigureAwait(false))
                         return new(null, false, "角色状态变化，已在下一笔上架前暂停。");
                     var outcome = await ListOneAsync(opened, filter, item, keepTrading is not null, cancellation).ConfigureAwait(false);
+                    if (outcome.Skipped) skipped.Add(item.Id);
                     if (outcome.Confirmation is { Remaining: null }) completed.Add(item.Id);
                     if (!outcome.RetryRegistration || outcome.Submitted || snapshots.HasPendingTrade()) return outcome;
 
@@ -96,13 +100,13 @@ internal sealed class DmaAuctionListing(WowSkillSnapshotProvider snapshots, IKey
                         ["attempt"] = attempt + 1, ["itemId"] = item.Id, ["item"] = item.Name,
                         ["bag"] = item.Bag, ["slot"] = item.Slot, ["reason"] = outcome.Failure, ["afterReload"] = reloaded
                     });
-                    await Task.Delay(250, cancellation).ConfigureAwait(false);
+                    await Task.Delay(InputTiming.AuctionRetry(), cancellation).ConfigureAwait(false);
                 }
             }
         }
 
         async Task<BagInventory> InventoryAsync() =>
-            await snapshots.ReadListingInventoryAsync(arrived.Session, token).ConfigureAwait(false) ??
+            await snapshots.ReadListingInventoryAsync(arrived.Session, token, snapshots.CurrentRules(filter).AllAuction).ConfigureAwait(false) ??
                 throw new InvalidOperationException("拍卖行操作期间角色会话已变化。");
 
         async Task<bool> RecoverAsync(bool opening)
@@ -148,6 +152,11 @@ internal sealed class DmaAuctionListing(WowSkillSnapshotProvider snapshots, IKey
                     break;
                 }
                 var outcome = await list(remaining, token).ConfigureAwait(false);
+                if (outcome.Skipped && !outcome.Submitted)
+                {
+                    eligible--;
+                    break;
+                }
                 if (outcome.Confirmation is not { } confirmation)
                     return new(eligible, listed, quantity, outcome.Submitted ? remaining : null, outcome.Failure);
                 quantity += confirmation.Quantity;
@@ -190,7 +199,10 @@ internal sealed class DmaAuctionListing(WowSkillSnapshotProvider snapshots, IKey
                     return opened;
                 break;
             }
-            catch (OperationCanceledException) when (!token.IsCancellationRequested && confirmation.IsCancellationRequested) { }
+            catch (OperationCanceledException) when (!token.IsCancellationRequested && confirmation.IsCancellationRequested)
+            {
+                if (retry == AuctionOpenRetries) throw new OpenConfirmationTimeout();
+            }
         }
         token.ThrowIfCancellationRequested();
         throw new InvalidOperationException("到达并对准拍卖师后，未能用 F 打开已绑定拍卖师的窗口。");
@@ -240,30 +252,41 @@ internal sealed class DmaAuctionListing(WowSkillSnapshotProvider snapshots, IKey
 
     private async Task PressAsync(string key, CancellationToken token)
     {
-        var pressed = await input.PressKeyAsync(key, TimeSpan.FromMilliseconds(50), token).ConfigureAwait(false);
+        var hold = key switch
+        {
+            "W" => InputTiming.Step(),
+            "Shift+B" => InputTiming.Chord(),
+            _ => InputTiming.Interaction()
+        };
+        var pressed = await input.PressKeyAsync(key, hold, token).ConfigureAwait(false);
         if (!pressed.Success) throw new InvalidOperationException(pressed.Error ?? "拍卖行按键发送失败。");
     }
 
     private async Task<WowSnapshotStamp> StageAsync(AuctionWindowUi opened,
-        BagFilterSettings filter, BagItem item, Action onRightClick, CancellationToken token)
+        BagFilterSettings filter, BagItem item, Action onRightClick, CancellationToken token,
+        Func<Rectangle, CancellationToken, Task>? scanMove = null)
     {
-        await EnsureSellingAsync(opened, token).ConfigureAwait(false);
-        if (await snapshots.ResumeDraftAsync(opened, item, token).ConfigureAwait(false) is { } prior)
+        var direct = scanMove is not null;
+        if (!direct) await EnsureSellingAsync(opened, token).ConfigureAwait(false);
+        if (!direct && await snapshots.ResumeDraftAsync(opened, item, token).ConfigureAwait(false) is { } prior)
         {
             logger?.Info("maintenance.auction.draft_resumed", new Dictionary<string, object?>
                 { ["itemId"] = item.Id, ["bag"] = item.Bag, ["slot"] = item.Slot });
             onRightClick();
             return prior;
         }
-        var ui = await EnsureAuctionBagsAsync(opened, new(item.Bag, item.Slot), token).ConfigureAwait(false);
+        var ui = await EnsureAuctionBagsAsync(opened, new(item.Bag, item.Slot), token, direct).ConfigureAwait(false);
         if (ui.Slot is not { } slot || (slot.Bag, slot.Slot, slot.Quantity) != (item.Bag, item.Slot, item.Quantity))
             throw new RegistrationRejected("未找到与待上架物品一致的可见背包格。");
-        await MoveAsync(opened, slot.Bounds, token).ConfigureAwait(false);
+        if (scanMove is null)
+            await MoveAsync(opened, slot.Bounds, token).ConfigureAwait(false);
+        else
+            await scanMove(slot.Bounds, token).ConfigureAwait(false);
         return await snapshots.TryStageAuctionItemAsync(opened, filter, item, slot, cancellation =>
         {
             onRightClick();
             return DmaMerchantSale.ClickAsync(input, InputMouseButton.Right, cancellation);
-        }, token).ConfigureAwait(false) ?? throw new RegistrationRejected("背包物品或拍卖行状态已变化，未登记物品。");
+        }, token, direct).ConfigureAwait(false) ?? throw new RegistrationRejected("背包物品或拍卖行状态已变化，未登记物品。");
     }
 
     private async Task<AuctionItemResult> ListOneAsync(AuctionWindowUi opened, BagFilterSettings filter, BagItem item,
@@ -290,16 +313,30 @@ internal sealed class DmaAuctionListing(WowSkillSnapshotProvider snapshots, IKey
                         return BeforeSubmitFailure("未能在限时内完成拍卖登记。", retry: stage == "registration");
                     }
                 }
-                var draft = await snapshots.ConfirmAuctionDraftAsync(opened, staged, item, deadline.Token).ConfigureAwait(false) ??
-                    throw new InvalidOperationException("未能确认拍卖行已登记物品并启用创建按钮。");
-                stage = "submit";
-                await MoveAsync(opened, draft.Post, deadline.Token).ConfigureAwait(false);
-                if (await snapshots.TryPostAuctionItemAsync(opened, filter, item, draft, async cancellation =>
+                async Task SubmitAsync(CancellationToken cancellation)
                 {
                     submitted = true;
                     await DmaMerchantSale.ClickAsync(input, InputMouseButton.Left, cancellation).ConfigureAwait(false);
-                }, deadline.Token).ConfigureAwait(false) is null)
-                    return BeforeSubmitFailure("创建拍卖前物品、按钮或窗口已变化。");
+                }
+                if (filter.DiscountPercent(item) is int percent)
+                {
+                    stage = "discount";
+                    if (!await PostDiscountAsync(opened, filter, item, percent, SubmitAsync, deadline.Token).ConfigureAwait(false))
+                    {
+                        logger?.Info("maintenance.auction.skipped", new Dictionary<string, object?>
+                            { ["itemId"] = item.Id, ["item"] = item.Name, ["reason"] = "not_listable_or_no_quote" });
+                        return new(null, false, null, Skipped: true);
+                    }
+                }
+                else
+                {
+                    var draft = await snapshots.ConfirmAuctionDraftAsync(opened, staged, item, deadline.Token).ConfigureAwait(false) ??
+                        throw new InvalidOperationException("未能确认拍卖行已登记物品并启用创建按钮。");
+                    stage = "submit";
+                    await MoveAsync(opened, draft.Post, deadline.Token).ConfigureAwait(false);
+                    if (await snapshots.TryPostAuctionItemAsync(opened, filter, item, draft, SubmitAsync, deadline.Token).ConfigureAwait(false) is null)
+                        return BeforeSubmitFailure("创建拍卖前物品、按钮或窗口已变化。");
+                }
             }
             catch (OperationCanceledException) when (!token.IsCancellationRequested && deadline.IsCancellationRequested)
             {
@@ -355,17 +392,17 @@ internal sealed class DmaAuctionListing(WowSkillSnapshotProvider snapshots, IKey
             throw new RegistrationRejected("未确认拍卖行已切换到出售标签。");
     }
 
-    private async Task<AuctionBagUi> EnsureAuctionBagsAsync(AuctionWindowUi opened, AuctionBagLocation location, CancellationToken token)
+    private async Task<AuctionBagUi> EnsureAuctionBagsAsync(AuctionWindowUi opened, AuctionBagLocation location, CancellationToken token, bool direct)
     {
         var ui = await snapshots.ReadAuctionBagAsync(opened.Session, location, token).ConfigureAwait(false);
         if (ui is null || !WowSkillSnapshotProvider.SameAuction(opened, ui.View))
             throw new InvalidOperationException("拍卖行出售页已变化或有弹窗。");
         if (ui.HasDraft) throw new InvalidOperationException("拍卖行已有待提交物品。");
-        if (!ui.Selling) throw new RegistrationRejected("未保持在拍卖行出售页。");
+        if (!direct && !ui.Selling) throw new RegistrationRejected("未保持在拍卖行出售页。");
         if (ui.BagsOpen) return ui;
         if (await snapshots.TryOpenAuctionBagsAsync(opened, location,
-                cancellation => PressAsync("Shift+B", cancellation), token).ConfigureAwait(false) is not { } bags ||
-            await snapshots.ConfirmAuctionBagsAsync(opened, bags, location, token).ConfigureAwait(false) is not { } ready)
+                cancellation => PressAsync("Shift+B", cancellation), token, direct).ConfigureAwait(false) is not { } bags ||
+            await snapshots.ConfirmAuctionBagsAsync(opened, bags, location, token, direct).ConfigureAwait(false) is not { } ready)
             throw new RegistrationRejected("拍卖行操作未能打开背包。");
         return ready;
     }
@@ -409,4 +446,4 @@ internal sealed class DmaAuctionListing(WowSkillSnapshotProvider snapshots, IKey
 }
 
 internal sealed record AuctionItemResult(AuctionPostConfirmation? Confirmation, bool Submitted, string? Failure,
-    bool RetryRegistration = false);
+    bool RetryRegistration = false, bool Skipped = false);

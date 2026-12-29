@@ -69,7 +69,10 @@ internal sealed partial class AccountSettingsForm : Form
         Func<MouseTrial, CancellationToken, Task>? testMouse = null
 #if WOW_LOCAL_AUCTION
         , Func<AuctionScanSettings, AuctionScanProgress, CancellationToken, Task<string>>? scanAuction = null,
-        Func<AuctionScanSettings, IProgress<string>, CancellationToken, Task<AuctionMaterial[]>>? refreshMaterials = null
+        Func<AuctionScanSettings, IProgress<string>, CancellationToken, Task<AuctionMaterial[]>>? refreshMaterials = null,
+        Func<CancellationToken, Task<AuctionMailboxBinding>>? readScanMailbox = null,
+        Func<AuctionMailboxBinding, IProgress<string>, CancellationToken, Task<string>>? collectScanMail = null,
+        Func<AuctionScanSettings, IProgress<string>, CancellationToken, Task<string>>? listScanBags = null
 #endif
         )
     {
@@ -158,7 +161,7 @@ internal sealed partial class AccountSettingsForm : Form
         _tabs.TabPages.AddRange([_maintenancePage, _carePage, _skillPage, motionPage, specialPage]);
         _tabs.TabPages.Add(_pathPage);
 #if WOW_LOCAL_AUCTION
-        var scanPage = CreateScanPage(scanAuction, refreshMaterials);
+        var scanPage = CreateScanPage(scanAuction, refreshMaterials, readCleanupNpc, readScanMailbox, collectScanMail, listScanBags);
         _tabs.TabPages.Add(scanPage);
 #endif
         Disposed += (_, _) =>
@@ -357,6 +360,7 @@ internal sealed partial class AccountSettingsForm : Form
                     workspace?.Paths.CampNpcs, workspace?.Logger, workspace?.NavigationCache, scanCampNpcs, SetObstacleEnabled,
                     accountName: _accountName))
                 {
+                    radar.UpdateAccountState(_radarState);
                     _radarWindows.Add(purpose, radar);
                     await radar.ShowModelessAsync(() => _radarWindows.Remove(purpose), this);
                 }
@@ -578,6 +582,14 @@ internal sealed partial class AccountSettingsForm : Form
     }
 
     private Action<AccountWorkerView>? _refreshBehavior;
+    private string _radarState = "";
+
+    internal void UpdateRadarState(string state)
+    {
+        _radarState = state;
+        foreach (var radar in _radarWindows.Values) radar.UpdateAccountState(state);
+    }
+
     internal void UpdateSettingsReceipt(AccountWorkerView worker)
     {
         _refreshBehavior?.Invoke(worker);

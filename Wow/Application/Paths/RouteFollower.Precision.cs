@@ -9,6 +9,8 @@ internal sealed partial class RouteFollower
 {
     private const double PrecisionYawTolerance = .5;
     private const double FineYawTolerance = .24;
+    private const int MaxFeedbackRetries = 3;
+    private bool CanRetryFeedback => readTurnFeedback is not null && _drag.PrecisionTurning;
     private enum TurnPace { Normal, Escape, Combat }
 
     private async Task<(RouteFollowPose Pose, bool Aligned)> AlignPrecisionAsync(
@@ -20,7 +22,7 @@ internal sealed partial class RouteFollower
         var tickMs = combat ? 2 : NaturalMotion.TickMs;
         // Allow the game to capture the right drag before the first relative report.
         if (!urgent || capture) await DelayMs(urgent ? 50 : 95, token).ConfigureAwait(false);
-        var pose = await ReadTurnPoseAsync(map, token).ConfigureAwait(false);
+        var pose = await ReadTurnStartAsync(map, token).ConfigureAwait(false);
         var errors = AngleErrors(pose, currentAim?.Invoke() ?? target, routeMovement);
         var stopYaw = combatYawTolerance ?? startAngle;
         if (stopYaw > 0 ? Math.Abs(errors.Yaw) <= stopYaw : WithinTurnTolerance(errors, PrecisionYawTolerance, yawOnly: routeMovement))
@@ -34,7 +36,8 @@ internal sealed partial class RouteFollower
         {
             var coarse = pass < parts;
             var batchLimit = combat && coarse ? 100 : 90;
-            var yaw = coarse && (!urgent || pass == 0) ? coarseYaw : Math.Clamp(errors.Yaw, -batchLimit, batchLimit);
+            // After the first batch the observed heading supersedes the planned second half.
+            var yaw = pass == 0 ? coarseYaw : Math.Clamp(errors.Yaw, -batchLimit, batchLimit);
             // Leave the last part of a pursuit turn for the moving controller.
             // The next published heading, never the estimated drag, authorizes W.
             if (startAngle > 0 && coarse && pass == parts - 1)
@@ -53,13 +56,13 @@ internal sealed partial class RouteFollower
             _turn?.BeginPass(dx, dy, !coarse);
             var ticks = await DragPrecisionAsync(dx, dy, token, urgent, tickMs).ConfigureAwait(false);
             if (_turn != null) _turn.Stats.Stage = "feedback";
-            if (routeMovement) onRouteTurn?.Invoke();
             var previous = pose.Camera;
             pose = await ReadSettledTurnAsync(previous, map, token,
                 stopYaw > 0 ? current => Math.Abs(AngleErrors(current, currentAim?.Invoke() ?? target, routeMovement).Yaw) <= stopYaw : null,
                 urgent).ConfigureAwait(false);
             var after = AngleErrors(pose, currentAim?.Invoke() ?? target, routeMovement);
             var changed = !SamePrecisionAngles(previous, pose.Camera);
+            if (routeMovement && changed) onRouteTurn?.Invoke();
             responded |= changed;
             logger?.Info("route.camera.turn", new Dictionary<string, object?>
             {
@@ -133,15 +136,72 @@ internal sealed partial class RouteFollower
         return steps;
     }
 
-    private async Task<RouteFollowPose> ReadSettledTurnAsync(RouteCamera previous, uint map, CancellationToken token,
-        Func<RouteFollowPose, bool>? canStart = null, bool urgent = false)
+    private Task<RouteFollowPose> ReadTurnStartAsync(uint map, CancellationToken token) =>
+        ConfirmWithRetriesAsync(attempt => ReadTurnPoseAsync(map, token, feedback: attempt > 0), token);
+
+    private Task<RouteFollowPose> ReadSettledTurnAsync(RouteCamera previous, uint map, CancellationToken token,
+        Func<RouteFollowPose, bool>? canStart = null, bool urgent = false) =>
+        ConfirmWithRetriesAsync(_ => ConfirmTurnAsync(previous, map, token, canStart, urgent), token);
+
+    private Task<RouteFollowPose> ReadQuickTurnFeedbackAsync(RouteCamera previous, uint map, CancellationToken token) =>
+        ConfirmWithRetriesAsync(async _ =>
+        {
+            // The first frame can include only part of a multi-report drag.
+            var pose = await ReadTurnPoseAsync(map, token, feedback: true).ConfigureAwait(false);
+            for (var retry = 0; retry < 2 && (Math.Abs(ShortestYaw(pose.Camera.Yaw - previous.Yaw)) < .2 ||
+                    pose.Camera.CapturedAt <= previous.CapturedAt); retry++)
+            {
+                await DelayMs(22, token).ConfigureAwait(false);
+                pose = await ReadTurnPoseAsync(map, token, feedback: true).ConfigureAwait(false);
+            }
+            if (pose.Camera.CapturedAt <= previous.CapturedAt) throw new CameraFeedbackTimeoutException();
+            return pose;
+        }, token);
+
+    // Only repeat observation of the same input. A late response must never replay a drag.
+    private async Task<RouteFollowPose> ConfirmWithRetriesAsync(Func<int, Task<RouteFollowPose>> observe,
+        CancellationToken token, int retries = MaxFeedbackRetries)
+    {
+        for (var attempt = 0; ; attempt++)
+        {
+            token.ThrowIfCancellationRequested();
+            try { return await observe(attempt).ConfigureAwait(false); }
+            catch (CameraFeedbackTimeoutException) when (CanRetryFeedback && !_forward)
+            {
+                await CheckSafetyAsync(token).ConfigureAwait(false);
+                if (attempt >= retries) throw;
+                logger?.Info("route.camera.confirm_retry", new Dictionary<string, object?>
+                    { ["turnId"] = _turn?.Id, ["retry"] = attempt + 1 });
+                await Delay(AnglePoll, token).ConfigureAwait(false);
+            }
+        }
+    }
+
+    private async Task<RouteFollowPose> RecoverWalkPoseAsync(RouteCamera previous, uint map, CancellationToken token)
+    {
+        await StopForwardAsync(token, "camera_feedback").ConfigureAwait(false);
+        await CheckSafetyAsync(token).ConfigureAwait(false);
+        // The first timeout already happened while walking. Confirm the camera while
+        // stationary, then get the actual post-brake position before steering again.
+        return await ConfirmWithRetriesAsync(async _ =>
+        {
+            var angle = await ReadTurnPoseAsync(map, token, feedback: true).ConfigureAwait(false);
+            if (angle.Camera.CapturedAt <= previous.CapturedAt) throw new CameraFeedbackTimeoutException();
+            var stopped = await ReadTurnPoseAsync(map, token).ConfigureAwait(false);
+            if (stopped.Camera.CapturedAt < angle.Camera.CapturedAt) throw new CameraFeedbackTimeoutException();
+            return stopped;
+        }, token, MaxFeedbackRetries - 1).ConfigureAwait(false);
+    }
+
+    private async Task<RouteFollowPose> ConfirmTurnAsync(RouteCamera previous, uint map, CancellationToken token,
+        Func<RouteFollowPose, bool>? canStart, bool urgent)
     {
         await DelayMs(urgent ? 32 : 75, token).ConfigureAwait(false);
         var start = _clock.GetTimestamp();
         RouteCamera? first = null;
         do
         {
-            var pose = await ReadTurnPoseAsync(map, token).ConfigureAwait(false);
+            var pose = await ReadTurnPoseAsync(map, token, feedback: true).ConfigureAwait(false);
             if (pose.Camera.CapturedAt > (first ?? previous).CapturedAt)
             {
                 if (canStart?.Invoke(pose) == true) return pose;

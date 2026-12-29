@@ -134,7 +134,7 @@ internal sealed partial class WowRecoveryUi
         var (view, detail) = ReadAuction(session, context =>
         {
             var sell = ReadSellState(context);
-            if (!sell.Selling || sell.HasDraft) return (sell, BagsOpen: false, Slot: (MerchantBagSlot?)null);
+            if (sell.HasDraft) return (sell, BagsOpen: false, Slot: (MerchantBagSlot?)null);
             _ = _merchantGuid ??= ResolveMerchantGuid(); // Verifies the shared bag frame layout.
             var slots = ReadBagSlots(context.Globals, context.Viewport, context.Bounds, token,
                 out var open, clipObstructed: true, target: (location.Bag, location.Slot));

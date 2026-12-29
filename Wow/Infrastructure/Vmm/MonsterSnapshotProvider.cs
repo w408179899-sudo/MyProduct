@@ -1,4 +1,5 @@
 using Wow.Core.Accounts;
+using Wow.Core.Paths;
 using Wow.Core.Skills;
 
 namespace Wow.Infrastructure.Vmm;
@@ -11,7 +12,7 @@ internal readonly record struct MonsterObservation(Guid Id, NearbyMonster? Value
 internal sealed record MonsterCapture(RouteProcess? Process, MonsterSession? Session = null,
     IReadOnlyList<MonsterObservation>? Observations = null, bool Complete = false, bool Invalidated = false, string? Issue = null,
     SkillGameSession? Owner = null, bool RevivalCoverageComplete = false, MonsterSlotReadIssue? SlotReadIssue = null,
-    bool TraversalVerified = false, HuntRoutePoint[]? EnemyPlayers = null);
+    bool TraversalVerified = false, RadarPlayer[]? RadarPlayers = null, Guid[]? UnreadPlayers = null, IReadOnlySet<Guid>? VerifiedRoster = null);
 
 internal static class MonsterSnapshotFields
 {
@@ -62,7 +63,7 @@ internal sealed class MonsterSnapshotProvider(Func<CancellationToken, MonsterCap
                 if (!input.Invalidated && input.Session is { } session && input.Process == session.Process &&
                     (input.Owner is null || input.Owner == session.Game) &&
                     input.Observations is { } observations && (_published is not null || input.Complete || input.TraversalVerified))
-                    Publish(session, observations, input.Complete);
+                    Publish(session, observations, input.Complete || input.TraversalVerified, input.VerifiedRoster);
                 if (_published is { } snapshot) return snapshot.Values.ToArray();
                 await Task.Delay(25, token).ConfigureAwait(false);
             }
@@ -70,9 +71,11 @@ internal sealed class MonsterSnapshotProvider(Func<CancellationToken, MonsterCap
         finally { _gate.Release(); }
     }
 
-    private void Publish(MonsterSession session, IReadOnlyList<MonsterObservation> observations, bool complete)
+    private void Publish(MonsterSession session, IReadOnlyList<MonsterObservation> observations, bool complete, IReadOnlySet<Guid>? roster)
     {
         var next = complete || _published is null ? new Dictionary<Guid, NearbyMonster>() : new(_published);
+        if (!complete && roster != null)
+            foreach (var id in next.Keys.Where(id => !roster.Contains(id)).ToArray()) next.Remove(id);
         foreach (var observation in observations)
         {
             if (observation.Value is null)

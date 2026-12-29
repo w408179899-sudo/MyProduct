@@ -14,7 +14,7 @@ internal sealed partial class NavigationRadarForm
     {
         if (Disposing || IsDisposed || !CanScan || _map is not { } map || !_browsing && _position is null) return null;
         var bounds = _canvas.SceneBounds;
-        return bounds.CanScanScene ? new(map.MapId, _floor.Value, bounds, map.Doors) : null;
+        return bounds.Width > 0 && bounds.Height > 0 ? new(map.MapId, _floor.Value, bounds, map.Doors) : null;
     }
 
     private void QueueSceneRefresh()
@@ -26,7 +26,7 @@ internal sealed partial class NavigationRadarForm
             _canvas.Scene = null;
             _selectedCandidate = null;
             _canvas.SelectedCandidate = null;
-            _canvas.SceneStatus = CanScan && _map is not null ? UiText.Get("放大地图查看碰撞与可走区域。") : "";
+            _canvas.SceneStatus = "";
         }
         else if (_canvas.Scene is { } shown && _sceneLoaded?.Covers(view) == true)
         {
@@ -65,7 +65,7 @@ internal sealed partial class NavigationRadarForm
             new((decimal)(visible.Bounds.MinX + visible.Bounds.MaxX) / 2,
                 (decimal)(visible.Bounds.MinY + visible.Bounds.MaxY) / 2, visible.Floor), DateTimeOffset.UnixEpoch);
         var margin = visible.Bounds.WithMargin();
-        var area = visible with { Bounds = margin.CanScanScene ? margin : visible.Bounds };
+        var area = visible with { Bounds = margin.OverviewStep == visible.Bounds.OverviewStep ? margin : visible.Bounds };
         using var load = new CancellationTokenSource();
         _sceneLoad = load;
         _scenePending = area;
@@ -114,6 +114,6 @@ internal sealed partial class NavigationRadarForm
         ShowSceneStatus(scene);
     }
 
-    private void ShowSceneStatus(RadarScene scene) => _canvas.SceneStatus = scene.Polygons.Length == 0 && scene.Collision.Length == 0
+    private void ShowSceneStatus(RadarScene scene) => _canvas.SceneStatus = scene.Overview is null && scene.Polygons.Length == 0 && scene.Collision.Length == 0
         ? UiText.Get("当前视野在所选楼层没有可走区域或碰撞。") : "";
 }

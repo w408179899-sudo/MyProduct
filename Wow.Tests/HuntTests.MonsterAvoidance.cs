@@ -38,8 +38,9 @@ internal static partial class HuntTests
     private sealed partial class FakeReader : IWowPlayerSource
     {
         internal SkillObservation<NearbyPlayers>? Players;
+        internal Func<SkillObservation<NearbyPlayers>>? PlayerRead;
         public SkillObservation<NearbyPlayers> ObservePlayers(SkillGameSession session, CancellationToken token) =>
-            Players ?? throw new IOException();
+            PlayerRead?.Invoke() ?? Players ?? throw new IOException();
     }
 
     internal static async Task PlayerPositionsAsync()
@@ -246,6 +247,11 @@ internal static partial class HuntTests
 
     internal static async Task CustomLowAggressorRadiusAsync()
     {
+        var (disabled, target, _) = LowAggressorScenario(18, aggressive: true);
+        await FreeBot(disabled, new Clock(), new FakeHuntNavigation(), ReadAvoidance(Settings with { Mode = HuntMode.Free },
+            """{"lowAggressorPriority":false}""")).TickAsync(default);
+        Check(disabled.FacedPoints.Single() == target.Position, "关闭先清时直接选择原目标。");
+
         var (game, original, _) = LowAggressorScenario(18, aggressive: true);
         var bot = FreeBot(game, new Clock(), new FakeHuntNavigation(), ReadAvoidance(Settings with { Mode = HuntMode.Free }, """
             {"lowAggressorRadius":12}
@@ -266,6 +272,12 @@ internal static partial class HuntTests
             var avoidance = ReadAvoidance(Settings, """
                 {"dangerRadius":12,"groupDistance":30,"groupRadius":12,"floorTolerance":5}
                 """).EffectiveMonsterAvoidance;
+            var groupsOnly = HuntMonsterObstacles.From([first, second, elite], settings:
+                ReadAvoidance(Settings, """{"dangerAvoidance":false,"groupDistance":30}""").EffectiveMonsterAvoidance);
+            Check(groupsOnly.Contains(first.Id) && !groupsOnly.Circles.Any(c => c.IsDanger), "关闭危险怪避让仍避让抱团怪。");
+            var dangerOnly = HuntMonsterObstacles.From([first, second, elite], settings:
+                ReadAvoidance(Settings, """{"groupAvoidance":false,"groupDistance":30}""").EffectiveMonsterAvoidance);
+            Check(!dangerOnly.Contains(first.Id) && dangerOnly.Circles.Single().IsDanger, "关闭抱团避让仍避让危险怪。");
             var obstacles = HuntMonsterObstacles.From([first, second, elite], settings: avoidance);
             Check(obstacles.Circles.Count(circle => circle.IsDanger) == 1 &&
                 obstacles.Circles.All(circle => circle.Radius == 12 && circle.HalfHeight == 5),

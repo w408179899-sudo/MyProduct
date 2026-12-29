@@ -20,12 +20,13 @@ internal sealed partial class WowSkillSnapshotProvider : IStatusSkillSession
         CancellationToken token)
     {
         if (keyboard is null || !KmBoxNetKeyboardInput.SupportsKey(action.Key)) return false;
-        await _gate.WaitAsync(token).ConfigureAwait(false);
+        await EnterSkillInputAsync(expected.Session, Guid.Empty, action.SpellId, token).ConfigureAwait(false);
         try
         {
             var current = Capture(Status, token);
             if (current is null || current.Session != expected.Session || current.ReadyAction(skill) != action) return false;
             token.ThrowIfCancellationRequested();
+            MarkSkillPress(current.Session, Guid.Empty, action.SpellId);
             var result = await keyboard.PressKeyAsync(action.Key, InputTiming.Care(), token).ConfigureAwait(false);
             if (!result.Success) logger.Warn("skill.status.input_unacknowledged");
             return true;

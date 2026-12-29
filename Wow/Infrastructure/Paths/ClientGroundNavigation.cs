@@ -59,7 +59,7 @@ internal static partial class ClientGroundNavigation
         var start = ToMesh(position.Point);
         var end = ToMesh(goal);
         token.ThrowIfCancellationRequested();
-        var source = new WowMapGeometry(archive, position.MapId);
+        var source = new WowMapGeometry(archive, position.MapId, cache);
         // Both resolutions cover the same 96-yard tiles. Detour links matching edges at
         // their actual heights, so one corridor must connect both ends without a straight-line splice.
         var fineTiles = refineEndpoints
@@ -127,7 +127,7 @@ internal static partial class ClientGroundNavigation
             tileSource.Report(details);
             details["attemptMs"] = started.ElapsedMilliseconds;
             reportSearch?.Invoke(details);
-            var goalMesh = nav;
+            HuntMonsterObstacles? avoid = null;
             if (outcome == SearchOutcome.Reached)
             {
                 var exact = CreateRoute(position, start, route, details) with { DetailedGround = detailed };
@@ -147,11 +147,10 @@ internal static partial class ClientGroundNavigation
                 }
                 if (monsterObstacles?.Blocks(exact) == true)
                 {
-                    goalMesh = LoadLocalMesh(archive, position.MapId, start, [end], margin, doors, cache, token, monsterObstacles,
-                        detailed, fineTiles);
+                    avoid = monsterObstacles;
                     details = [];
-                    if (FindPath(goalMesh, start, end, out route, details, token: token, preferWidth: false,
-                        acceptAdjusted: AcceptAdjusted) == SearchOutcome.Reached)
+                    if (FindPath(nav, start, end, out route, details, token: token, preferWidth: false,
+                        acceptAdjusted: AcceptAdjusted, avoid: avoid) == SearchOutcome.Reached)
                     {
                         var detour = CreateRoute(position, start, route, details) with { DetailedGround = detailed };
                         if (Accept(detour)) return PrepareGround(detour, nav, smoothPassage, monsterObstacles, token);
@@ -161,8 +160,8 @@ internal static partial class ClientGroundNavigation
             var hasNearbyGround = false;
             if (goalReach > 0 && outcome != SearchOutcome.StartOutside)
             {
-                var nearby = FindRouteNear(goalMesh, position, start, end, (float)goalReach, goalHeightTolerance ?? DefaultGoalHeightTolerance,
-                    Accept, goalWalls ?? [], token, preferWidth, out hasNearbyGround, checkStand);
+                var nearby = FindRouteNear(nav, position, start, end, (float)goalReach, goalHeightTolerance ?? DefaultGoalHeightTolerance,
+                    Accept, goalWalls ?? [], token, preferWidth, out hasNearbyGround, checkStand, avoid);
                 if (nearby is not null) return PrepareGround(nearby with { DetailedGround = detailed }, nav,
                     smoothPassage, monsterObstacles, token);
             }
@@ -181,7 +180,8 @@ internal static partial class ClientGroundNavigation
 
     private static CoordinateRoute? FindRouteNear(DtNavMesh mesh, RoutePosition position, RcVec3f start, RcVec3f goal,
         float reach, float heightTolerance, Func<CoordinateRoute, bool> acceptRoute, IReadOnlyList<RadarWall> walls,
-        CancellationToken token, bool preferWidth, out bool hasGround, Func<HuntRoutePoint, bool>? checkStand)
+        CancellationToken token, bool preferWidth, out bool hasGround, Func<HuntRoutePoint, bool>? checkStand,
+        HuntMonsterObstacles? avoid = null)
     {
         var query = new DtNavMeshQuery(mesh);
         var filter = new DtQueryDefaultFilter();
@@ -218,7 +218,7 @@ internal static partial class ClientGroundNavigation
                 if (checkStand?.Invoke(ToWorld(candidate)) == false) continue;
                 var details = new Dictionary<string, object?>();
                 if (FindPath(mesh, start, candidate, out var points, details, targetHeightTolerance: DefaultGoalHeightTolerance,
-                        token: token, preferWidth: preferWidth, acceptAdjusted: Adjusted) != SearchOutcome.Reached) continue;
+                        token: token, preferWidth: preferWidth, acceptAdjusted: Adjusted, avoid: avoid) != SearchOutcome.Reached) continue;
                 var landing = points.Length == 0 ? start : points[^1];
                 if (GoalGap(landing) > reach || Math.Abs(landing.Y - goal.Y) > floorTolerance) continue;
                 var route = CreateRoute(position, start, points, details) with { ProjectedGoal = ToWorld(landing) };
@@ -257,7 +257,6 @@ internal static partial class ClientGroundNavigation
         var start = ToMesh(position.Point);
         var targets = destinations.Select(point => InMapBounds(point) ? ToMesh(point) : (RcVec3f?)null).ToArray();
         var mesh = LoadLocalMesh(archive, position.MapId, start, targets, 72f, doors, cache, token);
-        DtNavMesh? detourMesh = null;
         var tolerance = projectGround ? 12f : 2.5f;
         var terrain = projectGround && monsterObstacles?.Circles.Any(c => c.IsDanger) == true
             ? new DtNavMeshQuery(mesh) : null;
@@ -267,7 +266,7 @@ internal static partial class ClientGroundNavigation
         {
             token.ThrowIfCancellationRequested();
             if (targets[index] is not { } end) continue;
-            var route = PlanOn(mesh, end);
+            var route = PlanOn(end);
             if (route is null && suspect && recoverStart is not null)
             {
                 var corrected = recoverStart(destinations[index]);
@@ -280,8 +279,7 @@ internal static partial class ClientGroundNavigation
             {
                 var landing = route.Waypoints.Count == 0 ? route.Start : route.Waypoints[^1];
                 if (monsterObstacles.Blocks(landing, landing)) continue;
-                detourMesh ??= LoadLocalMesh(archive, position.MapId, start, targets, 72f, doors, cache, token, monsterObstacles);
-                route = PlanOn(detourMesh, end);
+                route = PlanOn(end, monsterObstacles);
                 if (route is not null && monsterObstacles.Blocks(route)) continue;
             }
             if (terrain is not null && route is { Waypoints.Count: > 0 } && AtFoot(ToMesh(route.Waypoints[^1])))
@@ -314,11 +312,11 @@ internal static partial class ClientGroundNavigation
             return false;
         }
 
-        CoordinateRoute? PlanOn(DtNavMesh navigation, RcVec3f end)
+        CoordinateRoute? PlanOn(RcVec3f end, HuntMonsterObstacles? avoid = null)
         {
             var details = new Dictionary<string, object?>();
-            var outcome = FindPath(navigation, start, end, out var points, details, targetHeightTolerance: tolerance,
-                    token: token, preferWidth: false, improveCorners: false);
+            var outcome = FindPath(mesh, start, end, out var points, details, targetHeightTolerance: tolerance,
+                    token: token, preferWidth: false, improveCorners: false, avoid: avoid);
             suspect = SuspectStart(details);
             return outcome == SearchOutcome.Reached ? CreateRoute(position, start, points, details) : null;
         }
@@ -368,10 +366,10 @@ internal static partial class ClientGroundNavigation
 
     private static DtNavMesh LoadLocalMesh(IWowNavigationArchive archive, uint map, RcVec3f start, IReadOnlyList<RcVec3f?> targets,
         float margin, IReadOnlyList<RadarDoor>? doors, NavigationMeshCache? cache, CancellationToken token,
-        HuntMonsterObstacles? monsterObstacles = null, bool detailed = false, IReadOnlySet<(int X, int Z)>? fineTiles = null)
+        bool detailed = false)
     {
-        var source = new WowMapGeometry(archive, map);
-        var tiles = new NavigationTiles(archive, source, map, cache, token, monsterObstacles, detailed, fineTiles);
+        var source = new WowMapGeometry(archive, map, cache);
+        var tiles = new NavigationTiles(archive, source, map, cache, token, detailed);
         var mesh = NewMesh();
         var links = new DoorLinks(source, doors, token);
         var covered = new HashSet<(int X, int Z)>();
@@ -404,7 +402,7 @@ internal static partial class ClientGroundNavigation
     }
 
     private static DtNavMeshCreateParams? BuildTile(WowMapGeometry source, int x, int z, CancellationToken token,
-        IReadOnlyList<HuntMonsterCircle>? monsterCircles = null, bool detailed = false)
+        bool detailed = false)
     {
         var pad = (detailed ? DetailedCellSize : CellSize) * Border;
         var minX = Origin + x * TileSize;
@@ -412,7 +410,6 @@ internal static partial class ClientGroundNavigation
         var geometry = source.Read(minX - pad, minZ - pad, minX + TileSize + pad, minZ + TileSize + pad, token);
         if (geometry.Triangles.Count == 0) return null;
         var input = new RcSampleInputGeomProvider(geometry.Vertices, geometry.Triangles);
-        if (monsterCircles is not null) AddMonsterVolumes(input, monsterCircles);
         var boundsMin = new RcVec3f(Origin, input.GetMeshBoundsMin().Y - 2, Origin);
         var boundsMax = new RcVec3f(-Origin, input.GetMeshBoundsMax().Y + 2, -Origin);
         var result = new RcBuilder().Build(input, new RcBuilderConfig(detailed ? DetailedConfig : Config, boundsMin, boundsMax, x, z), false);
@@ -435,7 +432,7 @@ internal static partial class ClientGroundNavigation
     private static SearchOutcome FindPath(DtNavMesh nav, RcVec3f start, RcVec3f end, out RcVec3f[] waypoints,
         Dictionary<string, object?> details, bool allowPartial = false, float targetHeightTolerance = 2.5f,
         CancellationToken token = default, bool preferWidth = true, bool improveCorners = true,
-        Func<RcVec3f[], bool>? acceptAdjusted = null)
+        Func<RcVec3f[], bool>? acceptAdjusted = null, HuntMonsterObstacles? avoid = null)
     {
         waypoints = [];
         var query = new DtNavMeshQuery(nav);
@@ -447,7 +444,8 @@ internal static partial class ClientGroundNavigation
         if (!startAccepted) return SearchOutcome.StartOutside;
         if (!endAccepted) return SearchOutcome.EndOutside;
         var corridor = new long[16_384];
-        IDtQueryFilter costFilter = preferWidth ? new GroundClearanceFilter(nav, token) : filter;
+        IDtQueryFilter costFilter = avoid is not null ? new ObstacleCostFilter(avoid, token) :
+            preferWidth ? new GroundClearanceFilter(nav, token) : filter;
         var found = query.FindPath(startRef, endRef, a, b, costFilter, corridor, out var count, corridor.Length);
         details["pathQuerySucceeded"] = found.Succeeded();
         details["corridorPolygons"] = count;
@@ -490,6 +488,8 @@ internal static partial class ClientGroundNavigation
                 doorCrossings++;
             }
         }
+        if (avoid is not null && !AvoidObstacles(nav, query, filter, start, points, doorPoints, doorExits, avoid, token))
+            return SearchOutcome.NoStraightPath;
         details["doorCrossings"] = doorCrossings;
         if (doorExits is not null) details["doorExits"] = doorExits;
         else details.Remove("doorExits");

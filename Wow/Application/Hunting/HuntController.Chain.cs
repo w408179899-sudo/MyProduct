@@ -72,6 +72,7 @@ internal sealed partial class HuntController
                 if (!other.IsElite && !other.Aggressive) continue;
                 if (other.Position is not { } pos) { blocked=true; break; }
                 var high=other.IsElite || other.Level-frame.PlayerLevel>=_monsterAvoidance.DangerLevelDifference;
+                if (high && !_monsterAvoidance.DangerAvoidance) continue;
                 var circle=new HuntMonsterCircle(pos,high ? _monsterAvoidance.DangerRadius : _monsterAvoidance.LowAggressorRadius,
                     _monsterAvoidance.FloorTolerance,high);
                 if (HuntMonsterObstacles.Intersects(here,point,circle)) { blocked=true; break; }

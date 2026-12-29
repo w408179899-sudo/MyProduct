@@ -22,7 +22,7 @@ internal static partial class HuntTests
         game.World = game.World with { Session = scope, Position = new(1, start, DateTimeOffset.UnixEpoch) };
         game.Monsters = new(scope, []);
         var clock = new Clock();
-        var cache = new NavigationMeshCache(Path.Combine(AppContext.BaseDirectory, "escape-mesh"));
+        using var cache = NavigationBundleTests.OfflineCache("escape-mesh");
         var root = Path.Combine(AppContext.BaseDirectory, "escape-logs", Guid.NewGuid().ToString("N"));
         using var log = new FileAppLogger(root);
         using var nav = new DmaHuntNavigation(() => directory, null, new(), cache, log);
@@ -101,7 +101,7 @@ internal static partial class HuntTests
     internal static void WaterEscapeReplay()
     {
         if (Environment.GetEnvironmentVariable("WOW_ESCAPE_MAP") is not { } directory) return;
-        var cache = new NavigationMeshCache(Path.Combine(AppContext.BaseDirectory, "escape-mesh"));
+        using var cache = NavigationBundleTests.OfflineCache("escape-mesh");
         using var nav = new DmaHuntNavigation(() => directory, null, new(), cache, NoOpAppLogger.Instance);
         var start = new RoutePosition(0, new(-5693.308m, -3495.146m, 297.3183m), DateTimeOffset.UnixEpoch);
         var previous = new HuntRoutePoint(-5696.509m, -3493.995m, 297.9913m);
@@ -130,7 +130,7 @@ internal static partial class HuntTests
         game.World = game.World with { Session = scope, Position = new(1, start, DateTimeOffset.UnixEpoch) };
         game.Monsters = new(scope, []);
         var clock = new Clock();
-        var cache = new NavigationMeshCache(Path.Combine(AppContext.BaseDirectory, "escape-mesh"));
+        using var cache = NavigationBundleTests.OfflineCache("escape-mesh");
         var root = Path.Combine(AppContext.BaseDirectory, "escape-logs", Guid.NewGuid().ToString("N"));
         using var log = new FileAppLogger(root);
         using var nav = new DmaHuntNavigation(() => directory, null, new(), cache, log);

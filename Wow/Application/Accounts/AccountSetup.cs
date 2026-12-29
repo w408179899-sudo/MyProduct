@@ -83,6 +83,21 @@ internal sealed class AccountSetup(IAccountProfileStore accounts, HardwareSetup 
             schedule ?? (applyPreferences is null ? null : applyPreferences.Schedule ?? new DailyScheduleSettings())));
     }
 
+#if WOW_LOCAL_AUCTION
+    internal AuctionFavorite[] UpdateAuctionFavorite(Guid id, AuctionFavorite favorite, bool remove)
+    {
+        AuctionFavorite[] result = [];
+        Edit(id, (account, _) =>
+        {
+            var items = (account.AuctionFavorites ?? []).Where(x => x is not null && !favorite.SameItem(x)).ToList();
+            if (!remove) items.Insert(0, favorite);
+            result = items.ToArray();
+            return account with { AuctionFavorites = result };
+        });
+        return result;
+    }
+#endif
+
     public void SaveBagAssignments(Guid id, IReadOnlySet<string> names, BagFilterSettings draft) =>
         Edit(id, (account, _) =>
         {

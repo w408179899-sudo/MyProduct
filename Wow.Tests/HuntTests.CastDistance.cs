@@ -345,6 +345,7 @@ internal static partial class HuntTests
         var reader = new FakeReader
         {
             World = FrameWorld() with { Target = new(enemy.Id, 100, true, false, enemy.Position, Defending: true) },
+            TurnCameraRead = () => new(0, 10, Now.AddMilliseconds(1)),
             CombatRead = () => new(FrameWithOpening(enemy.Id), true)
         };
         var input = new RecordingInput { OnForwardDown = () => ObservePosition(6) };

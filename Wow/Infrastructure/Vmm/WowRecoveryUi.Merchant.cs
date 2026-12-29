@@ -43,26 +43,19 @@ internal sealed partial class WowRecoveryUi
 {
     private Rectangle ReadJunkPrompt(ulong globals, UiViewport viewport, ulong dialog)
     {
-        var which = Get(dialog, "which");
-        if (which.Kind != String || Text(which) != "GENERIC_CONFIRMATION" ||
-            !ReadRect(Native(dialog)).Visible || Get(dialog, "acceptDelay").Kind != Nil) return Rectangle.Empty;
+        if (!ReadRect(Native(dialog)).Visible || Get(dialog, "acceptDelay").Kind != Nil) return Rectangle.Empty;
         for (var i = 1; i <= 4; i++)
         {
             var name = $"StaticPopup{i}";
             if (Get(globals, name) != (TableType, dialog)) continue;
-            var button = Table(Get(globals, name + "Button1"));
-            var native = Native(button);
+            var native = Native(Table(Get(globals, name + "Button1")));
             var bounds = VisibleFrame(viewport, native, name + "Button1");
             var (offset, mask) = _merchantButtonEnabled ??= WowMerchantLayout.ResolveButtonEnabled(memory.Relative);
             if (bounds.IsEmpty || !ButtonEnabled(native, offset, mask, name + "Button1")) return Rectangle.Empty;
-            var label = ReadLabel(memory, Native(Table(Get(button, "Text"))));
-            return IsJunkConfirmLabel(label) && Get(dialog, "which") == which &&
-                ShownDialogs(globals).AsSpan().SequenceEqual([dialog]) ? bounds : Rectangle.Empty;
+            return bounds;
         }
         return Rectangle.Empty;
     }
-
-    internal static bool IsJunkConfirmLabel(string label) => label == "是";
 
     private uint? _merchantGuid;
     private const uint CursorModeCode = 0x131E177;

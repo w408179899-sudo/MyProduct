@@ -17,6 +17,20 @@ internal sealed partial class WowSkillSnapshotProvider
     private bool RadarSurveyDue => Environment.TickCount64 < Volatile.Read(ref _radarRequestedUntil) &&
         (_radarUnits is not { } last || Environment.TickCount64 >= last.NextScan);
 
+    private RadarPlayer[] MergeRadarPlayers(SkillGameSession session, RadarPlayer[]? current, Guid[]? unread) =>
+        MergeRadarPlayers(_radarUnits is { } last && last.Session == session ? last.Snapshot.Value.Players : [], current, unread);
+
+    internal static RadarPlayer[] MergeRadarPlayers(RadarPlayer[] previous, RadarPlayer[]? current, Guid[]? unread)
+    {
+        if (current is null) return previous.ToArray();
+        var byId = previous.ToDictionary(p => p.Id);
+        var result = current.Select(p => p.ClassId is null && byId.TryGetValue(p.Id, out var prior)
+            ? p with { ClassId = prior.ClassId } : p).ToList();
+        if (unread is { Length: > 0 })
+            result.AddRange(previous.Where(p => unread.Contains(p.Id)));
+        return result.ToArray();
+    }
+
     private void CacheRadarUnits(SkillGameSession session, PublishedWowSnapshot<RadarUnits> markers) =>
         Volatile.Write(ref _radarUnits, new(session, markers, Environment.TickCount64 + 900));
 

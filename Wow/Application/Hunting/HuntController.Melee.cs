@@ -17,6 +17,13 @@ internal sealed partial class HuntController
         if (combat.Attack is { Mode: > 0 }) _startedAttack = null;
         if (!settings.HunterEnabled || combat.MeleeStartKey is null ||
             _startedAttack == (combat.Session, combat.Target)) return false;
+        if (IsFreeHunt && !_engagedDefense)
+        {
+            var current = await game.ReadWorldAsync(token).ConfigureAwait(false);
+            if (!TryGetCombatTarget(current, combat, out _) ||
+                CheckingOpening(current) && !await ConfirmAttackAvoidanceAsync(current, combat, token).ConfigureAwait(false))
+                return true;
+        }
         var sent = await game.TryCastAsync(combat, MeleeStart.Spell, token, melee: true).ConfigureAwait(false);
         if (sent is null) return false;
         // The key toggles. A delayed or lost acknowledgement must not cause a second press.

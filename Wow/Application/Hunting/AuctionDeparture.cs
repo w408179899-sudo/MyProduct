@@ -13,9 +13,11 @@ internal static class AuctionDeparture
         token.ThrowIfCancellationRequested();
         try
         {
-            if (inventory.CurrentAuctionRules(filter).Auction is not { Count: > 0 })
+            var initial = inventory.CurrentAuctionRules(filter);
+            if (!initial.HasAuctionRules)
                 return Skip("no_auction_rules");
-            var bag = await inventory.ReadListingInventoryAsync(session, token).ConfigureAwait(false);
+            var bag = await (initial.AllAuction ? inventory.ReadQualityListingAsync(session, token) :
+                inventory.ReadListingInventoryAsync(session, token)).ConfigureAwait(false);
             token.ThrowIfCancellationRequested();
             if (bag is null) return Skip("inventory_unavailable");
             var rules = inventory.CurrentAuctionRules(filter);

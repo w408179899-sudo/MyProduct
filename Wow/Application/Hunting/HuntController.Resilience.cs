@@ -63,6 +63,10 @@ internal sealed partial class HuntController
             }
             throw;
         }
+        finally
+        {
+            if (_openingRejected) ResetEngagement();
+        }
 
         // Report only after workflow persistence and the session's step wrapper have returned.
         if (!_stepCompleted) return;

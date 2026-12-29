@@ -48,6 +48,8 @@ internal sealed class MerchantTradingPausedException() : Exception("角色状态
 internal interface IAuctionInventorySession
 {
     Task<BagInventory?> ReadListingInventoryAsync(SkillGameSession session, CancellationToken token);
+    Task<BagInventory?> ReadQualityListingAsync(SkillGameSession session, CancellationToken token) =>
+        ReadListingInventoryAsync(session, token);
     BagFilterSettings CurrentAuctionRules(BagFilterSettings filter) => filter;
 }
 

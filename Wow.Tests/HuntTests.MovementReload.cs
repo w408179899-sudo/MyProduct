@@ -8,13 +8,46 @@ namespace Wow.Tests;
 
 internal static partial class HuntTests
 {
+    internal static async Task IndependentCameraFeedbackAsync()
+    {
+        foreach (var stop in new[] { "none", "danger", "death" })
+        {
+            var world = FrameWorld() with { Life = HuntLife.Alive, OnTaxi = false };
+            var moved = false;
+            var cameras = 0;
+            var guards = 0;
+            var reader = new FakeReader
+            {
+                WorldRead = () => new(moved && stop == "death" ? world with { Life = HuntLife.Dead } : world, true),
+                PoseRead = () => moved ? throw new InvalidOperationException("原地转向反馈回读了坐标")
+                    : new(new(Scope, new(Position(Start), new(0, 10, DateTimeOffset.UtcNow), false)), true),
+                TurnCameraRead = () => stop == "death" ? throw new IOException("死亡期间镜头短读") :
+                    new(++cameras < 4 ? 80 : 90, 10, DateTimeOffset.UtcNow)
+            };
+            var input = new RecordingInput { OnMouseMove = (_, _) => moved = true };
+            using var provider = new WowSkillSnapshotProvider(reader, NoOpAppLogger.Instance);
+            var game = new DmaHuntSession(provider, input, input, cameraCalibration: new() { PrecisionTurning = true });
+            using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+            var result = await game.FaceAsync(world, new(0, 50, 0), (_, _) =>
+            {
+                guards++;
+                return Task.FromResult(!moved || stop != "danger");
+            }, deadline.Token, combatYawTolerance: 2);
+            Check(moved && guards > 0 && input.ForwardDowns == 0 && result == (stop switch
+            {
+                "danger" => HuntMove.Interrupted, "death" => HuntMove.Died, _ => HuntMove.Arrived
+            }), $"独立转向检查 {stop} result={result} cameras={cameras} guards={guards}");
+        }
+    }
+
     internal static void CameraRetriesUseProvider()
     {
         var root = new DirectoryInfo(AppContext.BaseDirectory);
         while (root is not null && !File.Exists(Path.Combine(root.FullName, "WOWwow.sln"))) root = root.Parent;
         if (root is null) throw new DirectoryNotFoundException("需要仓库源码以核查转向快照边界。");
         var adapter = File.ReadAllText(Path.Combine(root.FullName, "Wow", "Infrastructure", "Vmm", "DmaHuntSession.cs"));
-        Check(adapter.Contains("snapshots.ReadHuntPosePublicationAsync(") &&
+        Check(adapter.Contains("snapshots.ReadHuntPosePublicationAsync(") && adapter.Contains("snapshots.ReadHuntCameraAsync(") &&
+            !adapter.Contains("ObserveHuntCamera(") &&
             !adapter.Contains("ObserveHuntPose(") && !adapter.Contains("ObservePose(") &&
             !adapter.Contains("WowRoutePositionProbe") && !adapter.Contains("snapshots.ReadPoseAsync("),
             "挂机转向重试只能从 Provider 获取已核验的路径姿态。");
@@ -91,6 +124,13 @@ internal static partial class HuntTests
         clock.Advance(29000);
         Check(stall.Progress.Poll(false) == HuntRecoveryAction.RestartWorker,
             "持续 60 秒没有新姿态，须由全局监控接管。");
+        reader.TurnCameraRead = () => new(0, 10, DateTimeOffset.UnixEpoch);
+        Check(!await game.PrepareMovementPlanAsync(world, limit.Token) && moves == firstBatch,
+            "旧镜头仍未恢复时，不得重新生成起点路线。");
+        reader.TurnCameraRead = () => new(15, 10, clock.GetUtcNow());
+        Check(await game.PrepareMovementPlanAsync(world, limit.Token) && moves == firstBatch,
+            "同一会话新镜头恢复后才能重新规划，检查本身不得拖动。");
+        reader.TurnCameraRead = null;
         reader.PoseRead = () => new(new(Scope, new(Position(ghost ? Point3 : Start),
             new(15, 10, clock.GetUtcNow()), ghost)), true);
         Check(await Walk() == HuntMove.Interrupted && moves > firstBatch, "新镜头到达后应允许重新计算并转向。");

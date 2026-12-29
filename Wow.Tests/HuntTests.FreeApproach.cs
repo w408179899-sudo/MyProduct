@@ -205,6 +205,7 @@ internal static partial class HuntTests
 
     internal static async Task MeleeTabApproachAsync()
     {
+        foreach (var strike in new[] { false, true })
         foreach (var smart in new[] { false, true })
         foreach (var confirm in new[] { false, true })
         {
@@ -214,6 +215,8 @@ internal static partial class HuntTests
             var bot = FreeBot(game, clock, new FakeHuntNavigation { ClearShot = true }, Settings with
             {
                 Mode = HuntMode.Free, SmartTargeting = smart, AttackDistance = 5, TargetAcquireDistance = 20,
+                Skills = strike ? new() { Enabled = true, Rogue = new() { Enabled = true },
+                    Priority = [new(1752, "邪恶攻击")] } : Settings.Skills,
                 MonsterSnap = new() { Melee = true, Hybrid = true, UseLeftClick = true, MousePercent = 100 }
             });
             var stopped = false;
@@ -232,7 +235,14 @@ internal static partial class HuntTests
                 Check(await Step(6, 200) && game.Inputs.Count == 2, "选错后继续移动并重试");
                 if (confirm) game.World = game.World with { Target = new(unit.Id, 100, true, false, unit.Position, 15) };
                 Check(await Step(8, 100) && await Step(16, 100), "近战距离外不因选怪停车");
+                if (strike) game.Combat = Frame(unit.Id) with
+                {
+                    Keys = Frame(unit.Id).Keys.SetItem(1752, "D2"), TargetDistance = 3.5f,
+                    Rogue = new(105, 105, 0, 100, 100, false)
+                };
                 stopped = !await Step(16.5m, 100);
+                if (strike) Check(confirm ? game.Spells.SequenceEqual([1752u]) : game.Spells.Count == 0,
+                    "自由挂机只对已确认的近战目标在移动中按邪恶攻击");
                 return HuntMove.Interrupted;
             };
             await bot.TickAsync(default);
@@ -267,6 +277,7 @@ internal static partial class HuntTests
             return new(reader.World, true);
         };
         reader.CombatRead = () => new(FrameWithOpening(reader.World.Target.Id), true);
+        reader.TurnCameraRead = () => new(0, 10, Now.AddMilliseconds(1));
         ObservePosition(0);
         using var provider = new WowSkillSnapshotProvider(reader, NoOpAppLogger.Instance, input);
         var snap = new MonsterSnapSettings { Melee = melee, Hybrid = melee, UseLeftClick = melee, MousePercent = 100 };

@@ -193,36 +193,37 @@ internal static class SmoothMovingObstacleTests
         throw new InvalidOperationException("超时松 W 之后应请求按新位置重新规划。");
     }
 
-    internal static async Task ResumeAfterFreshGuardAsync()
+    internal static async Task ResumeAfterFreshGuardAsync(int brakes = 1)
     {
         var device = new RouteExecutionTests.SimulatedInput(0, 10);
         var progress = new HuntController.HuntRouteProgress(static obs => obs);
         var walk = progress.Track((new CoordinateRoute(1, default, [new(8, 0, 0)], 8) { SmoothGround = Floor }).ToWalkRequest());
         var x = 0m;
-        var delayed = false;
+        var delayed = 0;
         var stationaryChecks = 0;
-        using var limit = new CancellationTokenSource(3500);
+        using var limit = new CancellationTokenSource(3500 + 1500 * brakes);
         var follower = new RouteFollower(async ct =>
         {
             var now = DateTimeOffset.UtcNow;
             if (device.Walking)
             {
                 x += .4m;
-                if (!delayed)
+                if (delayed > 0) Check(stationaryChecks >= 3, "超时后没有等到新一轮守卫，不能再次发 W。");
+                if (delayed < brakes)
                 {
                     await Task.Delay(640, ct);
                     Check(!device.Walking, "超时观察结束前必须松键。");
-                    delayed = true;
+                    delayed++;
+                    stationaryChecks = 0;
                 }
-                else Check(stationaryChecks >= 3, "超时后没有等到新一轮守卫，不能再次发 W。");
             }
-            else if (delayed) stationaryChecks++;
+            else if (delayed > 0) stationaryChecks++;
             var frame = Initial with { Position = new(1, new(x, 0, 0), now) };
             if (stationaryChecks == 0 || stationaryChecks >= 3) progress.Blocks(frame, HuntMonsterObstacles.Empty);
             return new RouteFollowPose(frame.Position, new(0, 10, now), false);
         }, device, dragOptions: new(PathPollMs: 1));
         await follower.ExecuteAsync(walk, limit.Token);
-        Check(x >= 7.15m && device.Starts == 2 && !device.Walking && !device.Right, "守卫恢复后应继续前往原目标。");
+        Check(x >= 7.15m && device.Starts == brakes + 1 && !device.Walking && !device.Right, "守卫恢复后应继续前往原目标。");
     }
 
     internal static async Task HungGuardAsync()

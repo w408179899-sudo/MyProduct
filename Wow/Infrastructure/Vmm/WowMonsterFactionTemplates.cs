@@ -5,7 +5,7 @@ namespace Wow.Infrastructure.Vmm;
 
 internal sealed class FactionTemplateUnavailableException(string message) : IOException(message);
 
-// This instance is owned by one MonsterSession. Only static DB2 data is retained across captures.
+// Readers own a single capture's device lease. Only DB2 data can cross captures.
 internal sealed class WowMonsterFactionTemplates(ulong module, Func<ulong, int, byte[]> read)
 {
     private const uint TemplatesRva = 0x7FFCA40; // UnitReaction faction template storage, 71619 RIP reference.
@@ -18,6 +18,15 @@ internal sealed class WowMonsterFactionTemplates(ulong module, Func<ulong, int, 
     private const int StorageActivityEnd = StorageActivityStart + 3 * sizeof(uint);
     private readonly ulong _table = module + TemplatesRva;
     private Table? _current;
+    private Action<Table?>? _save;
+
+    internal sealed class SessionCache(ulong moduleBase)
+    {
+        private Table? _verified;
+
+        internal WowMonsterFactionTemplates Open(Func<ulong, int, byte[]> currentRead) =>
+            new(moduleBase, currentRead) { _current = _verified, _save = table => _verified = table };
+    }
 
     internal void Refresh()
     {
@@ -31,10 +40,12 @@ internal sealed class WowMonsterFactionTemplates(ulong module, Func<ulong, int, 
             ReadMissingIndexPages(table);
             Confirm(table);
             _current = table;
+            _save?.Invoke(table);
         }
         catch
         {
             _current = null;
+            _save?.Invoke(null);
             throw;
         }
     }

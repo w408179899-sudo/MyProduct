@@ -635,6 +635,8 @@ internal static class MerchantSaleTests
             throw new NotSupportedException();
         public SkillObservation<HuntPoseObservation> ObserveHuntPose(SkillGameSession session, CancellationToken token) =>
             new(new(session, new(World.Position, new(0, 10, DateTimeOffset.UtcNow), false)), true);
+        public SkillObservation<HuntCameraObservation> ObserveHuntCamera(SkillGameSession session, CancellationToken token) =>
+            new(new(session, new(0, 10, DateTimeOffset.UtcNow)), true);
         public SkillObservation<HuntRecoveryUi> ObserveRecoveryUi(SkillGameSession session, CancellationToken token) =>
             throw new NotSupportedException();
 
@@ -680,9 +682,13 @@ internal static class MerchantSaleTests
             "先一次卖完所有灰色，再乱序卖名单物品，保留受保护的非灰物品。");
 
         source.Bags = [grey, other];
-        Check(WowRecoveryUi.IsJunkConfirmLabel("是") &&
-            !WowRecoveryUi.IsJunkConfirmLabel("否") && !WowRecoveryUi.IsJunkConfirmLabel("") &&
-            !WowRecoveryUi.IsJunkConfirmLabel("是的"), "卖灰只匹配按钮文字“是”，不依赖弹窗正文。");
+        var root = new DirectoryInfo(AppContext.BaseDirectory);
+        while (root != null && !File.Exists(Path.Combine(root.FullName, "WOWwow.sln"))) root = root.Parent;
+        var code = File.ReadAllText(Path.Combine(root!.FullName, "Wow/Infrastructure/Vmm/WowRecoveryUi.Merchant.cs"));
+        var start = code.IndexOf("private Rectangle ReadJunkPrompt(", StringComparison.Ordinal);
+        var prompt = code[start..code.IndexOf("\n    }", start, StringComparison.Ordinal)];
+        Check(prompt.Contains("name + \"Button1\"") && !prompt.Contains("ReadLabel(") &&
+            !prompt.Contains("Text(") && !prompt.Contains("\"Text\""), "卖灰只定位弹窗 Button1，不解码弹窗和按钮文字。");
         source.Popup = true;
         source.Cursor = new(160, 75);
         var ui = (await provider.ReadJunkWindowAsync(stop.Token))!;
@@ -1852,6 +1858,280 @@ internal static class MerchantSaleTests
     }
 
 #if WOW_LOCAL_AUCTION
+    internal static async Task ScanCycleAsync(bool remainLow = false, bool hourly = true)
+    {
+        var point = new HuntRoutePoint(5, 5, 5);
+        var npc = new CleanupNpcBinding(8673, "拍卖师", 1) { Position = point, CanAuction = true };
+        var source = new AuctionSource(npc, [], point) { Open = true, WalletCopper = 12345 };
+        source.World = source.World with { OnTaxi = false };
+        var input = new Input(source);
+        using var provider = new WowSkillSnapshotProvider(source, NoOpAppLogger.Instance);
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(28));
+        var clock = new SlotClock();
+        var refresh = new Rectangle(440, 120, 20, 20);
+        var buy = new Rectangle(310, 310, 80, 20);
+        var confirm = new Rectangle(310, 250, 80, 20);
+        var fields = new ScanSellFields(default, default, default, default, default, true, default);
+        var dialog = false;
+        ulong version = 1;
+        int bought = 0, visits = 0, posts = 0;
+        source.Commodity = () => dialog ? new(8170, "硬甲皮", 1, 921, default, default, true, confirm, 0) :
+            new(8170, "硬甲皮", 1, 921, refresh, buy, false, default, version);
+        source.Listing = () => new(null!, source.Draft, new(8170, 1, 1, 3, [950, 960, 971]), fields);
+        input.HandleKey = key =>
+        {
+            Check(key == "F" && !source.Open, "整备只能按交互键开窗");
+            source.Open = true;
+            return true;
+        };
+        input.HandleOutsideMerchantClick = button =>
+        {
+            var at = source.Cursor;
+            if (button == InputMouseButton.Right)
+            {
+                var item = source.Bags.Single();
+                Check(Source.Hit(item.Slot).Contains(at) && visits > posts, "收件后只登记本轮商品");
+                source.Selling = true;
+                source.Draft = new(item.Bag, item.Slot, null, 970, AuctionSource.Post, true);
+            }
+            else if (AuctionSource.CloseHit.Contains(at)) source.Open = source.Selling = false;
+            else if (source.Draft is not null && AuctionSource.Post.Contains(at))
+            {
+                posts++;
+                source.WalletCopper -= 10;
+                source.Bags = [];
+                source.Draft = null;
+            }
+            else if (refresh.Contains(at)) version++;
+            else if (buy.Contains(at))
+            {
+                var expectedPosts = !hourly && bought == 3 ? 2 : bought;
+                Check(!dialog && posts == expectedPosts && !source.Selling, "仅在开启按小时整备时第三件后须先上架");
+                dialog = true;
+            }
+            else if (confirm.Contains(at))
+            {
+                Check(dialog, "未发起购买");
+                bought++;
+                dialog = false;
+                source.WalletCopper -= 921;
+                if (bought == 3) clock.Milliseconds += 3_600_000;
+                version++;
+            }
+            else throw new InvalidOperationException($"意外点击 {at}");
+        };
+        var waiting = false;
+        var progress = new Progress<string>(message =>
+        {
+            if (remainLow && message.Contains("余额仍低于"))
+            {
+                waiting = true;
+                timeout.Cancel();
+            }
+        });
+        var scan = new DmaAuctionScan(provider, input, input, progress,
+            approach: (_, world, _) => Task.FromResult(world),
+            collect: (_, _, _) =>
+            {
+                visits++;
+                var expectedBought = !hourly && visits == 3 ? 4 : visits;
+                Check(!source.Open && !dialog && bought == expectedBought, "仅在低余额、满额或启用的定时整备时收件");
+                source.WalletCopper += !remainLow && visits == 1 ? 10_000UL : 100UL;
+                source.Bags = [Item("硬甲皮", ItemQuality.Common, 1) with { EntryId = 8170, Quantity = 1 }];
+                return Task.CompletedTask;
+            }) { Clock = clock };
+        var purchases = new List<int>();
+        try
+        {
+            await scan.RunAsync(new("硬甲皮", 921, Quantity: remainLow ? 1 : 2, ItemId: 8170)
+                { AuctionNpc = npc, Mailbox = new(1, 179896, point), ReserveCopper = 12345, HourlyService = hourly }, timeout.Token, update: value =>
+                {
+                    if (value.Pending == 0 && value.Purchased > 0 && purchases.LastOrDefault() != value.Purchased)
+                    {
+                        Check(value.Spent == value.Purchased * 921, "整备期间收款和保证金不计入买入成本");
+                        purchases.Add(value.Purchased);
+                    }
+                    if (bought == 4 && value.Purchased == 0) timeout.Cancel();
+                });
+        }
+        catch (OperationCanceledException) when (timeout.IsCancellationRequested) { }
+        if (remainLow)
+        {
+            Check(waiting && visits == 1 && posts == 1 && bought == 1 && !source.Open,
+                "整备后仍低于设定金额，等待下一次整备时可停止，不重复收件和购买");
+            return;
+        }
+        var expectedVisits = hourly ? 4 : 3;
+        Check(visits == expectedVisits && posts == expectedVisits && bought == 4 && purchases.SequenceEqual([1, 2, 1, 2]),
+            $"整点保留进度，买满收件上架后重置数量 {visits}/{posts}/{bought}");
+    }
+
+    internal static async Task ScanListingAsync()
+    {
+        Check(WowRecoveryUi.IsTwoHours("2 小时") && !WowRecoveryUi.IsTwoHours("12 小时"), "必须确认两小时");
+        var point = new HuntRoutePoint(5, 5, 5);
+        var npc = new CleanupNpcBinding(8673, "拍卖师", 1) { Position = point, CanAuction = true };
+        var items = Enumerable.Range(1, 5).Select(slot => Item("硬甲皮", ItemQuality.Common, slot) with
+            { EntryId = 8170, Quantity = slot == 2 ? 20u : 2u })
+            .Append(Item("硬甲皮", ItemQuality.Common, 6) with { EntryId = 9999 })
+            .Append(Item("硬甲皮碎片", ItemQuality.Common, 7))
+            .Append(Item("其他商品", ItemQuality.Common, 8)).ToArray();
+        var source = new AuctionSource(npc, items, point) { Open = true, Selling = false };
+        var input = new ListingInput(source);
+        using var provider = new WowSkillSnapshotProvider(source, NoOpAppLogger.Instance);
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(45));
+        var fields = new ScanSellFields(new(235, 150, 20, 20), new(265, 150, 20, 20), new(295, 150, 20, 20),
+            new(225, 190, 60, 20), new(230, 218, 40, 16), false, new(310, 110, 20, 20));
+
+        var stage = 0;
+        ulong revision = 5;
+        var repriced = false;
+        var keyFailed = false;
+        var interrupted = false;
+        var copperAttempts = 0;
+        var staged = new List<int>();
+        var selected = false;
+        var menu = false;
+        var posts = new List<int>();
+        var cleared = new List<int>();
+        var amounts = new int[3];
+        int active = -1;
+        source.Listing = () =>
+        {
+            if (source.Draft is not { } draft) return new(null!, null, null, null);
+            var atPost = AuctionSource.Post.Contains(source.Cursor);
+            long[] rows = stage == 1 ? [50, 60] : stage == 2 ? [943, 948, 949, 950] : [50, 100, 12346];
+            if (stage == 3 && atPost) repriced = true;
+            if (stage == 3 && repriced) rows[^1]++;
+            if (stage == 2) revision++;
+            var controls = fields;
+            if (stage == 5 && copperAttempts == 1 && !interrupted)
+            {
+                interrupted = true;
+                controls = fields with { Copper = default };
+            }
+            return new(null!, draft, new(8170, revision, 1, stage == 1 ? 2 : 5, rows),
+                controls with { TwoHours = selected && !(atPost && stage == 4), FirstOption = menu ? fields.FirstOption : default });
+        };
+        input.Wheel = _ => throw new InvalidOperationException("禁止翻页");
+        input.HandleKey = key =>
+        {
+            Check(active >= 0 && selected, "先选 2 小时再输入单价");
+            if (stage == 2 && key == "D8" && !keyFailed)
+            {
+                keyFailed = true;
+                throw new IOException("模拟价格键发送中断");
+            }
+            if (stage == 5 && active == 2 && key == "Ctrl+A") copperAttempts++;
+            if (key == "Ctrl+A") amounts[active] = 0;
+            else amounts[active] = amounts[active] * 10 + int.Parse(key[1..]);
+            source.Draft = source.Draft! with { TotalPrice = (stage == 2 ? 20 : 2) * (amounts[0] * 10000 + amounts[1] * 100 + amounts[2]) };
+            return true;
+        };
+        input.HandleOutsideMerchantClick = button =>
+        {
+            var at = source.Cursor;
+            if (button == InputMouseButton.Right)
+            {
+                if (fields.Remove.Contains(at))
+                {
+                    cleared.Add(stage);
+                    source.Draft = null;
+                    return;
+                }
+                var item = source.Bags.Single(i => Source.Hit(i.Slot).Contains(at));
+                Check(item.EntryId == 8170 && item.Name == "硬甲皮", "不得登记非当前商品");
+                stage = item.Slot;
+                staged.Add(stage);
+                source.Selling = true;
+                selected = stage == 2;
+                amounts = selected ? [0, 8, 20] : [0, 2, 0];
+                source.Draft = new(item.Bag, item.Slot, null, selected ? 16400 : 400, AuctionSource.Post, true);
+            }
+            else if (fields.Duration.Contains(at)) { Check(!selected, "已选两小时"); menu = true; }
+            else if (fields.FirstOption.Contains(at) && menu) { selected = true; menu = false; }
+            else if (fields.Gold.Contains(at)) { Check(stage != 2, "无需改金"); active = 0; }
+            else if (fields.Silver.Contains(at)) active = 1;
+            else if (fields.Copper.Contains(at)) active = 2;
+            else
+            {
+                Check(AuctionSource.Post.Contains(at) && selected && (stage == 2 ? source.Draft?.TotalPrice == 18960 && amounts.SequenceEqual([0, 9, 48]) : stage == 3 ? repriced && source.Draft?.TotalPrice == 24692 && amounts.SequenceEqual([1, 23, 46]) :
+                    source.Draft?.TotalPrice == 24690 &&
+                    amounts.SequenceEqual([1, 23, 45])), "提交前必须核对第三行减一铜和数量对应的总价");
+                posts.Add(stage);
+                source.Bags = source.Bags.Where(i => i.Slot != stage).ToArray();
+                source.Draft = null;
+            }
+        };
+        var scan = new DmaAuctionScan(provider, input, input, new Progress<string>());
+        Check((await scan.ListBagsAsync(new("硬甲皮"), null, timeout.Token)).Contains("同名") && input.Clicks == 0,
+            "未指定编号时同名歧义不能上架");
+        Check((await scan.ListBagsAsync(new("硬甲皮", ItemId: 8888), null, timeout.Token)).Contains("没有") && input.Clicks == 0,
+            "编号不匹配不能退回全背包");
+        var result = await scan
+            .ListBagsAsync(new("硬甲皮", ItemId: 8170), null, timeout.Token);
+        foreach (var hit in new[] { Source.Hit(2), fields.Remove, fields.Duration, fields.FirstOption,
+                     fields.Gold, fields.Silver, fields.Copper, AuctionSource.Post })
+            Check(input.FastTargets.Any(hit.Contains), $"上架控件应使用扫货的快速移动 {hit}");
+        Check(posts.SequenceEqual([2, 3, 5]) && cleared.SequenceEqual([1, 4]) && result.Contains("24 件") &&
+            staged.SequenceEqual([1, 2, 3, 4, 5]) && keyFailed && interrupted && copperAttempts == 2,
+            $"刷新不打断，改价和输入中断须原地重填，报价不足或时限变化须跳过 {result} {string.Join(",", posts)}");
+    }
+
+    internal static async Task ScanApproachAsync()
+    {
+        var target = new HuntRoutePoint(5, 5, 5);
+        var npc = new CleanupNpcBinding(8673, "拍卖师", 1) { Position = target, CanAuction = true };
+        var source = new AuctionSource(npc, [], new(55, 5, 5)) { Open = false, Category = true, Cloth = true };
+        source.World = source.World with { OnTaxi = false };
+        var input = new Input(source);
+        using var provider = new WowSkillSnapshotProvider(source, NoOpAppLogger.Instance);
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(8));
+        int walks = 0, opens = 0;
+        input.HandleKey = key =>
+        {
+            if (key != "F") return false;
+            Check(walks == 1, "抵达后才能开窗");
+            opens++;
+            source.Open = true;
+            return true;
+        };
+        var visits = 0;
+        var mailbox = new AuctionMailboxBinding(1, 179896, target);
+        var scan = new DmaAuctionScan(provider, input, input, new Progress<string>(), collect: (box, world, ct) =>
+        {
+            Check(box == mailbox && !source.Open, "必须先关闭拍卖行再去绑定邮箱");
+            visits++;
+            return Task.CompletedTask;
+        }, approach: (bound, world, ct) =>
+        {
+            Check(bound == npc && !RouteArrival.Auctioneer.Contains(world.Position.Point, target), "前往绑定目标");
+            walks++;
+            source.World = world with { Position = new(1, target, DateTimeOffset.UtcNow) };
+            return Task.FromResult(source.World);
+        });
+        source.FailWallet = true;
+        Check((await scan.CollectMailAsync(mailbox, null, timeout.Token)).Contains("已清空") &&
+            visits == 1 && walks == 0 && opens == 0, "手动收件无需读余额或打开拍卖行");
+        source.FailWallet = false;
+        visits = 0;
+        var rule = new AuctionScanSettings("魔纹布", 324) { AuctionNpc = npc };
+        try
+        {
+            await scan.RunAsync(rule with { AuctionNpc = npc with { MapId = 0 } }, timeout.Token);
+            throw new Exception("应拦截跨地图寻路");
+        }
+        catch (InvalidOperationException error) when (error.Message.Contains("不在当前地图")) { }
+        source.Commodity = () => new(4338, "魔纹布", 1, 319, default, default, false, default, 1);
+        source.WalletCopper = 1999;
+        Check((await scan.RunAsync(rule, timeout.Token)).Contains("20 银") && walks == 0 && opens == 0, "低余额不出发");
+        Check((await scan.RunAsync(rule with { Mailbox = mailbox, AuctionNpc = null }, timeout.Token)).Contains("邮箱已清空") &&
+            visits == 1 && walks == 0 && opens == 0, "只绑定邮箱时低于 20 银直接收件，不去拍卖师");
+        source.WalletCopper = 2000;
+        source.AfterWalletRead = () => source.WalletCopper = 1999;
+        Check((await scan.RunAsync(rule, timeout.Token)).Contains("20 银") && walks == 1 && opens == 1, "抵达后重新核对余额");
+    }
+
     internal static async Task MaterialsAsync()
     {
         var point = new HuntRoutePoint(5, 5, 5);
@@ -1878,14 +2158,89 @@ internal static class MerchantSaleTests
             "须完整收集跨页材料且不进入购买流程");
     }
 
-    internal static async Task ScanBatchAsync(bool retry = false)
+    internal static async Task ScanFollowUpAsync()
+    {
+        foreach (var mode in new[] { "same", "cheaper", "discount", "expensive", "rising", "stale", "low", "boundary", "last" })
+        {
+            var point = new HuntRoutePoint(5, 5, 5);
+            var npc = new CleanupNpcBinding(8673, "拍卖师", 1) { Position = point, CanAuction = true };
+            var source = new AuctionSource(npc, [], point) { Open = true };
+            var input = new Input(source);
+            using var provider = new WowSkillSnapshotProvider(source, NoOpAppLogger.Instance);
+            using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(8));
+            var refresh = new Rectangle(440, 120, 20, 20);
+            var buy = new Rectangle(310, 310, 80, 20);
+            var confirm = new Rectangle(310, 250, 80, 20);
+            ulong version = 1;
+            int paid = 0, reads = 0, price = 921;
+            if (mode == "low") source.WalletCopper = 1999;
+            if (mode is "boundary" or "last") source.WalletCopper = 2000;
+            bool dialog = false;
+            var clicks = "";
+            source.Commodity = () =>
+            {
+                if (mode == "rising" && paid == 1 && ++reads == 2) price = 922;
+                return dialog ? new(8170, "硬甲皮", 1, price, default, default, true, confirm, 0) :
+                    new(8170, "硬甲皮", 1, price, refresh, buy, false, default, version);
+            };
+            input.HandleOutsideMerchantClick = _ =>
+            {
+                if (AuctionSource.CloseHit.Contains(source.Cursor)) source.Open = false;
+                else if (refresh.Contains(source.Cursor)) { clicks += "R"; version++; price = 921; }
+                else if (buy.Contains(source.Cursor))
+                {
+                    Check(price <= 921 && !dialog, "不得按涨价后的报价购买");
+                    clicks += "B";
+                    dialog = true;
+                }
+                else if (confirm.Contains(source.Cursor))
+                {
+                    Check(dialog && paid < 3, "连买不得超过目标");
+                    clicks += "C";
+                    source.WalletCopper -= mode == "discount" ? 909UL : (ulong)price;
+                    dialog = false;
+                    paid++;
+                    if (mode != "stale" || paid != 1) version++;
+                    price = mode == "cheaper" ? 910 : mode == "expensive" && paid == 1 ? 922 : 921;
+                }
+            };
+            AuctionScanStats stats = new();
+            var visits = 0;
+            await new DmaAuctionScan(provider, input, input, new Progress<string>(), collect: (box, world, ct) =>
+            {
+                Check(!source.Open && paid == 1, "扣款和关窗后再去收件");
+                visits++;
+                return Task.CompletedTask;
+            }).RunAsync(
+                new("硬甲皮", 921, Quantity: mode == "last" ? 1 : 3, ItemId: 8170)
+                { Mailbox = mode is "last" or "boundary" ? new(1, 179896, point) : null }, timeout.Token, update: value => stats = value);
+            if (mode is "low" or "boundary" or "last")
+            {
+                Check(clicks == (mode == "low" ? "" : "RBC") && stats.Purchased == paid && visits == paid, $"20 银停扫 {mode} {clicks}");
+                continue;
+            }
+            var expected = mode is "same" or "cheaper" or "discount" ? "RBCBCBC" : "RBCRBCBC";
+            Check(clicks == expected && stats.Purchased == 3 && stats.Refreshes == clicks.Count(c => c == 'R') &&
+                stats.Spent == (mode == "cheaper" ? 2741 : mode == "discount" ? 2727 : 2763), $"连买 {mode} 点击 {clicks} 统计 {stats}");
+        }
+    }
+
+    private sealed class RestartProgress(CancellationTokenSource stop) : IProgress<string>
+    {
+        public void Report(string value)
+        {
+            if (value.Contains("自动重启")) stop.Cancel();
+        }
+    }
+
+    internal static async Task ScanBatchAsync(bool retry = false, bool silent = false, bool delayedDebit = false, bool stall = false, bool confirmTimeout = false, bool stopRestart = false)
     {
         var point = new HuntRoutePoint(5, 5, 5);
         var npc = new CleanupNpcBinding(8673, "拍卖师", 1) { Position = point, CanAuction = true };
         var source = new AuctionSource(npc, [], point) { Open = true, FailFriendlyBinding = true, Category = true, Cloth = true };
         var input = new Input(source);
         using var provider = new WowSkillSnapshotProvider(source, NoOpAppLogger.Instance);
-        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(25));
         var refresh = new Rectangle(440, 120, 20, 20);
         var buy = new Rectangle(310, 310, 80, 20);
         var confirm = new Rectangle(310, 250, 80, 20);
@@ -1897,9 +2252,11 @@ internal static class MerchantSaleTests
         bool Processing()
         {
             if (busy && AuctionSource.CloseHit.Contains(source.Cursor)) positionedBeforeClose = true;
-            return busy;
+            return busy && !silent;
         }
-        source.Commodity = () => Processing() ? new(4338, "魔纹布", 1, 319, default, default, true, default, 0, Processing: true) :
+        var loading = 0;
+        source.Commodity = () => delayedDebit && rows == 1 && loading++ < 2 ? default :
+            Processing() ? new(4338, "魔纹布", 1, 319, default, default, true, default, 0, Processing: true) :
             dialog ? new(4338, "魔纹布", 1, 319, default, default, true, confirm, 0) :
             new(4338, "魔纹布", 1, 319, refresh, buy, false, default, version);
         input.HandleKey = key =>
@@ -1911,17 +2268,27 @@ internal static class MerchantSaleTests
         };
         input.HandleOutsideMerchantClick = _ =>
         {
-            if (refresh.Contains(source.Cursor)) version++;
+            if (refresh.Contains(source.Cursor))
+            {
+                if (stopRestart) throw new TimeoutException("模拟刷新超时");
+                if (!stall || confirmed != 1 || closed >= 2) version++;
+            }
             else if (buy.Contains(source.Cursor)) dialog = true;
             else if (confirm.Contains(source.Cursor))
             {
                 dialog = false;
-                if (++confirmed == 1) { busy = true; spinner.Start(); }
+                if (++confirmed == 1 && !stall)
+                {
+                    busy = true;
+                    spinner.Start();
+                    if (confirmTimeout) throw new TimeoutException("模拟确认时超时");
+                }
                 else source.WalletCopper -= 319;
             }
             else if (AuctionSource.CloseHit.Contains(source.Cursor))
             {
                 spinner.Stop();
+                if (delayedDebit) source.WalletCopper -= 310;
                 source.Open = busy = false;
                 closed++;
             }
@@ -1929,12 +2296,41 @@ internal static class MerchantSaleTests
             else if (source.Cursor.Y == 210) rows++;
         };
         var stats = new List<AuctionScanStats>();
-        var result = await new DmaAuctionScan(provider, input, input, new Progress<string>())
+        var log = new InMemoryAppLogger();
+        if (stopRestart)
+        {
+            try
+            {
+                await new DmaAuctionScan(provider, input, input, new RestartProgress(timeout), log)
+                    .RunAsync(new("魔纹布", 324), timeout.Token);
+                throw new Exception("手动停止应取消任务");
+            }
+            catch (OperationCanceledException) when (timeout.IsCancellationRequested)
+            {
+                Check(closed == 0 && confirmed == 0 && log.Entries.Count(e => e.EventName == "auction.scan.restart") == 1,
+                    "恢复等待期间手动停止后不得重开或购买");
+                return;
+            }
+        }
+        var result = await new DmaAuctionScan(provider, input, input, new Progress<string>(), log)
             .RunAsync(new("魔纹布", 324, TimeoutSeconds: 5, Quantity: 3, RetryUncharged: retry), timeout.Token, update: stats.Add);
+        if (stall)
+        {
+            Check(log.Entries.Count(e => e.EventName == "auction.scan.restart") == 2 && closed == 2 && opened == 2 && searched == 2 && rows == 2 && confirmed == 3 &&
+                stats[^1] is { Purchased: 3, Spent: 957, Pending: 0, Refreshes: >= 5 } &&
+                source.WalletCopper == 9043, $"连续刷新超时后应保留首单并只补足剩余两件 {result}");
+            return;
+        }
+        if (delayedDebit)
+        {
+            Check((!confirmTimeout || spinner.ElapsedMilliseconds >= 5000) && confirmed == 3 && closed == 1 && opened == 1 && stats[^1] is { Purchased: 3, Spent: 948, Pending: 0 }
+                && source.WalletCopper == 9052 && !result.Contains("待核实"), "重开期间扣款要按实计入，不重复补单");
+            return;
+        }
         Check(stats[^1].Purchased == (retry ? 3 : 2) && stats[^1].Spent == (retry ? 957 : 638) &&
             stats[^1].Pending == 1 && stats[^1].Refreshes >= confirmed && stats[^1].Misses == 0, "重开统计不能把未扣款算入花费");
         Check(positionedBeforeClose && spinner.ElapsedMilliseconds >= 5000, "应提前移到关闭按钮，等满超时并复核后才点击");
-        Check(closed == 1 && opened == 1 && searched == 1 && rows == 2 && confirmed == (retry ? 4 : 3) &&
+        Check(closed == 1 && opened == 1 && searched == 1 && rows == 1 && confirmed == (retry ? 4 : 3) &&
             source.WalletCopper == (retry ? 9043UL : 9362UL) && result.Contains("待核实 1"), $"超时重开、重新搜索和限购数量异常 {result}");
     }
 
@@ -1942,7 +2338,8 @@ internal static class MerchantSaleTests
     {
         Check(WowRecoveryUi.IsAuctionRejection("该物品已不存在。") && WowRecoveryUi.IsAuctionRejection("该物品不存在。") &&
             !WowRecoveryUi.IsAuctionRejection("正在处理购买请求"), "识别缺货提示，处理中不可重提");
-        foreach (var mode in new[] { "success", "changed", "wrong", "multiple", "unknown", "session", "browse", "switch", "soldout", "rejected", "lateDebit", "differentDebit" })
+        foreach (var mode in new[] { "success", "changed", "wrong", "multiple", "unknown", "session", "browse", "switch", "soldout", "rejected", "lateDebit", "differentDebit", "excess", "credit", "unstable", "changedSession" })
+        foreach (var update in mode is "soldout" or "rejected" ? new[] { "stale", "eligible", "duringMove", "expensive" } : new[] { "stale" })
         {
             var point = new HuntRoutePoint(5, 5, 5);
             var npc = new CleanupNpcBinding(8673, "拍卖师", 1) { Position = point, CanAuction = true };
@@ -1954,6 +2351,7 @@ internal static class MerchantSaleTests
             var buy = new Rectangle(310, 310, 80, 20);
             var confirm = new Rectangle(310, 250, 80, 20);
             var promptClock = new System.Diagnostics.Stopwatch();
+            var updatedOnMove = false;
             int notices = 0, stale = 0, searches = 0, rows = 0, refreshes = 0, bought = 0, submitted = 0, prompts = 0, reads = 0;
             source.Commodity = () =>
             {
@@ -1976,6 +2374,10 @@ internal static class MerchantSaleTests
                     return new(mode == "wrong" ? 4339 : 4338, "魔纹布", mode == "multiple" ? 2 : 1,
                         mode == "changed" && prompts > 1 ? 385 : 384, default, default, true, confirm, 0);
                 }
+                if (notices == 1 && refresh.Contains(source.Cursor)) updatedOnMove = true;
+                if (notices == 1 && update != "stale" && (update != "duringMove" || updatedOnMove))
+                    return new(4338, "魔纹布", 1, update == "expensive" && refreshes == 2 ? 385 : 384,
+                        refresh, buy, false, default, (ulong)refreshes + 2);
                 // The old result is cheap, the first new result exceeds the limit.
                 if (refreshes == 1 && stale++ == 0)
                     return new(4338, "魔纹布", 1, 370, refresh, buy, false, default, 1);
@@ -2000,6 +2402,14 @@ internal static class MerchantSaleTests
                     if (mode == "rejected" && submitted == 1) promptClock.Start();
                     if (mode == "unknown") timeout.Cancel();
                     else if (mode == "differentDebit") source.WalletCopper -= 380;
+                    else if (mode == "excess") source.WalletCopper -= 385;
+                    else if (mode == "credit") source.WalletCopper += 10;
+                    else if (mode == "changedSession") source.Session = source.Session with { Player = Guid.NewGuid() };
+                    else if (mode == "unstable")
+                    {
+                        source.WalletCopper -= 381;
+                        source.AfterWalletRead = () => source.WalletCopper--;
+                    }
                     else if (mode is not ("rejected" or "lateDebit") || submitted == 2) source.WalletCopper -= 384;
                 }
                 else if (source.Cursor.Y == 120) source.Category = true;
@@ -2007,7 +2417,8 @@ internal static class MerchantSaleTests
                 else if (source.Cursor.Y == 160) searches++;
                 else if (source.Cursor.Y == 210) rows++;
             };
-            var scan = new DmaAuctionScan(provider, input, input, new Progress<string>());
+            var log = new InMemoryAppLogger();
+            var scan = new DmaAuctionScan(provider, input, input, new Progress<string>(), log);
             try
             {
                 AuctionScanStats stats = new();
@@ -2016,8 +2427,16 @@ internal static class MerchantSaleTests
                 Check(stats.Refreshes == refreshes, "只统计实际发出的刷新");
                 if (mode == "differentDebit")
                 {
-                    Check(stats is { Purchased: 0, Spent: 0, Pending: 1, UnverifiedDebit: 380 } && submitted == 1,
-                        "实际扣款与确认价不符应单列，不能按报价记账");
+                    Check(stats is { Purchased: 1, Spent: 380, Pending: 0, UnverifiedDebit: 0 } && submitted == 1 &&
+                        result.Contains("已扣款 380 铜"), "低于确认价的稳定扣款按实际金额入账");
+                    continue;
+                }
+                if (mode is "excess" or "credit" or "unstable" or "changedSession")
+                {
+                    var entry = log.Entries.Single(e => e.EventName == "auction.scan.stopped");
+                    Check(stats is { Purchased: 0, Spent: 0, Pending: 1 } && submitted == 1 &&
+                        result.Contains("未核实") && entry.Fields.ContainsKey("reason") && entry.Fields.ContainsKey("stage"),
+                        mode + " 异常不得计入或补买，须记录原因");
                     continue;
                 }
                 if (mode == "unknown") Check(stats is { Purchased: 0, Spent: 0, Pending: 1 }, "中断后保留待核实件数");
@@ -2029,11 +2448,13 @@ internal static class MerchantSaleTests
                         "关闭提示时已扣款不得重复下单");
                     continue;
                 }
-                Check(notices == (mode is "soldout" or "rejected" ? 1 : 0) && refreshes == 2 + notices && bought == 1 + notices, mode + " 必须先刷新，超限不点购买");
+                var expectedRefreshes = update is "eligible" or "duringMove" ? 2 : 2 + notices;
+                Check(notices == (mode is "soldout" or "rejected" ? 1 : 0) && refreshes == expectedRefreshes && bought == 1 + notices,
+                    $"{mode} {update} 缺货后仅合规新报价跳过刷新，实际刷新 {refreshes} 次、购买 {bought} 次");
                 Check(submitted == (mode == "rejected" ? 2 : mode is "success" or "unknown" or "browse" or "switch" or "soldout" ? 1 : 0), mode + " 确认次数");
                 Check(mode != "unknown" || result.Contains("未核实"), "提交后取消不能当作未成交");
                 Check(mode != "success" || result.Contains("已扣款"), "必须核对扣款");
-                Check(mode is not ("browse" or "switch") || source.Cloth && searches == 1 && rows == 2, "搜索后应双击指定商品");
+                Check(mode is not ("browse" or "switch") || source.Cloth && searches == 1 && rows == 1, "首次选择或切换商品时只应单击一次目标行");
             }
             catch (InvalidOperationException) when (mode == "session" && refreshes == 1 && bought == 0) { }
         }
@@ -2068,6 +2489,148 @@ internal static class MerchantSaleTests
             "登记格位变化不能确认原单");
     }
 
+    internal static async Task DiscountListingAsync()
+    {
+        var point = new HuntRoutePoint(5, 5, 5);
+        var npc = new CleanupNpcBinding(8673, "拍卖师", 1) { Position = point, CanAuction = true };
+        var item = Item("皮革", ItemQuality.Common, 2) with { EntryId = 8170, Quantity = 20 };
+        var fields = new ScanSellFields(new(235, 150, 20, 20), new(265, 150, 20, 20), new(295, 150, 20, 20),
+            default, default, false, new(230, 180, 20, 20));
+        var sample = new ScanListingUi(null!, new(item.Bag, item.Slot, null, 0, AuctionSource.Post, true),
+            new(item.EntryId, 10, 1, 1, [10000]), fields);
+        for (int percent = 80; percent <= 100; percent++)
+            Check(sample.DiscountedPrice(item, percent) == percent * 100, "折扣每档相差百分之一");
+        foreach (var bad in new[] { sample.Offer! with { First = 2 }, sample.Offer! with { Prices = [20, 19] },
+            sample.Offer! with { EntryId = 1 }, sample.Offer! with { Prices = [0] }, sample.Offer! with { Prices = [] } })
+            Check((sample with { Offer = bad }).DiscountedPrice(item, 99) is null, "错误报价不能定价");
+        Check((sample with { Offer = sample.Offer! with { Prices = [1] } }).DiscountedPrice(item, 80) == 1, "最低一铜");
+        foreach (var scenario in new[] { "ok", "none", "changed", "disabled", "quantity", "single" })
+        {
+            var single = scenario == "single";
+            var stock = item with { Quantity = single ? 1u : 20u };
+            var source = new AuctionSource(npc, [stock], point) { Selling = true };
+            var input = new Input(source);
+            var rules = new BagFilterSettings { AllAuction = true, CommonPercent = 90 };
+            var submitted = 0;
+            var removed = 0;
+            var active = -1;
+            int[] amounts = [0, 0, 0];
+            source.Listing = () =>
+            {
+                var moved = AuctionSource.Post.Contains(source.Cursor);
+                var offer = scenario == "none" ? new ScanOffer(8170, 0, 0, 0, []) :
+                    new ScanOffer(8170, 1, 1, 1, [scenario == "changed" && moved ? 10000 : 12346]);
+                return new(null!, source.Draft, offer, fields);
+            };
+            input.HandleKey = key =>
+            {
+                if (key == "F") { source.Open = true; return true; }
+                Check(active >= 0, "未选中价格框");
+                amounts[active] = key == "Ctrl+A" ? 0 : amounts[active] * 10 + int.Parse(key[1..]);
+                source.Draft = source.Draft! with { TotalPrice = (amounts[0] * 10000L + amounts[1] * 100 + amounts[2]) *
+                    (scenario == "quantity" ? 19 : stock.Quantity) };
+                return true;
+            };
+            input.HandleOutsideMerchantClick = button =>
+            {
+                var at = source.Cursor;
+                if (AuctionSource.CloseHit.Contains(at)) { source.Open = false; return; }
+                if (button == InputMouseButton.Right && fields.Remove.Contains(at)) { source.Draft = null; removed++; return; }
+                if (button == InputMouseButton.Right)
+                {
+                    source.Draft = new(stock.Bag, stock.Slot, null, 0, AuctionSource.Post, !single);
+                    return;
+                }
+                if (fields.Gold.Contains(at)) active = 0;
+                else if (fields.Silver.Contains(at)) active = 1;
+                else if (fields.Copper.Contains(at)) active = 2;
+                else
+                {
+                    Check(AuctionSource.Post.Contains(at) && amounts.SequenceEqual([1, 11, 11]) &&
+                        source.Draft?.TotalPrice == 11111L * stock.Quantity, "按最低单价打折取整并核对总价");
+                    submitted++;
+                    source.Bags = [];
+                    source.Draft = null;
+                }
+            };
+            using var provider = new WowSkillSnapshotProvider(source, NoOpAppLogger.Instance)
+            {
+                ReadBagRules = _ => scenario == "disabled" && AuctionSource.Post.Contains(source.Cursor) ?
+                    rules with { AllAuction = false } : rules
+            };
+            using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(12));
+            var result = await new DmaAuctionListing(provider, input).ListAsync(source.World, npc, rules, deadline.Token);
+            Check(scenario switch
+            {
+                "ok" or "single" => submitted == 1 && result.Listed == 1 && result.Quantity == stock.Quantity,
+                "none" => removed == 1 && result.WindowClosed == true && submitted == 0,
+                _ => submitted == 0 && result.Listed == 0 && result.Failure != null
+            }, $"折扣上架场景 {scenario}，提交 {submitted}，撤下 {removed}，结果 {result}");
+        }
+    }
+
+    internal static async Task AllAuctionAsync()
+    {
+        var rules = new BagFilterSettings { AllAuction = true, PoorPercent = 80, CommonPercent = 92,
+            UncommonPercent = 99, Keep = ["保留"], Discard = ["丢弃"], Sell = ["出售"], Auction = ["集合", "手动"],
+            AuctionPriceModes = new Dictionary<string, AuctionPriceMode> { ["手动"] = AuctionPriceMode.Manual } }.Normalize();
+        Check(rules.CanAutoDiscardPoor(5) && !rules.CanAutoDiscardPoor(3) &&
+            !(rules with { AutoDiscardPoor = false }).CanAutoDiscardPoor(5),
+            "全拍卖应保留自动丢灰的等级和独立开关");
+        var shared = (new AccountAutomationSettings { Maintenance = new() { BagFilter = rules } }).WithLists(new() { Keep = ["共享"] });
+        Check(shared.Maintenance.BagFilter is { AllAuction: true, PoorPercent: 80, CommonPercent: 92, UncommonPercent: 99 },
+            "共享名单不覆盖账号模式和折扣");
+        var gray = Item("出售", ItemQuality.Poor, 1);
+        Check(!rules.CanSell(gray) && rules.DiscountPercent(gray) == 80 &&
+            rules.DiscountPercent(gray with { Quality = ItemQuality.Common }) == 92 &&
+            rules.DiscountPercent(gray with { Quality = ItemQuality.Uncommon }) == 99, "品质折扣和商人互斥");
+        foreach (var name in new[] { "保留", "丢弃", "手动" })
+            Check(!rules.CanAuctionAtLowestPrice(gray with { Name = name }), "保留、丢弃、手动定价不参与自动拍卖");
+        var listed = gray with { Name = "集合" };
+        Check(rules.CanAuctionAtLowestPrice(listed) && rules.DiscountPercent(listed) is null &&
+            !rules.CanAuctionAtLowestPrice(gray with { Quality = null }) &&
+            !rules.CanAuctionAtLowestPrice(gray with { Name = "稀有", Quality = ItemQuality.Rare }), "集合优先，未知品质不自动定价");
+        var (npc, source, input) = ServiceFixture();
+        source.HasJunk = true;
+        source.Bags = [gray with { HasNoVendorValue = false }];
+        var setup = new MaintenanceSettings { CleanupNpc = npc with { CanRepair = false }, BagFilter = rules };
+        Check(DmaMerchantSale.ManualStops(setup, false).Length == 0, "无修理和补给任务时直接拍卖");
+        var combined = setup with { RepairNpc = npc with { CanRepair = true }, ArrowNpc = npc };
+        Check(DmaMerchantSale.ManualStops(combined, true) is [{ Services: MerchantServices.Repair | MerchantServices.Arrows }],
+            "修理和弹药合并，排除出售");
+        var separate = combined with { ArrowNpc = new CleanupNpcBinding(999, "补给", 1) };
+        Check(DmaMerchantSale.ManualStops(separate, true) is [{ Services: MerchantServices.Repair }, { Services: MerchantServices.Arrows }],
+            "不同商人分开执行");
+        using var provider = new WowSkillSnapshotProvider(source, NoOpAppLogger.Instance);
+        using var stop = new CancellationTokenSource(TimeSpan.FromSeconds(12));
+        var result = await DmaMerchantSale.SellAsync(new() { CleanupNpc = npc, BagFilter = rules }, provider,
+            input, NoOpAppLogger.Instance, stop.Token);
+        Check(result.Repair == RepairOutcome.Repaired && result.Sold.Length == 0 && result.ArrowPurchases == 1 &&
+            input.Actions.SequenceEqual(["repair", "buy:2512"]), "同一商人应只修理、补箭，不能卖灰或单卖");
+        using var live = new WowSkillSnapshotProvider(source, NoOpAppLogger.Instance) { ReadBagRules = _ => rules };
+        source.Popup = true;
+        source.Cursor = new(160, 75);
+        var prompt = (await live.ReadJunkWindowAsync(stop.Token))!;
+        var clicks = 0;
+        Check(await live.TrySellJunkAsync(prompt, Source.YesHit, _ => { clicks++; return Task.CompletedTask; }, stop.Token) is null &&
+            clicks == 0, "切换为全拍卖后不允许确认卖灰");
+        var attempts = new List<string>();
+        var mixed = await DmaAuctionListing.RunQueueAsync(new([listed, gray, gray with { Name = "保留" }]), rules, (next, _) =>
+        {
+            attempts.Add(next.Name!);
+            return Task.FromResult(next.Name == "集合" ? new AuctionItemResult(null, false, null, Skipped: true) :
+                new AuctionItemResult(new(null, next.Quantity), true, null));
+        }, stop.Token);
+        Check(attempts.SequenceEqual(["集合", "出售"]) && mixed.Listed == 1 && mixed.Candidates == 1, "跳过后继续处理下一件");
+        attempts.Clear();
+        var pending = await DmaAuctionListing.RunQueueAsync(new([gray, listed]), rules, (next, _) =>
+        {
+            attempts.Add(next.Name!);
+            return Task.FromResult(new AuctionItemResult(null, true, "未确认"));
+        }, stop.Token);
+        Check(attempts.Count == 1 && pending.Pending == gray && pending.Listed == 0, "未确认不可重发或处理下一件");
+    }
+
     internal static async Task AuctionDepartureInventoryAsync()
     {
         var point = new HuntRoutePoint(5, 5, 5);
@@ -2081,6 +2644,8 @@ internal static class MerchantSaleTests
         using var stop = new CancellationTokenSource(3000);
         Task<bool> CheckBag() => AuctionDeparture.CanVisitAsync(game, source.Session, rules, NoOpAppLogger.Instance, stop.Token);
         Check(await CheckBag(), "有符合规则的物品才出发");
+        current = new BagFilterSettings { AllAuction = true };
+        Check(await CheckBag(), "全拍卖空集合也可从背包品质判断出发");
         current = new BagFilterSettings { Keep = ["中皮"], Auction = ["中皮"] }.Normalize();
         Check(!await CheckBag(), "实时保留规则优先");
         current = rules;
@@ -2477,6 +3042,9 @@ internal static class MerchantSaleTests
         internal Func<BagItem, bool>? RecheckSlot;
         public SkillObservation<CampNpcSurvey> ObserveCampNpcs(SkillGameSession session, CancellationToken token) =>
             new(new(session, [new(Guid.NewGuid(), 8673, "拍卖师", session.Map, new(5, 5, 5), CampNpcServices.Auction)]), true);
+        internal Func<ScanListingUi>? Listing;
+        public SkillObservation<ScanListingUi> ObserveScanListing(SkillGameSession session) =>
+            new(Listing!() with { View = Window(session) }, true);
 #if WOW_LOCAL_AUCTION
         internal Func<AuctionBrowseUi>? Results;
         internal bool Category, Cloth;
@@ -2795,6 +3363,7 @@ internal static class MerchantSaleTests
         internal bool FailCarriedArrows;
         internal bool FailQuiver;
         internal bool FailWallet;
+        internal Action? AfterWalletRead { get; set; }
         internal bool FailRepair;
         internal Func<MerchantServices, bool>? FailControlRead;
         internal Func<bool>? FailRepairConfirmation;
@@ -2838,8 +3407,13 @@ internal static class MerchantSaleTests
                 ? new(new(Gear.Where(item => damaged.Contains(item.Id)).ToArray()), true) : throw new IOException("待修装备耐久短读");
         public SkillObservation<QuiverArrowStock> ObserveQuiverArrowStock(SkillGameSession session, CancellationToken token) =>
             !FailQuiver && FailQuiverConfirmation?.Invoke() != true ? new(Quiver, true) : throw new IOException("箭袋短读");
-        public SkillObservation<MerchantWallet> ObserveWallet(SkillGameSession session, CancellationToken token) =>
-            !FailWallet ? new(new(session, WalletCopper), true) : throw new IOException("钱包短读");
+        public SkillObservation<MerchantWallet> ObserveWallet(SkillGameSession session, CancellationToken token)
+        {
+            if (FailWallet) throw new IOException("钱包短读");
+            var wallet = new MerchantWallet(session, WalletCopper);
+            AfterWalletRead?.Invoke();
+            return new(wallet, true);
+        }
         internal bool FailRangedWeapon;
         internal uint RangedSubclass = 3;
         public SkillObservation<EquippedRangedWeapon> ObserveRangedWeapon(SkillGameSession session, CancellationToken token) =>
@@ -2929,7 +3503,26 @@ internal static class MerchantSaleTests
         private static Rectangle ArrowHit(int index) => new(40 + 24 * index, 180, 20, 20);
     }
 
-    private sealed class Input(Source source) : IKeyboardInput, IInputStateReset, ITextInput, IMouseMotionSource
+    private sealed class ListingInput(Source source) : Input(source), ITimedMouseCurveInput
+    {
+        internal readonly List<Point> FastTargets = [];
+        private readonly Source world = source;
+
+        public Task<OperationResult> MoveMouseCurveAsync(Point offset, Point firstControl, Point secondControl,
+            int durationMs, CancellationToken cancellationToken = default)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            var distance = Math.Sqrt(offset.X * offset.X + offset.Y * offset.Y);
+            if (durationMs == Math.Clamp((int)(distance / 5.35), 20, 160) &&
+                firstControl == new Point(offset.X / 3, offset.Y / 3) &&
+                secondControl == new Point(offset.X * 2 / 3, offset.Y * 2 / 3))
+                FastTargets.Add(new(world.Cursor.X + offset.X, world.Cursor.Y + offset.Y));
+            world.Cursor.Offset(offset);
+            return Task.FromResult(OperationResult.Ok());
+        }
+    }
+
+    private class Input(Source source) : IKeyboardInput, IInputStateReset, ITextInput, IMouseMotionSource
     {
         // Exercise the pointer deadline before the enclosing six-second registration deadline.
         public MouseMotionSettings Motion => source is AuctionSource { StallFirstMove: true }

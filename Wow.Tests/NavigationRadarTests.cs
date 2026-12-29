@@ -24,13 +24,15 @@ internal static class NavigationRadarTests
             Monsters = [new(Guid.NewGuid(), 1, "passive", new(0, 10, 10)),
                 new(Guid.NewGuid(), 2, "active", new(0, 0, 10), Aggressive: true),
                 new(Guid.NewGuid(), 3, "upstairs", new(0, -20, 50)), new(Guid.NewGuid(), 4, "outside", new(0, -30, 50.01m))],
-            EnemyPlayers = [new(0, -10, 10)]
+            Players = [new(Guid.NewGuid(), new(0, -10, 10), true, 8), new(Guid.NewGuid(), new(0, 20, 10), false, 4)]
         };
         canvas.Center(new(0, 0, 10), null);
         using var image = new Bitmap(canvas.Width, canvas.Height);
         canvas.DrawToBitmap(image, canvas.ClientRectangle);
         bool Is(int x, Color color) => image.GetPixel(x, 150).ToArgb() == color.ToArgb();
-        Check(Is(245, NavigationRadarCanvas.PassiveColor) && Is(315, NavigationRadarCanvas.AggressiveColor) &&
+        Check(NavigationRadarCanvas.MonsterLabel(canvas.Monsters[0] with { Level = 12 }).Contains("12") &&
+            NavigationRadarCanvas.MonsterLabel(canvas.Monsters[0]) == "passive", "怪物显示等级，缺等级时只显示名称。");
+        Check(Is(175, NavigationRadarCanvas.AllyColor) && Is(245, NavigationRadarCanvas.PassiveColor) && Is(315, NavigationRadarCanvas.AggressiveColor) &&
             Is(385, NavigationRadarCanvas.EnemyColor), "被动绿、主动红、敌对玩家深红。");
         Check(Is(525, NavigationRadarCanvas.PassiveColor), "自动楼层不受手动高度限制。");
         canvas.ManualUnitFloor = true;
@@ -42,7 +44,7 @@ internal static class NavigationRadarTests
             "手动楼层包含下方 40 码边界，超出则隐藏。");
         canvas.Layers &= ~RadarLayer.Monsters;
         canvas.DrawToBitmap(image, canvas.ClientRectangle);
-        Check(!Is(245, NavigationRadarCanvas.PassiveColor) && !Is(385, NavigationRadarCanvas.EnemyColor),
+        Check(!Is(175, NavigationRadarCanvas.AllyColor) && !Is(245, NavigationRadarCanvas.PassiveColor) && !Is(385, NavigationRadarCanvas.EnemyColor),
             "关闭图层时怪物和敌方玩家同时隐藏。");
     }
 
@@ -95,6 +97,16 @@ internal static class NavigationRadarTests
             !HandDrawnRadar.IsDirect(new(-4783, -1040, 502.21m), new(-4776, -1040, 502.21m), enabled, settings) &&
             BuiltInRadarWalls.Merge(blank with { Walls = [third] }, true).Walls.Count(w => w == third) == 1,
             "铁炉堡第三条墙默认阻挡穿越，与本地同一条墙去重");
+        var fourth = new RadarWall(new(-4754.804m, -1141.353m, 502.21m), new(-4752.611m, -1145.007m, 502.21m));
+        var fifth = new RadarWall(new(-4814.582m, -1161.055m, 502.21m), new(-4814.465m, -1164.02m, 502.21m));
+        Check(enabled.Walls.Contains(fourth) &&
+            !HandDrawnRadar.IsDirect(new(-4757, -1143, 502.21m), new(-4750, -1143, 502.21m), enabled, settings),
+            "铁炉堡第四条墙默认阻挡穿越");
+        Check(enabled.Walls.Contains(fifth) &&
+            !HandDrawnRadar.IsDirect(new(-4818, -1163, 502.21m), new(-4811, -1163, 502.21m), enabled, settings),
+            "铁炉堡第五条墙默认阻挡穿越");
+        var merged = BuiltInRadarWalls.Merge(blank with { Walls = [fourth, fifth] }, true);
+        Check(merged.Walls.SequenceEqual(enabled.Walls), "铁炉堡两条本地墙内置后不重复");
         Check(!HandDrawnRadar.IsDirect(a, b, enabled, settings) &&
             HandDrawnRadar.IsDirect(a with { Z = 506 }, b with { Z = 506 }, enabled, settings), "内置墙按层生效");
         Check(!BuiltInRadarWalls.Merge(blank with { MapId = 1 }, true).Walls.Contains(wall) &&
@@ -193,6 +205,11 @@ internal static class NavigationRadarTests
             radar.Show();
             var tool = Find<ComboBox>("radarTool");
             Wait(() => tool.Enabled);
+            radar.UpdateAccountState("恢复中 00:02");
+            var state = Find<Label>("radarAccountState");
+            Check(state.Visible && state.Width > 100 && state.Text == "恢复中 00:02", "雷达应显示账号动作和计时。");
+            radar.UpdateAccountState("未运行");
+            Check(state.Text == "未运行" && Find<Label>("radarStatus").Width > 0, "停止后应清除计时并保留操作提示。");
             tool.SelectedIndex = 1;
             var canvas = Find<NavigationRadarCanvas>("navigationRadarCanvas");
             var center = new Point(canvas.Width / 2, canvas.Height / 2);
@@ -466,8 +483,8 @@ internal static class NavigationRadarTests
         scan.PerformClick();
         Wait(() => requests.Count > beforeScan && requests[^1].Bounds.Contains(canvas.VisibleTerrain.Bounds));
         canvas.FitTerrain(new(-12000, -9000, 10000, 11000));
-        Check(canvas.Scene is null && !scan.Enabled,
-            "全图总览不生成整张地图的碰撞网格。");
+        Wait(() => requests[^1].Bounds.OverviewStep > 0 && requests[^1].Bounds.Contains(canvas.VisibleTerrain.Bounds));
+        Check(canvas.Scene is not null && scan.Enabled, "缩小到全图仍保留碰撞和可走区域并请求远景。");
         radar.Close();
 
         RadarScene Scene(uint map, int id)
@@ -525,6 +542,201 @@ internal static class NavigationRadarTests
             SendMessage(canvas.Handle, 0x0201, 1, (y << 16) | (x & 0xffff));
             SendMessage(canvas.Handle, 0x0200, 1, (y << 16) | ((x + dx) & 0xffff));
             SendMessage(canvas.Handle, 0x0202, 0, (y << 16) | ((x + dx) & 0xffff));
+        }
+    }
+
+    public static void OverviewLayers()
+    {
+        var bounds = new RadarBounds(0, 0, 96, 96);
+        var mesh = new DotRecast.Detour.DtNavMeshCreateParams
+        {
+            bmin = new(0, 0, 0), cs = 1, ch = 1, nvp = 4, polyCount = 2,
+            verts = [0, 10, 0, 0, 10, 24, 24, 10, 24, 24, 10, 0,
+                     0, 30, 0, 0, 30, 24, 24, 30, 24, 24, 30, 0],
+            polys = [0, 1, 2, 3, 0, 0, 0, 0, 4, 5, 6, 7, 0, 0, 0, 0]
+        };
+        var walls = new TriangleGeometry();
+        walls.AddVertex(new(2, 8, 0));
+        walls.AddVertex(new(2, 12, 0));
+        walls.AddVertex(new(2, 12, 8));
+        walls.AddTriangle(0, 1, 2);
+        var tile = RadarOverview.Sample(bounds, mesh, [new(new(0, 0, 9), new(3, 0, 9), new(0, 3, 9), Water: true)], walls, default);
+        RadarPixel At(int level, int cell = 0)
+        {
+            var data = tile.ToArray();
+            RadarOverview.ApplyFloor(data, (short)(level * 8));
+            return (RadarPixel)data[cell];
+        }
+        Check(At(10).HasFlag(RadarPixel.Ground | RadarPixel.Wall | RadarPixel.Water) &&
+            At(30).HasFlag(RadarPixel.Ground) && !At(30).HasFlag(RadarPixel.Wall) &&
+            !At(20).HasFlag(RadarPixel.Ground) && !At(10, 12).HasFlag(RadarPixel.Ground),
+            "总览保留可走区、水和碰撞，桥上下的楼层之间不能凭空生成地面。");
+
+        using var canvas = new NavigationRadarCanvas { Size = new(640, 320), Floor = 10 };
+        canvas.Center(new(0, 0, 10), null);
+        canvas.FitTerrain(new(-1000, -1600, 1000, 1600));
+        var wide = canvas.SceneBounds;
+        Check(wide.OverviewStep > 0 && !new RadarSceneView(0, 10, wide, []).Covers(new(0, 10, bounds, [])),
+            "总览不能替代近景的完整可走高度数据。");
+        canvas.Scene = new RadarScene(0, [], [], [], [], false)
+        {
+            Overview = new(wide, 8, 8, Enumerable.Repeat((byte)RadarPixel.Ground, 64).ToArray())
+        };
+        using var image = new Bitmap(canvas.Width, canvas.Height);
+        canvas.DrawToBitmap(image, canvas.ClientRectangle);
+        Check(image.GetPixel(280, 140).R >= 120, "远景仍显示灰色可走区域。");
+        var detail = new RadarScene(0,
+            [new(1, 1, [new(0, 0, 14), new(20, 0, 14), new(0, 20, 14)])], [], [], [], false);
+        Check(SubmitWalk(new(0, new(0, 0, 10), DateTimeOffset.UtcNow), detail, new(4, 4, 10), canvas.Scene).Z == 14,
+            "在远景选点时重新查询精细地面，不能使用缩略图或当前楼层猜测高度。");
+        if (Environment.GetEnvironmentVariable("WOW_RADAR_BUNDLE") is { } bundle) CheckMap(bundle);
+
+        static void CheckMap(string directory)
+        {
+            using var temp = new TemporaryRadarDirectory();
+            using var archive = BundledNavigationArchive.Open(directory);
+            using var cache = new NavigationMeshCache(temp.Path, requireStorage: true);
+            var source = new WowMapGeometry(archive, 0);
+            var here = new RoutePosition(0, new(-5801.77m, 83.69m, 362.67m), DateTimeOffset.UtcNow);
+            var native = ClientGroundNavigation.Inspect(directory, here, here.Point.Z, null, [], default, cache);
+            Check(native.Polygons.Any(p => RadarFloors.OnFloor(p, here.Point.Z)), "截图位置应有近景可走地面。");
+            var x = (int)Math.Floor(((float)here.Point.X + WowMapGeometry.WorldOrigin) / 96);
+            var z = (int)Math.Floor(((float)here.Point.Y + WowMapGeometry.WorldOrigin) / 96);
+            var tile = cache.GetResident(NavigationMeshCache.Identity(archive), 0, x, z);
+            Check(tile is not null, "截图位置的普通导航区块已生成。");
+            RadarOverview.Prepare(cache, archive, source, 0, x, z, tile, default);
+            RadarOverview.Complete(cache, archive, 0, default, [(x, z)]);
+            Parallel.For(0, 32, _ => RadarOverview.Complete(cache, archive, 0, default, [(x, z)]));
+            var stats = cache.Statistics;
+            foreach (var radius in new[] { 600, 4000, 9000, 24000 })
+            {
+                var view = new RadarBounds(-5802 - radius, 84 - radius, -5802 + radius, 84 + radius);
+                var image = RadarOverview.Read(cache, archive, 0, view, here.Point.Z, default)!;
+                var px = (int)((image.Bounds.MaxY - (float)here.Point.Y) / view.OverviewStep);
+                var py = (int)((image.Bounds.MaxX - (float)here.Point.X) / view.OverviewStep);
+                Check(((RadarPixel)image.Pixels[py * image.Width + px]).HasFlag(RadarPixel.Ground),
+                    $"截图位置在 {radius} 码总览中的可走地面与近景一致。");
+            }
+            Check(cache.Statistics == stats, "总览缩放不再创建或解码导航网格。");
+            var folder = Path.Combine(cache.PreparedDirectory(archive, 0), "overview");
+            var file = Path.Combine(folder, $"{x}_{z}.r1");
+            var other = Path.Combine(folder, $"{x + 1}_{z}.r1");
+            var old = File.ReadAllBytes(Path.Combine(folder, "radar-v1.pack"));
+            void Reject()
+            {
+                try { RadarOverview.Complete(cache, archive, 0, default, [(x, z), (x + 1, z)]); }
+                catch (InvalidDataException) { return; }
+                throw new InvalidOperationException("合并时未拒绝错误区块。");
+            }
+            Reject();
+            File.Copy(file, other);
+            Reject();
+            File.WriteAllBytes(other, [1, 2, 3]);
+            Reject();
+            Check(File.ReadAllBytes(Path.Combine(folder, "radar-v1.pack")).SequenceEqual(old),
+                "缺块、坐标对调、截断均不能覆盖完整总览。");
+            var packed = Path.Combine(folder, "radar-v1.pack");
+            var wideView = new RadarBounds(-6402, -516, -5202, 684);
+            byte[] Read(NavigationMeshCache owner, decimal floor) =>
+                RadarOverview.Read(owner, archive, 0, wideView, floor, default)!.Pixels;
+            using var second = new NavigationMeshCache(temp.Path, requireStorage: true);
+            var normal = Read(cache, here.Point.Z);
+            var upper = Read(second, here.Point.Z + 1000);
+            Check(!normal.SequenceEqual(upper), "同一地图不同楼层的视图应能独立绘制。");
+            Parallel.For(0, 40, i =>
+            {
+                var atPlayer = (i & 1) == 0;
+                var pixels = Read(i % 3 == 0 ? second : cache, atPlayer ? here.Point.Z : here.Point.Z + 1000);
+                Check(pixels.SequenceEqual(atPlayer ? normal : upper), "多账号并发读取不得改写共享的楼层或地形。");
+            });
+            void Replace(byte[] contents)
+            {
+                var tempFile = packed + ".new";
+                File.WriteAllBytes(tempFile, contents);
+                File.Move(tempFile, packed, true);
+            }
+            var alternate = old.ToArray();
+            alternate[20] ^= (byte)RadarPixel.Water;
+            System.Security.Cryptography.SHA256.HashData(alternate.AsSpan(12, alternate.Length - 44), alternate.AsSpan(alternate.Length - 32));
+            Replace(alternate);
+            Check(!Read(second, here.Point.Z).SequenceEqual(normal), "同长度文件被替换后必须刷新共享总览。");
+            Replace(old);
+            Check(Read(cache, here.Point.Z).SequenceEqual(normal), "替换后另一账号也须读取最新文件。");
+            Replace(old[..^1]);
+            try
+            {
+                _ = Read(cache, here.Point.Z);
+                throw new InvalidOperationException("新文件截断时不能继续使用旧的共享总览。");
+            }
+            catch (InvalidDataException) { }
+            File.Delete(packed);
+            Check(RadarOverview.Read(cache, archive, 0, wideView, here.Point.Z, default) is null, "文件缺失必须使旧映射失效。");
+            Replace(old);
+            Check(Read(second, here.Point.Z).SequenceEqual(normal), "文件恢复后重新加载共享总览。");
+            // Only the compact parent is available during a standalone child rebuild.
+            File.Delete(file);
+            File.Delete(other);
+            RadarOverview.CopyInherited(cache, archive, 0, 2868, x, z, default);
+            RadarOverview.Complete(cache, archive, 2868, default, [(x, z)]);
+            var child = RadarOverview.Read(cache, archive, 2868, wideView, here.Point.Z, default)!;
+            Check(child.Pixels.SequenceEqual(normal) && !File.Exists(file),
+                "子地图应直接复用已打包的父地图雷达数据，且不能向父目录回写中间文件。");
+            try
+            {
+                RadarOverview.CopyInherited(cache, archive, 0, 2868, x + 1, z, default);
+                throw new InvalidOperationException("必须拒绝父地图雷达总览缺失的区块。");
+            }
+            catch (InvalidDataException) { }
+            var damaged = old.ToArray();
+            damaged[20] ^= 1;
+            Replace(damaged);
+            try
+            {
+                RadarOverview.CopyInherited(cache, archive, 0, 2868, x, z, default);
+                throw new InvalidOperationException("必须拒绝父地图雷达总览校验失败的区块。");
+            }
+            catch (InvalidDataException) { }
+            Replace(old);
+            cache.Dispose();
+            Check(Read(second, here.Point.Z).SequenceEqual(normal), "关闭一个账号不能使另一账号共享的地图失效。");
+            second.Dispose();
+            File.Delete(packed);
+            if (Environment.GetEnvironmentVariable("WOW_RADAR_PREPARED") is { } prepared)
+            {
+                using var runtime = new NavigationMeshCache(prepared, preparedOnly: true);
+                var interior = new RoutePosition(34, new(0, 0, 0), DateTimeOffset.UnixEpoch);
+                var detail = ClientGroundNavigation.Inspect(directory, interior, 0, null, [], default, runtime,
+                    new(-180, -180, 280, 220));
+                var ground = detail.Polygons.OrderByDescending(p =>
+                    (p.Boundary.Max(b => b.X) - p.Boundary.Min(b => b.X)) * (p.Boundary.Max(b => b.Y) - p.Boundary.Min(b => b.Y))).First();
+                var zFloor = ground.Boundary.Average(p => p.Z);
+                var before = runtime.Statistics;
+                var wide = ClientGroundNavigation.Inspect(directory, interior, zFloor, null, [], default, runtime,
+                    new(-1200, -1200, 1200, 1200));
+                Check(wide.Overview is { } view && view.Pixels.Any(p => ((RadarPixel)p).HasFlag(RadarPixel.Ground)) &&
+                    runtime.Statistics == before && before.Builds == 0, "完整预制地图的近景和远景必须直接复用同一地图数据。");
+                if (runtime.IsPrepared(archive, 0))
+                {
+                    var watch = System.Diagnostics.Stopwatch.StartNew();
+                    foreach (var span in new[] { 448, 449, 896, 897, 1200, 40000, 897, 896 })
+                    {
+                        var area = new RadarBounds(-5802 - span * .2f, 84 - span * .5f, -5802 + span * .2f, 84 + span * .5f);
+                        var seen = ClientGroundNavigation.Inspect(directory, here, here.Point.Z, null, [], default, runtime, area);
+                        if (area.CanScanScene)
+                            Check(RadarFloors.At(seen, here.Point).Length > 0 && seen.Overview is null, "近景地面数据缺失。");
+                        else
+                        {
+                            var image = seen.Overview!;
+                            var px = (int)((image.Bounds.MaxY - (float)here.Point.Y) / area.OverviewStep);
+                            var py = (int)((image.Bounds.MaxX - (float)here.Point.X) / area.OverviewStep);
+                            Check(((RadarPixel)image.Pixels[py * image.Width + px]).HasFlag(RadarPixel.Ground), "全图总览缺少角色处灰色地面。");
+                        }
+                        Console.WriteLine($"Radar map 0, {span} yd, {watch.ElapsedMilliseconds} ms, builds={runtime.Statistics.Builds}");
+                        watch.Restart();
+                    }
+                    Check(runtime.Statistics.Builds == 0, "跨越远近景边界不可触发静态网格重建。");
+                }
+            }
         }
     }
 
@@ -721,11 +933,11 @@ internal static class NavigationRadarTests
         Check(canvas.Player != position.Point, "暂停时不消费后续位置。");
         live.Checked = true;
         Wait(() => active == 1 && canvas.Player == position.Point);
-        var liveUnits = new RadarUnits(DateTimeOffset.UtcNow, [new(Guid.NewGuid(), 7, "wolf", position.Point)], [position.Point]);
+        var liveUnits = new RadarUnits(DateTimeOffset.UtcNow, [new(Guid.NewGuid(), 7, "wolf", position.Point)], [new(Guid.NewGuid(), position.Point, false, 8)]);
         samples.Writer.TryWrite(position with { CapturedAt = DateTimeOffset.UtcNow, RadarUnits = liveUnits });
-        Wait(() => canvas.Monsters.Length == 1 && canvas.EnemyPlayers.Length == 1);
+        Wait(() => canvas.Monsters.Length == 1 && canvas.Players.Length == 1);
         samples.Writer.TryWrite(position with { CapturedAt = DateTimeOffset.UtcNow });
-        Wait(() => canvas.Monsters.Length == 0 && canvas.EnemyPlayers.Length == 0);
+        Wait(() => canvas.Monsters.Length == 0 && canvas.Players.Length == 0);
         Find<Button>("radarReadMonsters").PerformClick();
         Wait(() => monsterReads == 1 && oneShotReads == 1 && active == 1);
         radar.Close();
@@ -810,8 +1022,8 @@ internal static class NavigationRadarTests
         Publish(start, route);
         Check(Centered() && Fits(bend) && Fits(end), "角色居中，最远拐点和终点都需留边。");
         Wait(() => areas.Count > 0 && canvas.Scene is not null);
-        Check(!canvas.VisibleTerrain.Bounds.CanScanScene && areas[^1].CanScanScene && areas[^1].Contains(canvas.SceneBounds),
-            "远距离全显时仍只扫描角色附近，保留精细碰撞。");
+        Check(!canvas.VisibleTerrain.Bounds.CanScanScene && areas[^1].Contains(canvas.VisibleTerrain.Bounds),
+            "远距离全显时仍请求完整视野的碰撞和可走区域。");
         var center = (CheckBox)radar.Controls.Find("radarCenterPlayer", true).Single();
         var fit = (CheckBox)radar.Controls.Find("radarFitRoute", true).Single();
         var avoidance = (CheckBox)radar.Controls.Find("radarObstacleEnabled", true).Single();
@@ -1092,7 +1304,7 @@ internal static class NavigationRadarTests
         }
     }
 
-    private static HuntRoutePoint SubmitWalk(RoutePosition start, RadarScene scene, HuntRoutePoint point)
+    private static HuntRoutePoint SubmitWalk(RoutePosition start, RadarScene scene, HuntRoutePoint point, RadarScene? shown = null)
     {
         CoordinateNavigationRequest? submitted = null;
         using var radar = new NavigationRadarForm(new CloudNavigationRadarStore(71427, []), _ => Task.FromResult(start),
@@ -1103,7 +1315,7 @@ internal static class NavigationRadarTests
         var canvas = (NavigationRadarCanvas)radar.Controls.Find("navigationRadarCanvas", true).Single();
         var walk = (Button)radar.Controls.Find("radarWalk", true).Single();
         Wait(() => canvas.Player.HasValue);
-        canvas.Scene = scene;
+        canvas.Scene = shown ?? scene;
         var pick = typeof(NavigationRadarForm).GetMethod("PickAsync", BindingFlags.NonPublic | BindingFlags.Instance)!;
         ((Task)pick.Invoke(radar, [point, CancellationToken.None])!).GetAwaiter().GetResult();
         walk.PerformClick();

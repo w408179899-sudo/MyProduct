@@ -186,15 +186,16 @@ internal sealed class TaxiTravel(IHuntSession game, IHuntTaxiSession taxi, IHunt
             }
             else
             {
-                if (deferredGround is not null && !required && reason != "planning_timeout")
+                var retryPlan = required && reason != "same_station" || reason == "planning_timeout" ||
+                    purpose == "maintenance" && reason == "departure_walk_unavailable";
+                // Retrying a departure approach never consumes the direct walk to the auctioneer.
+                if (deferredGround is not null && !required && !retryPlan)
                 {
                     ground = deferredGround.Value;
                     token.ThrowIfCancellationRequested();
                 }
                 if (reason == "within_threshold") _leg = null; // Recheck reachability after a blocked walk.
                 var distance = PointTaxiRoute.Distance(frame.Position.Point, destination);
-                var retryPlan = required && reason != "same_station" || reason == "planning_timeout" ||
-                    purpose == "maintenance" && reason == "departure_walk_unavailable";
                 if (retryPlan && (returning || !required && purpose == "maintenance") && ++_failedPlans >= PlanningFailureLimit)
                 {
                     logger.Warn(Event(purpose, "plan_exhausted"), new Dictionary<string, object?>

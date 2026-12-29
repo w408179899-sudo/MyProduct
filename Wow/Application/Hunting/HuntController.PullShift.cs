@@ -20,6 +20,7 @@ internal sealed partial class HuntController
         {
             if (u.Id==_engaged || !(u.Aggressive || u.IsElite) || u.Position is not { } position) continue;
             var high=u.IsElite || u.Level==null || u.Level-frame.PlayerLevel>=_monsterAvoidance.DangerLevelDifference;
+            if (high && !_monsterAvoidance.DangerAvoidance) continue;
             zones.Add(new(position,high ? _monsterAvoidance.DangerRadius : _monsterAvoidance.LowAggressorRadius,
                 _monsterAvoidance.FloorTolerance,high));
         }

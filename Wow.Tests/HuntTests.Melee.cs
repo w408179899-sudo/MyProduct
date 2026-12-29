@@ -95,11 +95,14 @@ internal static partial class HuntTests
             game.World = game.World with { Position = Position(new(3, 0, 0)), ForwardYaw = 0 };
             Check(await keepMoving(game.World, token) && game.Spells.Count == 0, "首次28码继续追");
             game.World = game.World with { Position = Position(new(6, 0, 0)) };
-            Check(!await keepMoving(game.World, token) && game.Spells.SequenceEqual([2764u]), "25码移动回调内投掷");
+            Check(!await keepMoving(game.World, token) && game.Spells.Count == 0, "25码先停步，移动回调内不得投掷");
             return HuntMove.Interrupted;
         };
         await bot.TickAsync(default);
-        Check(game.Spells.Count == 1, "追击起手");
+        Check(game.Spells.Count == 0, "追击退出前不发投掷");
+        game.World = game.World with { ForwardYaw = null };
+        await bot.TickAsync(default);
+        Check(game.Spells.SequenceEqual([2764u]), "停车后复核起手投掷");
         game.World = game.World with { Target = game.World.Target with { Position = new(37, 0, 0) } };
         game.Combat = game.Combat with { GameTick = 3200, TargetDistance = 31 };
         clock.Advance(3100);
@@ -135,6 +138,7 @@ internal static partial class HuntTests
 
     internal static async Task RogueApproachesAfterThrowAsync()
     {
+        foreach (var moving in new[] { false, true })
         foreach (var mode in new[] { HuntMode.Free, HuntMode.Stationary })
         {
         var game = FreeGame();
@@ -168,16 +172,55 @@ internal static partial class HuntTests
             Check(await keepMoving(game.World,ct),"目标仍在5码时继续接近");
             game.World=game.World with {Target=game.World.Target with {Position=new(24,0,0)}};
             Check(await keepMoving(game.World,ct),"远程怪后退时继续追击最新位置");
-            game.World=game.World with {Position=Position(new(21.5m,0,0))};
+            game.World=game.World with {Position=Position(new(20.5m,0,0)),ForwardYaw=0};
+            if (moving)
+                game.Combat=game.Combat with {GameTick=2050,TargetDistance=3.5f,Keys=game.Combat.Keys.Add(1752,"D2")};
             Check(!await keepMoving(game.World,ct),"到近战距离停止");
+            if (moving) Check(game.Spells.SequenceEqual([2764u,1752u]),"移动回调结束之前按下邪恶攻击");
             approached=true;
             return HuntMove.Interrupted;
         };
         await bot.TickAsync(default);
-        Check(approached && game.Spells.SequenceEqual([2764u]),"投掷后主动接近远程怪且不重复投掷");
+        Check(approached && game.Spells.Count(id => id == 2764) == 1,"投掷后主动接近远程怪且不重复投掷");
         game.Combat=game.Combat with {GameTick=2100,Keys=game.Combat.Keys.Add(1752,"D2")};
         await bot.TickAsync(default);
         Check(game.Spells.SequenceEqual([2764u,1752u]),"接近后进入邪恶攻击决策");
+        }
+    }
+
+    internal static async Task WalkingStrikeFeedbackAsync()
+    {
+        foreach (var scenario in new[] { "repeat", "gcd", "energy", "points", "range", "stale", "veto", "timeout" })
+        {
+            var game = FreeGame();
+            var clock = new Clock();
+            var rotation = new Wow.Application.Skills.SkillRotation(new()
+            {
+                Enabled = true, Rogue = new() { Enabled = true }, OpeningEnabled = true,
+                Opening = [new(2764,"投掷")], Priority = [new(1752,"邪恶攻击")]
+            }, game, NoOpAppLogger.Instance, clock, huntOpening: true) { RetryInterval = () => TimeSpan.FromMilliseconds(150) };
+            var first = Frame(Guid.NewGuid()) with
+            {
+                Keys = ImmutableDictionary<uint,string?>.Empty.Add(1752,"D2"), TargetDistance = 3.5f,
+                OpeningSkills = ImmutableDictionary<uint,OpeningSkillStatus>.Empty.Add(2764,new(null,SkillReadiness.OutsideSkillRange)),
+                Rogue = new(105,105,0,100,100,false)
+            };
+            game.Combat = first;
+            await rotation.WalkingStrikeAsync(first, _ => Task.FromResult(true), default);
+            Check(game.Spells.SequenceEqual([1752u]), "跳过过近的投掷并立即按邪恶攻击");
+            for (var i = 1; i <= 5; i++)
+            {
+                clock.Advance(scenario == "timeout" ? 700 : 150);
+                game.Combat = first with
+                {
+                    GameTick = scenario == "stale" ? first.GameTick : first.GameTick + (uint)i * 150,
+                    GlobalCooldown = scenario == "gcd", TargetDistance = scenario == "range" ? 4 : 3.5f,
+                    Rogue = first.Rogue with { Energy = scenario == "energy" ? 60 : 105, Points = scenario == "points" ? 1 : 0 }
+                };
+                await rotation.TickAsync(game.Combat, default, beforeInput: _ => Task.FromResult(scenario != "veto"));
+                if (scenario == "points") break;
+            }
+            Check(game.Spells.Count == (scenario == "repeat" ? 3 : 1), "移动邪恶攻击补按保护 " + scenario);
         }
     }
 
@@ -451,6 +494,10 @@ internal static partial class HuntTests
 
             clock.Advance(100);
             game.FaceOutcome = HuntMove.Blocked;
+            await bot.TickAsync(default);
+            Check(game.Faces == 4 && game.Spells.Count == 1, "补发间隔未到时不重复转向。");
+            // The fake has zero key-hold duration. Cross even the longest sampled retry interval.
+            clock.Advance(150);
             await bot.TickAsync(default);
             Check(game.Faces == 5 && game.Spells.Count == 1, "未确认技能需要重试时也先重新确认朝向。");
             clock.Advance(100);

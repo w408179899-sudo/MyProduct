@@ -7,6 +7,7 @@ namespace Wow.Desktop.Accounts;
 
 internal sealed class RadarViewportCache
 {
+    private const int Revision = 3;
     private const long PersistedBytes = 8 * 1024 * 1024;
     private const long MaxFileBytes = 64 * 1024 * 1024;
     private static readonly JsonSerializerOptions Json = new() { IncludeFields = true };
@@ -36,10 +37,10 @@ internal sealed class RadarViewportCache
     internal RadarViewportScene? FindScene(RadarSource source, RadarSceneView view) =>
         Find(source, entry => entry.Scene?.View.Covers(view) == true)?.Scene;
 
-    internal void Remember(RadarSource source, RadarTerrainScene terrain) => Remember(new(source, terrain, null));
+    internal void Remember(RadarSource source, RadarTerrainScene terrain) => Remember(new(source, terrain, null, Revision));
 
     internal void Remember(RadarSource source, RadarSceneView view, RadarScene scene) =>
-        Remember(new(source, null, new(view, scene, HasDetailMesh: true)));
+        Remember(new(source, null, new(view, scene, HasDetailMesh: true), Revision));
 
     internal void ForgetScene(RadarSource source, RadarSceneView view)
     {
@@ -74,7 +75,7 @@ internal sealed class RadarViewportCache
             var entries = new List<Entry>();
             foreach (var (view, bytes) in _recent)
             {
-                if (bytes > budget) continue;
+                if (bytes > budget || view.Scene?.View.Bounds.OverviewStep > 0) continue;
                 budget -= bytes;
                 entries.Add(view);
             }
@@ -131,6 +132,10 @@ internal sealed class RadarViewportCache
 
     private static long EstimateBytes(Entry entry)
     {
+        // A pre-v3 scene can cover only a local collision window, even at world zoom.
+        // Do not let a legacy fallback displace a subsequently prepared overview.
+        if (entry.Revision != Revision || entry.Scene is { View.Bounds.OverviewStep: > 0, Scene.Overview: null })
+            return 0;
         const int entryOverhead = 256;
         if (entry.Terrain is { Coverage: not null, Triangles: not null } terrain)
             return entryOverhead + 16 * terrain.Coverage.LongLength + 40 * terrain.Triangles.LongLength;
@@ -139,14 +144,14 @@ internal sealed class RadarViewportCache
                 polygon is { Boundary: not null, Samples: not null, Triangles: not null } &&
                 polygon.Triangles.Length % 3 == 0 &&
                 polygon.Triangles.All(index => index < polygon.Boundary.Length + polygon.Samples.Length)))
-            return entryOverhead + 104 * saved.View.Doors.LongLength + 96 * scene.Collision.LongLength +
+            return entryOverhead + (scene.Overview?.Pixels.LongLength ?? 0) + 104 * saved.View.Doors.LongLength + 96 * scene.Collision.LongLength +
                 192 * scene.Candidates.LongLength + 48 * scene.Route.LongLength +
                 scene.Polygons.Sum(polygon => 144 + 48 * (polygon.Boundary.LongLength + polygon.Samples.LongLength)
                     + polygon.Triangles.LongLength);
         return 0;
     }
 
-    private sealed record Entry(RadarSource Source, RadarTerrainScene? Terrain, RadarViewportScene? Scene);
+    private sealed record Entry(RadarSource Source, RadarTerrainScene? Terrain, RadarViewportScene? Scene, int Revision);
 }
 
 internal sealed record RadarViewportScene(RadarSceneView View, RadarScene Scene, bool HasDetailMesh);

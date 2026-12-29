@@ -25,6 +25,12 @@ internal static class ModelBundleTests
     {
         var automatic = HuntAutomationPolicy.Resolve(CombatLearningMode.Adaptive, _ => null);
         Check(automatic == new HuntAutomationPolicy(true,true,true,true,true,true),"adaptive defaults");
+        var defaults = Wow.Core.Accounts.MonsterAvoidanceSettings.Default;
+        var disabled = (defaults with { AutoRetreat = false }).NormalizeOverride();
+        Check(disabled != null && automatic.ForAccount(disabled) == automatic with { Escape = false, Pressure = false },
+            "account disables retreat and pressure only");
+        Check(automatic.ForAccount(defaults) == automatic && default(HuntAutomationPolicy).ForAccount(defaults) == default,
+            "enabled account respects the runtime policy");
         foreach(var mode in new[]{CombatLearningMode.Off,CombatLearningMode.Collect,CombatLearningMode.Shadow})
         {
             Check(HuntAutomationPolicy.Resolve(mode, _ => null)==default,"passive defaults");

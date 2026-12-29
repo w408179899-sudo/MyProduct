@@ -143,6 +143,8 @@ internal sealed partial class WowSkillReader : IWowTransactionObservationSource
     public SkillObservation<AuctionSellState> ObserveAuctionSellState(SkillGameSession session) =>
         new((_recoveryUi ??= new(_memory)).ReadAuctionSellState(session), true);
 
+    public SkillObservation<ScanListingUi> ObserveScanListing(SkillGameSession session) =>
+        new((_recoveryUi ??= new(_memory)).ReadScanListing(session), true);
     public SkillObservation<AuctionDraftUi> ObserveAuctionDraft(SkillGameSession session, bool withPrice) =>
         new((_recoveryUi ??= new(_memory)).ReadAuctionDraft(session, withPrice), true);
 

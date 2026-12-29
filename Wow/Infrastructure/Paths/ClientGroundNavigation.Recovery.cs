@@ -32,7 +32,7 @@ internal static partial class ClientGroundNavigation
         if (candidates.Count == 0) return null;
 
         const float padding = StartRecoveryRadius + 1;
-        var map = new WowMapGeometry(archive, position.MapId);
+        var map = new WowMapGeometry(archive, position.MapId, cache);
         var surface = new RadarSurfaceProbe(map.Read(start.X - padding, start.Z - padding,
             start.X + padding, start.Z + padding, token));
         foreach (var landing in candidates.OrderBy(point => HorizontalDistance(start, point)))
@@ -59,7 +59,7 @@ internal static partial class ClientGroundNavigation
     {
         var start = ToMesh(position.Point);
         const float padding = RecoveryRadius + 2;
-        var map = new WowMapGeometry(archive, position.MapId);
+        var map = new WowMapGeometry(archive, position.MapId, cache);
         var surface = new RadarSurfaceProbe(map.Read(start.X - padding, start.Z - padding,
             start.X + padding, start.Z + padding, token));
         var directions = sideStep && goal is { } blocked ? SideStepHeadings(position.Point, blocked, preferLeft) :

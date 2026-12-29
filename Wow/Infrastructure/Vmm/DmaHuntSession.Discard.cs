@@ -11,23 +11,24 @@ internal sealed partial class DmaHuntSession
     internal BagFilterSettings DiscardRules { get; init; } = new();
     private readonly HashSet<Guid> _discardSubmitted = [];
 
-    private readonly PoorItemBatch _poorItems = new(Random.Shared);
+    private readonly PoorItemBatch _discardBatch = new();
 
-    private async Task<(BagItem? Item, int? AutomaticLevel)> FindDiscardAsync(SkillGameSession session,
-        int? level, CancellationToken token)
+    private async Task<(BagItem? Item, int? AutomaticLevel, bool Deferred)> FindDiscardAsync(SkillGameSession session,
+        int? level, bool fullBag, CancellationToken token, bool continueBatch = false)
     {
         var rules = snapshots.CurrentRules(DiscardRules);
-        if (rules.Discard.Count == 0 && level is not >= 30) return default;
-        var current = await snapshots.ReadDiscardCandidatesAsync(session, token, level >= 30).ConfigureAwait(false);
-        var listed = current.FirstOrDefault(item =>
-            !_discardSubmitted.Contains(item.Id) && item.Name is not null &&
-            rules.MatchListedRule(item.Name) == BagRuleKind.Discard);
-        if (listed is not null) return (listed, null);
-        return (_poorItems.Next(session, level, current, rules, _discardSubmitted), level);
+        if (!rules.CanDiscard(level)) return default;
+        var autoPoor = rules.CanAutoDiscardPoor(level);
+        if (rules.Discard.Count == 0 && !autoPoor) return default;
+        var current = await snapshots.ReadDiscardCandidatesAsync(session, token, autoPoor, continueBatch).ConfigureAwait(false);
+        if (current is null) return (null, null, fullBag);
+        var item = _discardBatch.Next(session, level, current, rules, _discardSubmitted, fullBag, continueBatch);
+        var listed = item?.Name is { } name && rules.MatchListedRule(name) == BagRuleKind.Discard;
+        return (item, listed ? null : level, false);
     }
 
     private async Task<bool> DiscardAsync(SkillGameSession session, BagFilterSettings filter, BagItem item,
-        EquipmentUi ui, CancellationToken token, int? automaticLevel)
+        EquipmentUi ui, CancellationToken token, int? playerLevel, int? automaticLevel)
     {
         if (_discardSubmitted.Contains(item.Id) || ui.Blocked || ui.CharacterShown ||
             ui.FindDiscardSlot(item) is not { } slot) return false;
@@ -56,8 +57,8 @@ internal sealed partial class DmaHuntSession
                     boundary = stamp;
                     inventoryBeforeClick = inventory;
                     down = (await input.MouseDownAsync(InputMouseButton.Left, ct).ConfigureAwait(false)).Success;
-                }, token, automaticLevel).ConfigureAwait(false) || !down) return false;
-            await Task.Delay(120, token).ConfigureAwait(false);
+                }, token, playerLevel, automaticLevel.HasValue).ConfigureAwait(false) || !down) return false;
+            await Task.Delay(InputTiming.DiscardDragLead(), token).ConfigureAwait(false);
             await MoveToInventoryControlAsync(session, outside, token).ConfigureAwait(false);
         }
         finally
@@ -95,7 +96,7 @@ internal sealed partial class DmaHuntSession
                     inventoryBeforeClick = inventory;
                     clickedOutside = true;
                     await ClickInventoryAsync(InputMouseButton.Left, ct).ConfigureAwait(false);
-                }, token, automaticLevel).ConfigureAwait(false)) return false;
+                }, token, playerLevel, automaticLevel.HasValue).ConfigureAwait(false)) return false;
         }
         if (state?.Value.Discard is not { } prompt || !prompt.CanConfirm)
         {
@@ -148,7 +149,7 @@ internal sealed partial class DmaHuntSession
         {
             ["item"] = item.Name, ["itemId"] = item.Id, ["bag"] = item.Bag, ["slot"] = item.Slot, ["quantity"] = item.Quantity,
             ["automaticLevel"] = automaticLevel, ["unitCopper"] = item.VendorSellPriceCopper,
-            ["threshold"] = automaticLevel.HasValue ? _poorItems.Threshold : null
+            ["threshold"] = _discardBatch.Threshold
         });
     }
 }

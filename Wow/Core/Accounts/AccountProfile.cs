@@ -18,6 +18,9 @@ internal sealed record AccountProfile(Guid Id, string Name, string CharacterName
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public CloudPlanBinding? CloudPlan { get; init; }
     public AccountAutomationSettings Automation { get; init; } = new();
+#if WOW_LOCAL_AUCTION
+    public AuctionFavorite[] AuctionFavorites { get; init; } = [];
+#endif
 }
 
 internal interface IAccountProfileStore

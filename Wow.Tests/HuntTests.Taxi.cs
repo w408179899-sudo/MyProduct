@@ -466,7 +466,7 @@ internal static partial class HuntTests
             Check(presses.Select(press => press.Key).SequenceEqual(["F", "Space", "F"]) &&
                 presses[1].ConfirmedFacings == 2 &&
                 Stopwatch.GetElapsedTime(presses[1].Timestamp, presses[2].Timestamp) >= TimeSpan.FromMilliseconds(990),
-                "重载后须先确认朝向飞行师，再按一次空格，等待 1000 毫秒后按 F。");
+                "重载后须先确认朝向飞行师，再按一次空格，至少等待 1000 毫秒后按 F。");
         }
         else if (scenario == "stop_after_space")
         {
@@ -756,7 +756,7 @@ internal static partial class HuntTests
             var expectedAttempts = scenario == "late_map" ? new[] { 2 } : new[] { 2, 3 };
             Check(retries.Select(entry => Field(entry, "boardingAttempt").GetInt32()).SequenceEqual(expectedAttempts) &&
                 retries.All(entry => Field(entry, "reason").GetString() == "window_timeout" &&
-                    Field(entry, "waitFor").GetString() == "map_open" && Field(entry, "retryDelayMs").GetInt32() == 2000),
+                    Field(entry, "waitFor").GetString() == "map_open" && Field(entry, "retryDelayMs").GetInt32() is >= 2000 and <= 2300),
                 "落盘日志应保留补试轮次、触发阶段和延迟。");
         }
         finally { directory.Delete(recursive: true); }
@@ -1867,7 +1867,7 @@ internal static partial class HuntTests
         throw new InvalidOperationException("飞行指令不匹配时不得沿用旧字段。");
     }
 
-    private sealed class TaxiFake(Fake game, bool available) : IHuntTaxiSession
+    private sealed class TaxiFake(Fake game, bool available, bool useStationReach = false) : IHuntTaxiSession
     {
         public bool Available { get; set; } = available;
         public Action? OnAttempt { get; set; }
@@ -1877,7 +1877,9 @@ internal static partial class HuntTests
         public Task TryBoardTaxiAsync(HuntWorld expected, TaxiStation from, TaxiStation to,
             Func<HuntWorld, CancellationToken, Task<bool>> keepSafe, Action submitted, CancellationToken token, ITaxiDirectory? directory = null)
         {
-            Check(expected.Session == game.World.Session && game.World.Position.Point == from.Master, "从确认抵达的飞行管理员上机。");
+            Check(expected.Session == game.World.Session && (useStationReach
+                ? RouteArrival.FlightMaster.Contains(game.World.Position.Point, from.Master)
+                : game.World.Position.Point == from.Master), "从确认抵达的飞行管理员上机。");
             Attempts++;
             OnAttempt?.Invoke();
             if (Available)

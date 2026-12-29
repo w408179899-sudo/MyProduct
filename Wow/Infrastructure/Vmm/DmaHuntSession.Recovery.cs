@@ -192,8 +192,8 @@ internal sealed partial class DmaHuntSession
             _cameraFeedback = null;
             return;
         }
-        if (_cameraFeedback is not { } attempt || !stamp.IsAfter(attempt.Boundary) ||
-            camera.CapturedAt <= attempt.Camera.CapturedAt) return;
+        if (_cameraFeedback is not { } attempt ||
+            !new CameraFeedbackBoundary(attempt.Boundary, attempt.Camera.CapturedAt).ConfirmedBy(stamp, camera)) return;
         // A partial pose may update position while retaining the last published camera.
         _turnFeedbackPublished = !moving;
         var yaw = Math.Abs(camera.Yaw - attempt.Camera.Yaw) % 360;

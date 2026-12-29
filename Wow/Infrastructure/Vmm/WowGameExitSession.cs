@@ -27,7 +27,7 @@ internal sealed class WowGameExitSession(WowExitSnapshotProvider snapshots,
         if (expected.Action == GameExitAction.OpenMenu)
         {
             CheckAuthorization(token);
-            var result = await input.PressKeyAsync("Escape", TimeSpan.FromMilliseconds(75), token).ConfigureAwait(false);
+            var result = await input.PressKeyAsync("Escape", InputTiming.ExitEscapeHold(), token).ConfigureAwait(false);
             if (!result.Success) throw new InvalidOperationException("退出游戏的 Esc 输入未获得设备确认。");
             return true;
         }
@@ -49,7 +49,7 @@ internal sealed class WowGameExitSession(WowExitSnapshotProvider snapshots,
             var down = await input.MouseDownAsync(InputMouseButton.Left, token).ConfigureAwait(false);
             if (!down.Success) throw new InvalidOperationException("退出游戏点击未获得设备确认。");
             snapshots.MarkExitRequested();
-            await Task.Delay(110, token).ConfigureAwait(false);
+            await Task.Delay(InputTiming.ExitMouseHold(), token).ConfigureAwait(false);
         }
         finally
         {

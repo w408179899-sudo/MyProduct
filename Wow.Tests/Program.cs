@@ -37,6 +37,10 @@ internal static partial class Program
             return HuntTrainingTests.Benchmark(int.Parse(streams),args[2]=="on").GetAwaiter().GetResult();
         if (args is ["--navigation-cache-reader", var cachePath, var expectedSource])
             return NavigationMeshCacheTests.RunReader(cachePath, expectedSource);
+        if (args is ["--navigation-sharing-worker", .. var shareArgs])
+            return NavigationSharedMapTests.ReadWorker(shareArgs);
+        if (args is ["--verify-navigation-sharing", .. var mapArgs])
+            return NavigationSharedMapTests.Verify(mapArgs);
         if (args is ["--stream-route-pose", "fpga://devindex=12"])
             return WorkerSnapshotTests.RunRadarPositionProbeFixture();
         if (args is ["--worker", var recoveryLaunch, var recoveryPipe])
@@ -121,12 +125,32 @@ internal static partial class Program
             ("按需补齐 整备按缺项补读与时效隔离", () => InventoryTests.SupplyRoundBoundariesAsync().GetAwaiter().GetResult()),
             ("按需补齐 出售清单物品字段", () => InventoryTests.SaleInventoryRoundAsync().GetAwaiter().GetResult()),
             ("按需补齐 移动坐标镜头", () => HuntTests.PoseRoundAsync().GetAwaiter().GetResult()),
+            ("移动隔离 玩家扫描不阻塞转向和姿态", () => HuntTests.PlayerScanYieldsToMovementAsync().GetAwaiter().GetResult()),
+            ("移动隔离 玩家表分段和身份核验", HuntTests.PlayerScanBoundedReads),
+            ("移动隔离 拖动中途危险和死亡立即打断", () => HuntTests.InterruptDragAsync().GetAwaiter().GetResult()),
+            ("移动隔离 行进发键前复核新朝向", () => HuntTests.MovingCastRechecksYawAsync().GetAwaiter().GetResult()),
+            ("移动隔离 玩家扫描超时和角色切换", () => HuntTests.MovementPlayersAndSessionAsync().GetAwaiter().GetResult()),
+            ("自由打怪 距挂机点333码遇到冬狼就开打，清空后继续赶路", () => HuntTests.FightOnWayToCenterAsync().GetAwaiter().GetResult()),
 #if WOW_LOCAL_AUCTION
+            ("扫拍卖 重启期间手动停止不再发键", () => MerchantSaleTests.ScanBatchAsync(stopRestart: true).GetAwaiter().GetResult()),
+            ("扫拍卖 确认时超时重启核对延迟扣款", () => MerchantSaleTests.ScanBatchAsync(true, delayedDebit: true, confirmTimeout: true).GetAwaiter().GetResult()),
+            ("扫拍卖 连续刷新超时自动重启保留进度", () => MerchantSaleTests.ScanBatchAsync(stall: true).GetAwaiter().GetResult()),
+            ("扫拍卖 成交后按新价连买和涨价回退", () => MerchantSaleTests.ScanFollowUpAsync().GetAwaiter().GetResult()),
             ("扫拍卖 材料列表筛选排序与选中", AuctionMaterialGrid),
             ("扫拍卖 材料刷新跨页去重且不购买", () => MerchantSaleTests.MaterialsAsync().GetAwaiter().GetResult()),
+            ("扫拍卖 无转圈未扣款按设置补买", () => MerchantSaleTests.ScanBatchAsync(true, silent: true).GetAwaiter().GetResult()),
+            ("扫拍卖 重开期间延迟扣款不补单", () => MerchantSaleTests.ScanBatchAsync(true, delayedDebit: true).GetAwaiter().GetResult()),
             ("扫拍卖 重开后未扣款补买", () => MerchantSaleTests.ScanBatchAsync(true).GetAwaiter().GetResult()),
             ("扫拍卖 超时重开和逐件限购", () => MerchantSaleTests.ScanBatchAsync().GetAwaiter().GetResult()),
             ("扫拍卖 刷新旧价和提交前复核", () => MerchantSaleTests.ScanAsync().GetAwaiter().GetResult()),
+            ("扫拍卖 整备循环收件后余额不足可停止", () => MerchantSaleTests.ScanCycleAsync(remainLow: true).GetAwaiter().GetResult()),
+            ("扫拍卖 关闭每小时整备后跨小时继续买", () => MerchantSaleTests.ScanCycleAsync(hourly: false).GetAwaiter().GetResult()),
+            ("扫拍卖 整备循环按时收件上架继续购买", () => MerchantSaleTests.ScanCycleAsync().GetAwaiter().GetResult()),
+            ("扫拍卖 远离邮箱时不依赖隐藏窗口", () => HuntTests.ScanMailboxTravelAsync().GetAwaiter().GetResult()),
+            ("扫拍卖 邮箱中断重试和取消", () => HuntTests.ScanDrainAsync().GetAwaiter().GetResult()),
+            ("扫拍卖 绑定附近邮箱", () => HuntTests.ScanMailboxBindingAsync().GetAwaiter().GetResult()),
+            ("扫拍卖 绑定拍卖师寻路与余额保护", () => MerchantSaleTests.ScanApproachAsync().GetAwaiter().GetResult()),
+            ("扫拍卖 上架实时第三价、时限与提交复核", () => MerchantSaleTests.ScanListingAsync().GetAwaiter().GetResult()),
             ("扫拍卖 限价和单件保护", AuctionScanTests.Price),
 #endif
             ("按需补齐 商人格位多次合并", () => MerchantSaleTests.MerchantSlotAssemblyAsync().GetAwaiter().GetResult()),
@@ -150,7 +174,7 @@ internal static partial class Program
             ("整备飞行 内置资料 无本地数据库也可规划", RadarCatalogTests.Portable),
             ("整备飞行 内置资料 无站位表时保存新航点与返程", RadarCatalogTests.Learn),
             ("雷达地图 内置 NPC 旧库同位置换实例后不恢复旧站", RadarCatalogTests.Legacy),
-            ("雷达标记 三色、尺寸和楼层", NavigationRadarTests.LiveUnitColors),
+            ("雷达标记 四色、等级、尺寸和楼层", NavigationRadarTests.LiveUnitColors),
             ("雷达标记 玩家隔离与会话清除", () => Task.Run(HuntTests.RadarUnitPublicationAsync).GetAwaiter().GetResult()),
             ("雷达地图 图层控制", RadarAtlasTests.Controls),
             ("雷达与飞行、拍卖师的到达边界", NavigationRadarTests.ArrivalLimits),
@@ -168,6 +192,7 @@ internal static partial class Program
             ("雷达左键拖动时补读地形，轻点保留编辑", NavigationRadarTests.LeftDragPansAndLoadsTerrain),
             ("雷达拖出角色附近后补读可走区域与碰撞", NavigationRadarTests.CollisionFollowsPannedViewport),
             ("雷达拖回已加载区域时直接复用地图图层", NavigationRadarTests.ReturningToLoadedAreaReusesLayers),
+            ("雷达预生成 多层碰撞和缩放一致", NavigationRadarTests.OverviewLayers),
             ("雷达视野缓存跨账号复用，重启后按数据版本和楼层恢复", NavigationRadarTests.RadarViewsSurviveClosingAndRestart),
             ("雷达视野缓存超出预算时释放最久未使用的区域", NavigationRadarTests.RadarViewportCacheRespectsBudget),
             ("雷达实时移动、换图和关闭后取消读取", NavigationRadarTests.LivePositionFollowsMovement),
@@ -184,10 +209,14 @@ internal static partial class Program
             ("固定整备 铁炉堡枪弓分层及四段衔接", StormwindTravelTests.Ironforge),
             ("固定整备 铁炉堡挂机按装备选商人", () => HuntTests.IronforgeMerchantAsync().GetAwaiter().GetResult()),
             ("维修炉石 等待时不重启，修好后恢复", () => HuntTests.RepairWaitAsync().GetAwaiter().GetResult()),
+            ("主城双Buff 飞往奥格瑞玛并等齐后飞回原站", () => HuntTests.CityBuffFlightAsync().GetAwaiter().GetResult()),
+            ("主城双Buff 铁炉堡炉石落地后前往飞行师", () => HuntTests.CityBuffHearthstoneAsync().GetAwaiter().GetResult()),
+            ("主城双Buff 定时到飞行师等待并返回挂机点", () => HuntTests.CityBuffAsync().GetAwaiter().GetResult()),
             ("维修炉石 跨图待交易低等级和普通商人", () => HuntTests.RepairHearthstoneAsync().GetAwaiter().GetResult()),
             ("固定整备 奥格瑞玛挂机整备恢复", () => HuntTests.OrgrimmarRestartAsync().GetAwaiter().GetResult()),
             ("固定整备 奥格瑞玛站点、绕车、飞行和上塔", StormwindTravelTests.Orgrimmar),
             ("暴风城法师塔 触发区和下层落点不能混用", CityServiceTests.TowerFloors),
+            ("暴风城 希尔顿邮箱和大厅接入拍卖师路线", StormwindTravelTests.HiltonApproach),
             ("固定整备 暴风城四段路线衔接", StormwindTravelTests.FixedLegs),
             ("固定整备 暴风城往返航线", StormwindTravelTests.CityFlights),
             ("通用航线 铁炉堡普通拍卖往返和无槽位站名", HuntTests.AuctionFlightDirectory),
@@ -196,6 +225,7 @@ internal static partial class Program
             ("固定整备 炉石仅按冷却判断，点击前复核", () => MerchantSaleTests.HearthstoneUsesBindingPositionAsync("stormwind").GetAwaiter().GetResult()),
             ("精细地形网格 分层、窄门、墙体、动态避让和取消", StormwindTravelTests.GridSafety),
             ("精细地形网格 门槛上下双向行走并复核动态避让", CollisionStepTests.PassableStep),
+            ("精细地形网格 预制碰撞跨区块拼接和只读复用", CollisionStepTests.PreparedTiles),
             ("精细地形网格 起点纠偏不跨层穿墙", CollisionStepTests.CorrectDeparture),
             ("精细地形网格 起点纠偏停稳确认", () => RouteExecutionTests.ConfirmCorrectionAsync().GetAwaiter().GetResult()),
             ("精细地形网格 矮墙、断层、低顶和高台不可当作门槛", CollisionStepTests.RejectBarriers),
@@ -228,6 +258,12 @@ internal static partial class Program
             ("流畅寻路 移动避障 精英巡逻封路退让", SmoothMovingObstacleTests.PatrolAcrossGoal),
             ("流畅寻路 移动避障 观察延迟及时松键", () => SmoothMovingObstacleTests.SlowGuardReleasesForwardAsync().GetAwaiter().GetResult()),
             ("流畅寻路 移动避障 延迟后等新一轮守卫再走", () => SmoothMovingObstacleTests.ResumeAfterFreshGuardAsync().GetAwaiter().GetResult()),
+            ("并行寻路 四次保护停车后仍恢复原路线", () => SmoothMovingObstacleTests.ResumeAfterFreshGuardAsync(4).GetAwaiter().GetResult()),
+            ("并行寻路 慢扫怪不中断探照和角度确认", () => HuntTests.ParallelTravelSurveyAsync().GetAwaiter().GetResult()),
+            ("并行寻路 怪物表分块与短读", HuntTests.BoundedMonsterReads),
+            ("并行寻路 换角色丢弃旧怪物扫描", () => HuntTests.DiscardLateSurveyAsync().GetAwaiter().GetResult()),
+            ("并行寻路 同轮共享扫怪与定向复核隔离", () => HuntTests.SharedSurveyAsync().GetAwaiter().GetResult()),
+            ("并行寻路 连续核实空怪物表允许起步", () => HuntTests.EmptyTravelSurveyAsync().GetAwaiter().GetResult()),
             ("流畅寻路 移动避障 单次观察挂起取消", () => SmoothMovingObstacleTests.HungGuardAsync().GetAwaiter().GetResult()),
             ("流畅寻路 移动避障 避险点等待超时不能报告到达", () => SmoothMovingObstacleTests.RefugeNeverCompletesAsync().GetAwaiter().GetResult()),
             ("流畅寻路 坡面落脚后入圈不能误记地形卡死", () => SmoothHazardEdgeTests.ProjectedSlopeAsync().GetAwaiter().GetResult()),
@@ -269,9 +305,12 @@ internal static partial class Program
             ("寻路缓存读取预生成区块、限制内存并保存启动位置", NavigationMeshCacheTests.SharesPrebuiltTilesAndBoundsMemory),
             ("寻路缓存处理并发、取消和磁盘不可写", NavigationMeshCacheTests.CoordinatesBuildsAndCancellation),
             ("寻路缓存跨进程等待同一块时可取消，完成后复用", NavigationMeshCacheTests.SharesBetweenProcesses),
+            ("寻路缓存 十进程只读映射共享物理页", NavigationSharedMapTests.ReadOnlyPages),
             ("寻路缓存只忽略地图清单变化，隔离几何修改", NavigationMeshCacheTests.SharesUnchangedGeometry),
             ("寻路缓存流畅挂机预热普通和精细地图，查询不重复解码", NavigationMeshCacheTests.WarmsHuntCenter),
             ("寻路缓存移除地图文件后两个独立查询连续探照 1000 次", NavigationMeshCacheTests.TracesWithoutMapAccess),
+            ("寻路缓存 共享目录只保留成品、重复执行和换账号修复", NavigationMeshCacheTests.PublishShared),
+            ("寻路缓存 完整预生成冷启动、跨块、错误及修复", NavigationMeshCacheTests.PreparedRoutes),
             ("寻路缓存预生成补充精细区块并跨重启复用", NavigationMeshCacheTests.PrebuildsBothResolutions),
             ("账号默认隐藏寻路页签，绕障雷达和自由打怪选起点仍可使用", AccountRadarFlow),
             ("范围打怪中英文坐标增删排序和独立半径保存", AreaSettingsRoundTrip),
@@ -301,6 +340,7 @@ internal static partial class Program
             ("账号写盘失败时恢复新建或已有硬件配置", AccountCreationRollback),
             ("设备与角色修改、离线绑定、冲突和双文件回滚", AccountDeviceRoleSave),
             ("角色名字特征码、同桶 GUID 和缓存数据校验", HuntTests.CharacterNameCacheLayoutAndIdentity),
+            ("设备测试优先读取角色名", () => HuntTests.DeviceCharacterNameOnlyAsync().GetAwaiter().GetResult()),
             ("角色名字快照首读等待及换角隔离", () => HuntTests.CharacterSnapshotUsesOnlyCurrentSessionAsync().GetAwaiter().GetResult()),
             ("账号方案保存、复用、删除和旧配置兼容", AccountConfigurationTests.SchemePersistence),
             ("共享名单 旧账号并集、价格、删除、窗口并发和新增账号", SharedBagCompatibility),
@@ -591,6 +631,7 @@ internal static partial class Program
             ("快照版本 商人出售不能用恢复后会话确认旧交易", () => MerchantSaleTests.SaleConfirmationRejectsReopenedSessionAsync().GetAwaiter().GetResult()),
             ("快照版本 发布、失败保留、局部更新与新会话", () => HuntTests.SnapshotVersionsTrackPublicationAsync().GetAwaiter().GetResult()),
             ("快照边界 转向重试由 Provider 核验镜头发布", HuntTests.CameraRetriesUseProvider),
+            ("独立转向 镜头反馈与危险死亡打断", () => HuntTests.IndependentCameraFeedbackAsync().GetAwaiter().GetResult()),
             ("快照边界 挂机一般读取短读时保留已发布值", () => HuntTests.OrdinaryHuntReadsHoldTheirPublicationAsync().GetAwaiter().GetResult()),
             ("快照边界 状态技能换会话后等待首份发布", () => HuntTests.StatusReadsWaitForFirstPublicationAfterSessionChangeAsync().GetAwaiter().GetResult()),
             ("快照边界 登录和退出适配器只依赖 Provider，重载不依赖桌面", HuntTests.AccountDesktopReadsStayBehindSnapshotProviders),
@@ -638,6 +679,7 @@ internal static partial class Program
             ("商人整备点击前核对窗口、商品、箭袋和耐久", () => MerchantSaleTests.MaintenanceClickGuardsAsync().GetAwaiter().GetResult()),
             ("修理专用 NPC 可安全开窗并确认全部修理", () => MerchantSaleTests.RepairOnlyMerchantAsync().GetAwaiter().GetResult()),
             ("拍卖出发 未绑定不自动找拍卖师，仍自动找商人和修理", () => HuntTests.MaintenanceDirectoryAsync().GetAwaiter().GetResult()),
+            ("挂机整备 关闭后满包低耐久仍继续挂机", () => HuntTests.DisabledMaintenanceAsync().GetAwaiter().GetResult()),
             ("挂机整备满包出发、确认交易并恢复选怪", () => HuntTests.MaintenanceRoundTripAsync(full: true).GetAwaiter().GetResult()),
             ("挂机整备拍卖行 跨区无完整航线时暂缓并返回挂机点", () => HuntTests.AutomaticAuctionLastAsync("missing_flight").GetAwaiter().GetResult()),
             ("挂机整备拍卖行 商人全部关窗后上架再返程", () => HuntTests.AutomaticAuctionLastAsync("listed").GetAwaiter().GetResult()),
@@ -681,6 +723,14 @@ internal static partial class Program
             ("挂机整备拍卖行 商人交易未确认时不进入上架", () => HuntTests.AutomaticAuctionLastAsync("merchant_unconfirmed").GetAwaiter().GetResult()),
             ("拍卖出发 奥格瑞玛未绑定时整备后直接返程", () => HuntTests.OrgrimmarRestartAsync(true).GetAwaiter().GetResult()),
             ("拍卖出发 固定城市从商人直接返回飞行师", StormwindTravelTests.SkipAuctionReturn),
+            ("全拍卖 输入折扣、数量、无报价、变价保护", () => MerchantSaleTests.DiscountListingAsync().GetAwaiter().GetResult()),
+            ("全拍卖 折扣、保护名单、商人只修理和补给", () => MerchantSaleTests.AllAuctionAsync().GetAwaiter().GetResult()),
+            ("全拍卖 满包先丢弃，腾出空格不出发", () => HuntTests.FullBagDiscardAsync("freed").GetAwaiter().GetResult()),
+            ("全拍卖 满包无物可丢才去拍卖", () => HuntTests.FullBagDiscardAsync("full").GetAwaiter().GetResult()),
+            ("全拍卖 修理不触发非满包拍卖", () => HuntTests.FullBagDiscardAsync("repair").GetAwaiter().GetResult()),
+            ("全拍卖 路上切换不再访问出售商人", () => HuntTests.AutomaticAuctionLastAsync("switch_all").GetAwaiter().GetResult()),
+            ("全拍卖 自动整备跳过出售商人", () => HuntTests.AutomaticAuctionLastAsync("all").GetAwaiter().GetResult()),
+            ("全拍卖 自动整备仅有拍卖师", () => HuntTests.AutomaticAuctionLastAsync("all_only").GetAwaiter().GetResult()),
             ("拍卖出发 复核共享规则和当前背包", () => MerchantSaleTests.AuctionDepartureInventoryAsync().GetAwaiter().GetResult()),
             ("拍卖出发 挂机清包后无匹配物品", () => HuntTests.AutomaticAuctionLastAsync("empty").GetAwaiter().GetResult()),
             ("拍卖出发 挂机仅有手动定价物品", () => HuntTests.AutomaticAuctionLastAsync("manual_only").GetAwaiter().GetResult()),
@@ -885,9 +935,11 @@ internal static partial class Program
             ("魔兽偏移基准、类型、常量和静态证据约束", WowClientOffsetTests.VerifiedFields),
             ("盗贼起手快捷键红色跳过和发键复核", () => SkillTests.RogueOpeningColorAsync().GetAwaiter().GetResult()),
             ("盗贼投掷后主动接近远程怪", () => HuntTests.RogueApproachesAfterThrowAsync().GetAwaiter().GetResult()),
+            ("盗贼移动邪恶攻击补按保护", () => HuntTests.WalkingStrikeFeedbackAsync().GetAwaiter().GetResult()),
             ("盗贼投掷起手后进入动态决策", () => SkillTests.RogueOpeningAsync().GetAwaiter().GetResult()),
             ("盗贼投掷起手无反馈后限补一次并复核", () => SkillTests.RogueOpeningRetryAsync().GetAwaiter().GetResult()),
-            ("盗贼投掷移动起手与25到30码补放", () => HuntTests.MovingThrowRetryAsync().GetAwaiter().GetResult()),
+            ("盗贼投掷停步起手与25到30码补放", () => HuntTests.MovingThrowRetryAsync().GetAwaiter().GetResult()),
+            ("盗贼投掷快照边界 停稳后复核发键", () => SkillTests.ThrowStationaryAsync().GetAwaiter().GetResult()),
             ("盗贼投掷追击中保留短暂冷却", () => HuntTests.MovingThrowRetryAsync(true).GetAwaiter().GetResult()),
             ("盗贼投掷临发越界后回到缓冲区仍要追到内圈", () => HuntTests.ThrowCrossedLimitAsync().GetAwaiter().GetResult()),
             ("盗贼投掷转向途中看到读条或掉血后禁止补放", () => HuntTests.ThrowFeedbackDuringTurnAsync().GetAwaiter().GetResult()),
@@ -964,6 +1016,7 @@ internal static partial class Program
             ("远程首选技能诊断记录发键前复核原因并限频", () => SkillTests.RangedPriorityInputBlockDiagnosticsAsync().GetAwaiter().GetResult()),
             ("远程首选技能诊断随快照合并冷却原因并隔离目标", () => SkillTests.RangedPriorityDiagnosticsFollowPublishedKeysAsync().GetAwaiter().GetResult()),
             ("远程普通技能补按调整保留起手和近战三次限制", () => SkillTests.OpeningAndMeleeRetryLimitsAsync().GetAwaiter().GetResult()),
+            ("不同技能间隔支持取消、快照更新和发键前复核", () => SkillTests.SkillSwitchRechecksAfterWaitAsync().GetAwaiter().GetResult()),
             ("技能快照合并、临发校验、取消和会话隔离", () => SkillTests.ProviderAndGuardAsync().GetAwaiter().GetResult()),
             ("技能栏短读保留、换页失效和合法空值", () => SkillTests.CatalogSnapshotsAsync().GetAwaiter().GetResult()),
             ("技能簿单节点短读保留已校验技能并隔离角色", () => SkillTests.ShortSpellBookChainAsync().GetAwaiter().GetResult()),
@@ -1174,6 +1227,12 @@ internal static partial class Program
             ("紧急转向 撤离安全起步和威胁复查", () => SmoothPursuitTurnTests.EscapeAsync().GetAwaiter().GetResult()),
             ("紧急转向 镜头反馈和松键", () => SmoothPursuitTurnTests.EscapeFeedbackAsync().GetAwaiter().GetResult()),
             ("紧急转向 战斗和普通转向对照", () => RouteExecutionTests.FastCombatTurnAsync().GetAwaiter().GetResult()),
+            ("挂机转向补读 连续超时原地等角度", () => RouteExecutionTests.ConfirmDelayedTurnAsync().GetAwaiter().GetResult()),
+            ("挂机转向补读 走路和微调保留原路线", () => RouteExecutionTests.PauseForCameraAsync(false).GetAwaiter().GetResult()),
+            ("挂机转向补读 取消危险换图和持续异常", () => RouteExecutionTests.PauseForCameraAsync(true).GetAwaiter().GetResult()),
+            ("挂机转向补读 拖动期间危险及时打断", () => RouteExecutionTests.InterruptDragAsync().GetAwaiter().GetResult()),
+            ("挂机转向补读 快转不重复拖动", () => RouteExecutionTests.PauseQuickTurnAsync().GetAwaiter().GetResult()),
+            ("挂机转向补读 后半段按实测角度修正", () => RouteExecutionTests.CorrectSecondTurnAsync().GetAwaiter().GetResult()),
             ("怪物快速朝向 原地跟踪与跨零复核", () => MonsterTurnTests.FacingAsync().GetAwaiter().GetResult()),
             ("怪物快速朝向 追击起步与动态更新", () => MonsterTurnTests.ChaseAsync().GetAwaiter().GetResult()),
             ("怪物快速朝向 异常反馈和普通路线隔离", () => MonsterTurnTests.SafetyAsync().GetAwaiter().GetResult()),
@@ -1262,6 +1321,17 @@ internal static partial class Program
             ("反击停滞换目标后可重接仍在攻击的原目标", () => HuntTests.StalledDefenseCanReturnToOnlyAttackerAsync().GetAwaiter().GetResult()),
             ("自由打怪危险怪半径过滤去起点途中的候选", () => HuntTests.FreeHuntDangerRadiusKeepsMovingAsync(true).GetAwaiter().GetResult()),
             ("自由打怪危险怪半径过滤探索途中的候选", () => HuntTests.FreeHuntDangerRadiusKeepsMovingAsync(false).GetAwaiter().GetResult()),
+            ("开打复核 猎人普攻前先清", () => HuntTests.HunterOpeningRecheckAsync(false, false).GetAwaiter().GetResult()),
+            ("开打复核 猎人普攻前转自卫", () => HuntTests.HunterOpeningRecheckAsync(true, false).GetAwaiter().GetResult()),
+            ("开打复核 猎人快照缺失和恢复", () => HuntTests.HunterOpeningRecheckAsync(false, true).GetAwaiter().GetResult()),
+            ("开打复核 接近途中抱团", () => HuntTests.OpeningRecheckAsync(true, true).GetAwaiter().GetResult()),
+            ("开打复核 接近途中先清", () => HuntTests.OpeningRecheckAsync(false, true).GetAwaiter().GetResult()),
+            ("开打复核 出手前抱团", () => HuntTests.OpeningRecheckAsync(true, false).GetAwaiter().GetResult()),
+            ("开打复核 出手前先清", () => HuntTests.OpeningRecheckAsync(false, false).GetAwaiter().GetResult()),
+            ("开打复核 关闭抱团", () => HuntTests.OpeningRecheckAsync(true, false, false).GetAwaiter().GetResult()),
+            ("开打复核 关闭先清", () => HuntTests.OpeningRecheckAsync(false, false, false).GetAwaiter().GetResult()),
+            ("自由打怪主动怪先清 同级", () => HuntTests.FreeHuntClearsLowAggressorAsync(18, true, true, 20).GetAwaiter().GetResult()),
+            ("自由打怪主动怪先清 高两级", () => HuntTests.FreeHuntClearsLowAggressorAsync(18, true, true, 22).GetAwaiter().GetResult()),
             ("自由打怪低级主动怪 圈内优先攻击", () => HuntTests.FreeHuntClearsLowAggressorAsync(18, true, true).GetAwaiter().GetResult()),
             ("自由打怪低级主动怪 恰好 20 米也先清", () => HuntTests.FreeHuntClearsLowAggressorAsync(20, true, true).GetAwaiter().GetResult()),
             ("自由打怪低级主动怪 圈外仍攻击原目标", () => HuntTests.FreeHuntClearsLowAggressorAsync(20.1m, true, false).GetAwaiter().GetResult()),
@@ -1300,6 +1370,8 @@ internal static partial class Program
             ("FlightReplay 5", () => HuntTests.FlightReplay(167,137,137,1,false).GetAwaiter().GetResult()),
             ("逃生 多怪追击和脱战确认", () => HuntTests.RetreatAsync().GetAwaiter().GetResult()),
             ("精英避障 已交战时优先撤离且受阻重试", () => HuntTests.DangerInterruptsActiveDefenseAsync().GetAwaiter().GetResult()),
+            ("精英避障 战斗半径边界与非战斗隔离", () => HuntTests.CombatAvoidanceRadiusAsync().GetAwaiter().GetResult()),
+            ("精英避障 关闭战斗避让时继续反击", () => HuntTests.CombatAvoidanceDisabledAsync().GetAwaiter().GetResult()),
             ("精英避障 战斗移位和巡逻接近", () => HuntTests.CombatRepositionAsync().GetAwaiter().GetResult()),
             ("精英避障 撤离后原地回头迎战", () => HuntTests.FaceAfterExitAsync().GetAwaiter().GetResult()),
             ("精英避障 撤离中复查路线、缓冲、自卫及会话", () => HuntTests.DangerExitRescansAsync().GetAwaiter().GetResult()),
@@ -1519,6 +1591,7 @@ internal static partial class Program
             ("自动穿装装绑绿裤右键后左键确认且核对腿部装备", () => AutoEquipTests.BindsGreenPants().GetAwaiter().GetResult()),
             ("自动穿装绑定确认复核弹窗、槽位、战斗和操作次数", () => AutoEquipTests.BindConfirmationGuards().GetAwaiter().GetResult()),
             ("自动穿装已发出但未确认时不重放或点弹窗", () => AutoEquipTests.DoesNotReplayUnconfirmedInput().GetAwaiter().GetResult()),
+            ("背包丢弃 整批只开关一次并保留已打开的背包", () => BagExpansionTests.DiscardWindowAsync().GetAwaiter().GetResult()),
             ("背包丢弃 单件核验、任务物品确认和新版本确认", () => BagExpansionTests.DiscardGuardsAsync().GetAwaiter().GetResult()),
             ("自动扩容 拾取后按实例打开蚌壳并确认", () => BagExpansionTests.OpensLootByInstanceAsync().GetAwaiter().GetResult()),
             ("自动扩容 上锁宝箱按类型只悬停一次", () => BagExpansionTests.SkipsLockedKindsAsync().GetAwaiter().GetResult()),
@@ -1538,6 +1611,7 @@ internal static partial class Program
             ("分层寻路 双向窄口和远途绕行", NavigationBundleTests.MixedGroundTravel),
             ("分层寻路 远端窄桥扩大细网格", NavigationBundleTests.ExtendedGroundTravel),
             ("卡点记忆 怪物离开后仍有完整次数", () => HuntTests.MonsterDoesNotSpendRecoveryAsync().GetAwaiter().GetResult()),
+            ("寻路回归 动态绕圈只查询已准备的地面", NavigationObstacleQueryTests.DynamicCirclesReuseGround),
             ("卡点记忆 A* 绕行并恢复原路", NavigationBundleTests.GroundRouteAvoidsRememberedCollision),
             ("卡点记忆 同层绕行和清除", HuntTests.BlockMemoryLifetime),
             ("卡点记忆 重规划成功又撞回原点", () => HuntTests.RememberRepeatedBlockAsync().GetAwaiter().GetResult()),
@@ -1622,6 +1696,8 @@ internal static partial class Program
         var failed = 0;
         foreach (var (name, test) in tests)
         {
+            // WinForms controls can install a message-loop context that blocks later async tests.
+            var previousContext = SynchronizationContext.Current;
             try
             {
                 test();
@@ -1632,6 +1708,7 @@ internal static partial class Program
                 failed++;
                 Console.Error.WriteLine($"FAIL {name}: {error}");
             }
+            finally { SynchronizationContext.SetSynchronizationContext(previousContext); }
         }
         Console.WriteLine($"{tests.Length - failed}/{tests.Length} passed");
         return failed == 0 ? 0 : 1;
@@ -2442,7 +2519,7 @@ internal static partial class Program
             Find<NumericUpDown>(dialog, "auctionSilver").Value = 3;
             Find<NumericUpDown>(dialog, "auctionCopper").Value = 84;
             var timeoutSlider = Find<TrackBar>(dialog, "auctionTimeout");
-            Require(timeoutSlider.Value == 15);
+            Require(timeoutSlider.Minimum == 1 && timeoutSlider.Value == 2 && timeoutSlider.Maximum == 60);
             timeoutSlider.Value = 20;
             Find<CheckBox>(dialog, "auctionRetryUncharged").Checked = true;
             Find<NumericUpDown>(dialog, "auctionQuantity").Value = 10;
@@ -3579,6 +3656,36 @@ internal static partial class Program
                 Require(sellMode.Checked && !discardMode.Checked && !bagDiscard.Visible && saleList.Visible && addKeyword.Visible);
                 var whiteEquip = Find<CheckBox>(dialog, "maintenanceSellWhiteEquipment");
                 Require(whiteEquip is { Checked: true, Visible: true });
+                var buff = Find<CheckBox>(dialog, "maintenanceCityBuffEnabled");
+                var minutes = Find<NumericUpDown>(dialog, "maintenanceCityBuffMinutes");
+                var route = Find<CheckBox>(dialog, "maintenanceFixedCity");
+                Require(!buff.Enabled && !buff.Checked && minutes is { Enabled: false, Value: 60 });
+                route.Checked = true;
+                Require(buff.Enabled && !minutes.Enabled);
+                buff.Checked = true;
+                Require(minutes.Enabled);
+                minutes.Value = 47;
+                route.Checked = false;
+                Require(!buff.Enabled && !minutes.Enabled);
+                var discardLevel = Find<NumericUpDown>(dialog, "maintenanceDiscardMinLevel");
+                var limitDiscard = Find<CheckBox>(dialog, "maintenanceDiscardMinLevelEnabled");
+                var allAuction = Find<CheckBox>(dialog, "maintenanceAllAuction");
+                var discounts = new[] { "Poor", "Common", "Uncommon" }.Select(q =>
+                    Find<ComboBox>(dialog, "maintenanceDiscount" + q)).ToArray();
+                Require(!allAuction.Checked && discounts.All(x => !x.Enabled && x.Items.Count == 21 && x.SelectedIndex == 1));
+                allAuction.Checked = true;
+                Require(!whiteEquip.Enabled && discounts.All(x => x.Enabled));
+                for (int i = 0; i < 3; i++) discounts[i].SelectedIndex = i * 10;
+                allAuction.Checked = false;
+                Require(whiteEquip.Enabled && whiteEquip.Checked);
+                allAuction.Checked = true;
+                var autoPoor = Find<CheckBox>(dialog, "maintenanceAutoDiscardPoor");
+                Require(autoPoor.Checked && autoPoor.Visible && autoPoor.Enabled);
+                autoPoor.Checked = false;
+                Require(limitDiscard.Checked && discardLevel.Value == 4 && discardLevel.Visible && discardLevel.Enabled);
+                discardLevel.Value = 5;
+                limitDiscard.Checked = false;
+                Require(!discardLevel.Enabled);
                 Require(Find<CheckBox>(dialog, "maintenanceSellGreenEquipment").Checked);
                 Require(BagEntries(bagKeep).SequenceEqual(["剥皮小刀", "矿工锄"]));
                 bagKeep.Rows.Clear();
@@ -3587,6 +3694,11 @@ internal static partial class Program
                 tabs.SelectedTab = page;
                 Require(Find<Button>(dialog, "maintenanceArrowNpcBind").Enabled);
                 var sellNow = Find<Button>(dialog, "maintenanceSellInventory");
+                var master = Find<CheckBox>(dialog, "maintenanceEnabled");
+                Require(master.Checked);
+                master.Checked = false;
+                Require(!sellNow.Enabled);
+                master.Checked = true;
                 Require(sellNow.Enabled && dialog.Controls.Find("maintenanceArrowThreshold", true).Length == 0);
                 tabs.SelectedIndex = 0;
                 tabs.SelectedTab = page;
@@ -3829,6 +3941,15 @@ internal static partial class Program
         {
             Find<TabControl>(dialog, "accountSettingsTabs").SelectedTab = Find<TabPage>(dialog, "maintenanceSettingsPage");
             Require(Find<CheckBox>(dialog, "maintenanceSellWhiteEquipment").Checked);
+            Require(Find<CheckBox>(dialog, "maintenanceCityBuffEnabled").Checked);
+            Require(Find<NumericUpDown>(dialog, "maintenanceCityBuffMinutes").Value == 47);
+            Require(!Find<CheckBox>(dialog, "maintenanceDiscardMinLevelEnabled").Checked);
+            Require(Find<CheckBox>(dialog, "maintenanceAllAuction").Checked &&
+                Find<ComboBox>(dialog, "maintenanceDiscountPoor").SelectedIndex == 0 &&
+                Find<ComboBox>(dialog, "maintenanceDiscountCommon").SelectedIndex == 10 &&
+                Find<ComboBox>(dialog, "maintenanceDiscountUncommon").SelectedIndex == 20);
+            Require(!Find<CheckBox>(dialog, "maintenanceAutoDiscardPoor").Checked);
+            Require(Find<NumericUpDown>(dialog, "maintenanceDiscardMinLevel") is { Value: 5, Enabled: false });
             Require(Find<TextBox>(dialog, "maintenanceArrowNpc").Text.Contains(arrows.Name) &&
                 BagEntries(Find<DataGridView>(dialog, "maintenanceBagSell")).SequenceEqual(["零件", "Cloth"]));
             var keep = Find<DataGridView>(dialog, "maintenanceBagKeep");
@@ -3863,6 +3984,7 @@ internal static partial class Program
 
         void Verify(MaintenanceSettings saved)
         {
+            Require(saved.CityBuffEnabled && saved.CityBuffMinutes == 47);
             Require(saved.CleanupNpc == merchant && saved.RepairNpc == repair && saved.ArrowNpc == arrows &&
                 saved.ArrowRestockThreshold == 200 && saved.BagFilter.SellWhiteEquipment &&
                 saved.BagFilter.Keep.SequenceEqual(["弓箭", "轻皮", "亚麻布", "精制"]) &&
@@ -3879,6 +4001,11 @@ internal static partial class Program
         void VerifyExactMatches(BagFilterSettings rules)
         {
             var sample = bagItems.Items[0] with { Name = "CLOTH" };
+            if (rules.AllAuction)
+            {
+                Require(!rules.CanSell(sample));
+                rules = rules with { AllAuction = false };
+            }
             Require(rules.CanSell(sample) && !rules.CanSell(sample with { Name = "Soft Cloth Roll" }) &&
                 !rules.CanSell(sample with { Name = "精制", Quality = ItemQuality.Poor }) &&
                 !rules.CanSell(sample with { Name = "AUCTION ROLL", Quality = ItemQuality.Poor }) &&
@@ -3991,6 +4118,16 @@ internal static partial class Program
                     Require(bindingRow.Enabled && !city.Enabled && !hearth.Enabled);
                     hearth.Checked = false;
                     Require(guide.Visible && guide.Parent == bindingRow.Parent && guide.Bottom <= bindingRow.Top);
+                    foreach (var name in new[] { "maintenanceCityBuffEnabled", "maintenanceCityBuffMinutes",
+                        "maintenanceAllAuction", "maintenanceDiscardMinLevelEnabled",
+                        "maintenanceDiscardMinLevel", "maintenanceAutoDiscardPoor", "maintenanceDiscountPoor",
+                        "maintenanceDiscountCommon", "maintenanceDiscountUncommon" })
+                    {
+                        var setting = dialog.Controls.Find(name, true).Single();
+                        if (!guide.Parent!.Contains(setting) || !setting.Visible ||
+                            !setting.Parent!.ClientRectangle.Contains(setting.Bounds))
+                            throw new InvalidOperationException($"{language} {name} visible={setting.Visible} bounds={setting.Bounds} row={setting.Parent?.ClientRectangle}");
+                    }
                     Require(guide.Parent!.ClientRectangle.Contains(guide.Bounds) &&
                         guide.Height >= guide.GetPreferredSize(new Size(guide.Width, 0)).Height);
                     var phrases = language == UiText.Chinese

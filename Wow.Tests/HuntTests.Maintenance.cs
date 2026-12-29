@@ -12,6 +12,115 @@ namespace Wow.Tests;
 
 internal static partial class HuntTests
 {
+    internal static async Task CityBuffAsync()
+    {
+        var city = OrgrimmarMaintenance.Route;
+        var game = MaintenanceGame();
+        var start = city.Flight with { X = city.Flight.X + 15 };
+        game.World = game.World with { Position = game.World.Position with { Point = start } };
+        var clock = new Clock();
+        var service = new MaintenanceFake(game);
+        var config = Settings with { Maintenance = new() { FixedCity = city.Key, CityBuffEnabled = true, CityBuffMinutes = 1 } };
+        var folder = Directory.CreateTempSubdirectory();
+        HuntController Restart() => new(config, game, new InMemoryAppLogger(), [], [], clock, new FakeHuntNavigation(), service,
+            workflows: new WorkerWorkflowStore(folder.FullName));
+        try
+        {
+            var bot = Restart();
+            game.Status = new() { Unavailable = true };
+            await bot.TickAsync(default);
+            clock.Advance(59999);
+            await bot.TickAsync(default);
+            Check(game.World.Position.Point == start, "间隔未到不回城");
+            clock.Advance(1);
+            await TickUntilAsync(bot, clock, () => bot.State == HuntState.WaitingForCityBuff);
+            Check(RouteArrival.FlightMaster.Contains(game.World.Position.Point, city.Flight), "到固定主城飞行师等待");
+            bot = Restart();
+            await bot.TickAsync(default);
+            Check(bot.State == HuntState.WaitingForCityBuff, "重启后接着等待");
+            game.Status.Unavailable = false;
+            var both = StatusFrame() with { Auras = [460939, 22888] };
+            foreach (var status in new[] { both with { Auras = [460939] }, both with { Auras = [22888] },
+                both with { Session = Scope with { Map = 0 } }, both with { Life = HuntLife.Ghost } })
+            {
+                game.Status.Frame = status;
+                clock.Advance(5000);
+                await bot.TickAsync(default);
+                Check(bot.State == HuntState.WaitingForCityBuff, "单个增益、异会话和死亡快照不能放行");
+            }
+            game.Status.Frame = both;
+            await TickUntilAsync(bot, clock, () => bot.State == HuntState.MaintenanceReturn);
+            await TickUntilAsync(bot, clock, () => game.World.Position.Point == start);
+            Check(service.Work.Count == 0 && game.Status.Inputs.Count == 0, "不交易、不主动施法");
+            clock.Advance(10000);
+            await bot.TickAsync(default);
+            Check(game.World.Position.Point == start, "双增益到齐后重新计时");
+        }
+        finally { folder.Delete(true); }
+    }
+
+    internal static async Task CityBuffFlightAsync()
+    {
+        var origin = TaxiStation.Catalog.Single(s => s.EntryId == 10378);
+        var city = TaxiStation.Catalog.Single(s => s.EntryId == TaxiStation.OrgrimmarEntry);
+        var home = origin.Master with { X = origin.Master.X + 60 };
+        var clock = new Clock();
+        var game = MaintenanceGame();
+        game.World = game.World with { Position = Position(home), OnTaxi = false };
+        game.WorldRead = _ => Task.FromResult(game.World with { Position = game.World.Position with { CapturedAt = clock.GetUtcNow() } });
+        game.Status = new() { Frame = StatusFrame() with { Auras = [22888] } };
+        var taxi = new TaxiFake(game, true, useStationReach: true);
+        var planner = new FakeHuntNavigation
+        {
+            Near = (start, goal, _) => new(start.MapId, start.Point, [goal], PathRecordingBuffer.Distance(start.Point, goal))
+        };
+        var config = Settings with { Maintenance = new() { FixedCity = "Orgrimmar", CityBuffEnabled = true, CityBuffMinutes = 1 } };
+        var bot = new HuntController(config, game, new InMemoryAppLogger(), [], [], clock, planner, new MaintenanceFake(game), taxi: taxi);
+        await bot.TickAsync(default);
+        clock.Advance(60000);
+        await TickUntilAsync(bot, clock, () => taxi.Tickets.Count == 1);
+        Check(taxi.Tickets.Single() == (origin.EntryId, city.EntryId), "飞往绑定主城");
+        await bot.TickAsync(default);
+        game.World = game.World with { OnTaxi = false, Position = Position(city.Landing) };
+        await TickUntilAsync(bot, clock, () => bot.State == HuntState.WaitingForCityBuff);
+        clock.Advance(120000);
+        await bot.TickAsync(default);
+        Check(taxi.Tickets.Count == 1, "缺增益不能买返程票");
+        game.Status.Frame = StatusFrame() with { Auras = [22888, 460939] };
+        await TickUntilAsync(bot, clock, () => taxi.Tickets.Count == 2);
+        Check(taxi.Tickets.Last() == (city.EntryId, origin.EntryId), "双增益到齐后飞回原站");
+        await bot.TickAsync(default);
+        game.World = game.World with { OnTaxi = false, Position = Position(origin.Landing) };
+        await TickUntilAsync(bot, clock, () => game.World.Position.Point == home);
+    }
+
+    internal static async Task CityBuffHearthstoneAsync()
+    {
+        var city = IronforgeMaintenance.GunRoute;
+        var game = MaintenanceGame();
+        var session = Scope with { Map = 0 };
+        game.World = game.World with { Session = session, Position = new(0, city.Flight with { X = city.Flight.X + 800 }, Now) };
+        game.Monsters = new(session, []);
+        var service = new MaintenanceFake(game)
+        {
+            Supplies = Supplies(5, 2000) with { Session = session }, HearthResult = HearthstoneUseResult.Sent
+        };
+        var clock = new Clock();
+        var config = Settings with
+        {
+            Maintenance = new() { FixedCity = city.Key, CityBuffEnabled = true, CityBuffMinutes = 1, UseCityHearthstone = true }
+        };
+        var bot = new HuntController(config, game, new InMemoryAppLogger(), [], [], clock, new FakeHuntNavigation(), service);
+        await bot.TickAsync(default);
+        clock.Advance(60000);
+        await bot.TickAsync(default);
+        await bot.TickAsync(default);
+        Check(bot.State == HuntState.HearthstoneReturn && service.HearthCalls == 1, "空包且不需修理也可回城，等待期间不重复炉石");
+        game.World = game.World with { Position = new(0, city.Mail, Now.AddSeconds(72)) };
+        await TickUntilAsync(bot, clock, () => bot.State == HuntState.WaitingForCityBuff);
+        Check(service.HearthCalls == 1 && service.Work.Count == 0, "炉石落地后直接去铁炉堡飞行师");
+    }
+
     internal static async Task RepairHearthstoneAsync()
     {
         foreach (var scenario in new[] { "cross", "pending", "level", "local" })
@@ -297,6 +406,7 @@ internal static partial class HuntTests
         var service = new MaintenanceFake(game) { Supplies = Supplies(free: 0, arrows: 2000) };
         service.AuctionItem = scenario switch { "empty" => "石头", "unreadable" => null, _ => "皮革" };
         var filter = new BagFilterSettings { Auction = ["皮革"] };
+        if (scenario is "all" or "all_only") filter = new() { AllAuction = true };
         if (scenario == "manual_only") filter = filter with
             { AuctionPriceModes = new Dictionary<string, AuctionPriceMode> { ["皮革"] = AuctionPriceMode.Manual } };
         var navigation = new FakeHuntNavigation
@@ -310,7 +420,8 @@ internal static partial class HuntTests
         {
             Maintenance = new()
             {
-                CleanupNpc = merchant with { CanRepair = false }, RepairNpc = repair,
+                CleanupNpc = scenario == "all_only" ? null : merchant with { CanRepair = false },
+                RepairNpc = scenario == "all_only" ? null : repair,
                 AuctionNpc = scenario == "unbound" ? null : auctioneer, BagFilter = filter
             }
         };
@@ -319,7 +430,7 @@ internal static partial class HuntTests
         var unconfirmed = new BagItem(Guid.NewGuid(), 12, "皮革", 0, null, 1, 1);
         service.OnService = (npc, _, _) =>
         {
-            service.Supplies = Supplies(free: scenario == "still_full" ? 0 : 7, arrows: 2000);
+            service.Supplies = Supplies(free: scenario is "still_full" or "all" or "switch_all" ? 0 : 7, arrows: 2000);
             return Task.FromResult(new MerchantSaleResult(1, [], [],
                 npc == repair && scenario == "merchant_unconfirmed" ? unconfirmed : null));
         };
@@ -336,6 +447,19 @@ internal static partial class HuntTests
                 ? new(1, 0, 0, Pending: unconfirmed)
                 : new AuctionListingResult(2, 2, 21) { WindowClosed = true };
         };
+
+        if (scenario == "switch_all")
+        {
+            await bot.TickAsync(default);
+            service.LiveAuctionRules = filter with { AllAuction = true };
+        }
+        if (scenario is "all" or "all_only" or "switch_all")
+        {
+            await TickUntilAsync(bot, clock, () => service.Events.Contains("auction:8673"));
+            Check(!service.Events.Contains("open:3488") && (scenario == "all_only" ? service.Work.Count == 0 :
+                service.Work.SequenceEqual([MerchantServices.Repair])), "全拍卖只执行修理，不能走出售商人。");
+            return;
+        }
 
         if (scenario == "missing_flight")
         {
@@ -1500,6 +1624,35 @@ internal static partial class HuntTests
         Check(service.Work[1].HasFlag(MerchantServices.Arrows), "The next full-bag visit can replenish above 600 at level seven.");
     }
 
+    internal static async Task DisabledMaintenanceAsync()
+    {
+        var game = FreeGame();
+        var service = new MaintenanceFake(game) { Supplies = Supplies(0, 0) with { NeedsRepair = true } };
+        var start = new HuntRoutePoint(40, 0, 0);
+        var settings = Settings with
+        {
+            Mode = HuntMode.Free, FreeHunt = new() { Start = new(1, start) },
+            Maintenance = new() { Enabled = false, CleanupNpc = Merchant(3488, 100) }
+        };
+        var bot = new HuntController(settings, game, NoOpAppLogger.Instance, [], [], new Clock(), new FakeHuntNavigation(), service);
+        await bot.TickAsync(default);
+        Check(game.World.Position.Point == start && service.Events.Count == 0, "关闭整备后应直接到挂机起点。");
+
+        var folder = Directory.CreateTempSubdirectory();
+        try
+        {
+            var store = new WorkerWorkflowStore(folder.FullName);
+            var trip = new HuntController.TripCheckpoint(Start, [], null, HuntController.MaintenancePhase.Return);
+            store.Save("hunt", new HuntController.Checkpoint(Scope.Player, Scope.Map, HuntMode.Free, trip));
+            var restarted = new HuntController(settings, game, NoOpAppLogger.Instance, [], [], new Clock(),
+                new FakeHuntNavigation(), service, workflows: store);
+            await restarted.TickAsync(default);
+            Check(store.Read<HuntController.Checkpoint>("hunt") is { Trip: null } && game.World.Position.Point == start,
+                "重启后不应继续上次的整备返程。");
+        }
+        finally { folder.Delete(true); }
+    }
+
     internal static async Task MaintenanceRoundTripAsync(bool full)
     {
         var clock = new Clock();
@@ -2493,6 +2646,8 @@ internal static partial class HuntTests
 
     private class MaintenanceFake(Fake game) : IHuntMaintenanceSession, ISkinningSession
     {
+        internal BagFilterSettings? LiveAuctionRules;
+        public BagFilterSettings CurrentAuctionRules(BagFilterSettings filter) => LiveAuctionRules ?? filter;
         internal string? AuctionItem = "皮革";
         internal int InventoryReads;
         public Task<BagInventory?> ReadListingInventoryAsync(SkillGameSession session, CancellationToken token)
@@ -2500,7 +2655,7 @@ internal static partial class HuntTests
             Check(session == game.World.Session && !WindowOpen, "只在同会话的商人关窗后核对背包");
             InventoryReads++;
             if (AuctionItem is null) throw new TimeoutException("背包未确认");
-            return Task.FromResult<BagInventory?>(new([new(Guid.NewGuid(), 12, AuctionItem, 0, null, 1, 1)]));
+            return Task.FromResult<BagInventory?>(new([new(Guid.NewGuid(), 12, AuctionItem, 0, null, 1, 1) { Quality = ItemQuality.Common }]));
         }
 
         internal SkinningTraining? Training;

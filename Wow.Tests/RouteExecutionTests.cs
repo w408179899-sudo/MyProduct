@@ -5,6 +5,7 @@ using Wow.Core.Accounts;
 using Wow.Core.Common;
 using Wow.Core.Diagnostics;
 using Wow.Core.Hardware;
+using Wow.Core.Hunting;
 using Wow.Core.Input;
 using Wow.Core.Paths;
 using Wow.Infrastructure.Accounts;
@@ -349,10 +350,203 @@ internal static class RouteExecutionTests
         }
     }
 
+    internal static async Task InterruptDragAsync()
+    {
+        using var limit = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        foreach (var precision in new[] { false, true })
+        {
+            var input = new SimulatedInput(50, 10);
+            var options = RouteDragOptions.ForCamera(new() { PrecisionTurning = precision });
+            var follower = new RouteFollower(_ => Task.FromResult(Pose(Points[0], input)), input, dragOptions: options,
+                checkSafety: _ => input.Moves.Count == 0 ? ValueTask.CompletedTask : throw new RouteHazardException());
+            await ThrowsAsync<RouteHazardException>(() => follower.FaceAsync(Points[1], limit.Token));
+            Check(input.Moves.Count == 1 && !input.Walking && !input.Right, $"危险应在下一次拖动前打断 precision={precision}");
+        }
+    }
+
+    internal static async Task ConfirmDelayedTurnAsync()
+    {
+        using var limit = new CancellationTokenSource(TimeSpan.FromSeconds(8));
+        var options = RouteDragOptions.ForCamera(new() { PrecisionTurning = true });
+        foreach (var mode in new[] { "face", "route", "capture", "stalled" })
+        {
+            var input = new SimulatedInput(70, 10) { YawDegreesPerCount = 1 / 4.45 };
+            var sent = 0;
+            var confirms = 0;
+            var preparations = 0;
+            var acknowledged = false;
+            var follower = new RouteFollower(_ =>
+            {
+                Check(input.Moves.Count == 0 || confirms >= 4, "原地等待角度期间不能改读坐标");
+                if (mode == "capture" && input.Right && input.Moves.Count == 0) throw new CameraFeedbackTimeoutException();
+                return Task.FromResult(Pose(input.Starts == 0 ? Points[0] : Points[1], input));
+            }, input, dragOptions: options, cameraInput: new() { KeepRightDown = mode == "stalled" },
+            onRouteTurn: () => acknowledged = confirms >= 4, readTurnFeedback: _ =>
+            {
+                if (mode == "capture" && input.Moves.Count == 0 && ++preparations < 3) throw new CameraFeedbackTimeoutException();
+                if (input.Moves.Count > 0 && input.Right)
+                {
+                    if (sent == 0) sent = input.Moves.Count;
+                    Check(input.Moves.Count == sent && !input.Walking, "未确认角度时不能重复拖动或起步");
+                    if (++confirms <= 3 || mode == "stalled") throw new CameraFeedbackTimeoutException();
+                }
+                return Task.FromResult(Pose(Points[0], input));
+            });
+            if (mode == "stalled")
+                await ThrowsAsync<CameraFeedbackTimeoutException>(() => follower.FaceAsync(Points[1], limit.Token));
+            else if (mode == "face")
+                Check(await follower.FaceAsync(Points[1], limit.Token), "完成原地对准");
+            else
+                await follower.ExecuteAsync(new(new() { Points = [Points[1]], MapId = 1, Loop = false }, 1), limit.Token);
+            var route = mode is "route" or "capture";
+            Check(acknowledged == route, "确认转向后再通知路径进度");
+            Check(confirms is >= 4 and <= 8 && input.Starts == (route ? 1 : 0) && (mode != "capture" || preparations == 3) &&
+                input.Events.Count(e => e == "right-down") == 1 && !input.Right && !input.Walking &&
+                input.Moves.Count == sent && sent > 0, $"连续超时原地重取角度，持续异常有界松键 {mode}");
+        }
+    }
+
+    internal static async Task PauseQuickTurnAsync()
+    {
+        using var limit = new CancellationTokenSource(TimeSpan.FromSeconds(4));
+        var options = RouteDragOptions.ForCamera(new() { PrecisionTurning = true });
+        var input = new SimulatedInput(54, 10) { YawDegreesPerCount = 1 / 4.45 };
+        var sent = 0;
+        var confirms = 0;
+        var follower = new RouteFollower(_ =>
+        {
+            Check(input.Moves.Count == 0 || confirms >= 4, "快转过程中只读取角度确认");
+            return Task.FromResult(Pose(input.Starts == 0 ? Points[0] : Points[1], input));
+        }, input, dragOptions: options, onRouteTurn: () => Check(confirms >= 4, "快转确认后再通知路径进度"), readTurnFeedback: _ =>
+        {
+            var pose = Pose(Points[0], input);
+            if (input.Moves.Count == 0) return Task.FromResult(pose);
+            if (sent == 0) sent = input.Moves.Count;
+            Check(input.Moves.Count == sent && input.Right && !input.Walking, "快转等待期间不重复发拖动");
+            if (++confirms <= 2) throw new CameraFeedbackTimeoutException();
+            return Task.FromResult(confirms == 3 ? pose with { Camera = pose.Camera with { CapturedAt = DateTimeOffset.UnixEpoch } } : pose);
+        });
+        var plan = new CoordinateRoute(1, Points[0], [Points[1]], 30)
+        {
+            SmoothGround = new(() => (_, end) => new GroundSample(end, 2), HuntMonsterObstacles.Empty)
+        };
+        await follower.ExecuteAsync(plan.ToWalkRequest(3) with
+        {
+            SmoothPursuit = true, RefreshRoute = (_, _, _) => null, ChaseStartAngle = () => 15
+        }, limit.Token);
+        Check(confirms >= 4 && sent > 0 && input.Moves.Count == sent && input.Starts == 1 && !input.Walking && !input.Right,
+            "快转从原路线恢复");
+    }
+
+    internal static async Task CorrectSecondTurnAsync()
+    {
+        using var limit = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        var options = RouteDragOptions.ForCamera(new() { PrecisionTurning = true });
+        var input = new SimulatedInput(290, 10) { YawDegreesPerCount = 1 / 4.45 };
+        var firstBatch = 0;
+        var follower = new RouteFollower(_ => Task.FromResult(Pose(Points[0], input)), input, dragOptions: options,
+            readTurnFeedback: _ =>
+            {
+                if (firstBatch == 0 && input.Moves.Count > 0)
+                {
+                    firstBatch = input.Moves.Count;
+                    input.DriftYaw(100 - input.Yaw);
+                    throw new CameraFeedbackTimeoutException();
+                }
+                return Task.FromResult(Pose(Points[0], input));
+            });
+        Check(await follower.FaceAsync(Points[1], limit.Token) && firstBatch > 0 &&
+            input.Moves.Skip(firstBatch).First(move => move.X != 0).X > 0,
+            "反馈已转过目标，后半段应反向修正，不能照原计划继续转");
+    }
+
+    internal static async Task PauseForCameraAsync(bool interrupt)
+    {
+        var options = RouteDragOptions.ForCamera(new() { PrecisionTurning = true }) with { PathPollMs = 5 };
+        foreach (var mode in interrupt ? new[] { "cancel", "danger", "switch", "stalled" } : new[] { "walk", "guarded", "adjust", "stale" })
+        {
+            using var limit = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+            var input = new SimulatedInput(90, 10) { YawDegreesPerCount = 1 / 4.45 };
+            var reports = new Reports();
+            var sent = -1;
+            var confirms = 0;
+            var checkedPosition = false;
+            var waypoints = 0;
+            var follower = new RouteFollower(_ =>
+            {
+                if (input.Starts == 0) return Task.FromResult(Pose(Points[0], input));
+                if (input.Starts == 1 && input.Walking)
+                {
+                    if (mode is "adjust" or "stale" && input.Moves.Count == 0)
+                    {
+                        input.DriftYaw(-6);
+                        return Task.FromResult(Pose(new(0, 2, 0), input));
+                    }
+                    sent = input.Moves.Count;
+                    if (mode == "stale")
+                    {
+                        Check(sent == 1, "旧角度不能授权下一次移动中微调");
+                        return Task.FromResult(Pose(new(0, 2, 0), input) with { Camera = new(84, 10, DateTimeOffset.UnixEpoch) });
+                    }
+                    throw new CameraFeedbackTimeoutException();
+                }
+                if (input.Starts == 1)
+                {
+                    Check(confirms >= 3 && input.Right, "先停步等到角度，再复核坐标");
+                    checkedPosition = true;
+                    return Task.FromResult(Pose(new(0, 3, 0), input));
+                }
+                Check(checkedPosition, "起步前需要停下后的新姿态");
+                return Task.FromResult(Pose(Points[1], input));
+            }, input, reports, dragOptions: options, cameraInput: new() { KeepRightDown = mode == "stalled" },
+            readTurnFeedback: _ =>
+            {
+                Check(!input.Walking && input.Right && input.Moves.Count == sent, "保留右键，角度未确认不能继续走或拖动");
+                confirms++;
+                if (mode == "cancel") limit.Cancel();
+                if (mode == "danger") throw new RouteHazardException();
+                if (mode == "switch") return Task.FromResult(Pose(Points[0], input, map: 2));
+                if (mode == "stalled" || confirms < 3) throw new CameraFeedbackTimeoutException();
+                input.DriftYaw(90 - input.Yaw);
+                return Task.FromResult(Pose(Points[0], input));
+            });
+            Task Walk() => follower.ExecuteAsync(new(new() { Points = [Points[1]], MapId = 1, Loop = false }, 1, FromStart: true)
+            {
+                SmoothPursuit = mode == "guarded", WaypointChanged = (_, _) => waypoints++
+            }, limit.Token);
+            if (mode == "cancel") await ThrowsAsync<OperationCanceledException>(Walk);
+            else if (mode == "danger") await ThrowsAsync<RouteHazardException>(Walk);
+            else if (mode == "switch") await ThrowsAsync<InvalidOperationException>(Walk);
+            else if (mode == "stalled") await ThrowsAsync<CameraFeedbackTimeoutException>(Walk);
+            else await Walk();
+            Check(waypoints == 1 && !input.Walking && !input.Right && input.Events.Count(e => e == "right-down") == 1 &&
+                input.Starts == (interrupt ? 1 : 2) && reports.Points.Count == (interrupt ? 0 : 1) &&
+                (mode != "adjust" || sent > 0) && input.Moves.Count == sent &&
+                (mode is "cancel" or "switch" or "danger" ? confirms == 1 : confirms is >= 3 and <= 6),
+                $"只在确认后恢复同一路线，异常立即松键 {mode}");
+        }
+    }
+
     internal static async Task CombatYawAsync()
     {
         using var stop = new CancellationTokenSource(TimeSpan.FromSeconds(12));
         var options = RouteDragOptions.ForCamera(new() { PrecisionTurning = true });
+        var delayed = new SimulatedInput(70, 10) { YawDegreesPerCount = 1 / 4.45 };
+        var sent = 0;
+        var confirmations = 0;
+        var retry = new RouteFollower(_ => Task.FromResult(Pose(Points[0], delayed)), delayed, dragOptions: options,
+            readTurnFeedback: _ =>
+            {
+                if (++confirmations == 1)
+                {
+                    sent = delayed.Moves.Count;
+                    throw new CameraFeedbackTimeoutException();
+                }
+                Check(delayed.Moves.Count == sent, "角度未确认前不能重复拖动");
+                return Task.FromResult(Pose(Points[0], delayed));
+            });
+        Check(await retry.FaceAsync(Points[1], stop.Token, combatYawTolerance: 2) && confirmations >= 2 &&
+            sent > 0 && !delayed.Right, "一次角度确认超时应在原地重读并完成转向");
         foreach (var (error, tolerance, turn) in new (double, double?, bool)[]
             { (5, 5, false), (-4, 5, false), (5.1, 5, true), (4, 3.5, true), (3.5, 3.5, false), (4, null, true),
                 (176, 15, true), (-176, 15, true) })

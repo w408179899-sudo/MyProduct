@@ -27,7 +27,7 @@ internal sealed partial class DmaMerchantSale
         {
             var opened = await snapshots.TryOpenMerchantAsync(ui, vendor, async cancellation =>
             {
-                var pressed = await input.PressKeyAsync(HuntWorld.InteractionKey, TimeSpan.FromMilliseconds(50), cancellation).ConfigureAwait(false);
+                var pressed = await input.PressKeyAsync(HuntWorld.InteractionKey, InputTiming.Interaction(), cancellation).ConfigureAwait(false);
                 if (!pressed.Success) throw new InvalidOperationException(pressed.Error ?? "交互按键发送失败。");
             }, open.Token).ConfigureAwait(false);
             if (!opened) throw new InvalidOperationException("请靠近并选中已绑定的清包商人。");
@@ -47,6 +47,8 @@ internal sealed partial class DmaMerchantSale
         }
         if (ui.BlockingPopup || ui.EntryId != vendor.EntryId || ui.Session.Map != vendor.MapId)
             throw new InvalidOperationException("当前窗口与已绑定的清包商人不一致。");
+        if (settings.BagFilter.AllAuction || snapshots.CurrentRules(settings.BagFilter).AllAuction)
+            services &= ~MerchantServices.Sale;
         if (services.HasFlag(MerchantServices.Sale)) reportActivity?.Invoke("出售物品");
         var result = services.HasFlag(MerchantServices.Sale)
             ? await SellBagItemsAsync(ui, settings, snapshots, input, logger, keepTrading, pointMouseMovement, token).ConfigureAwait(false)
@@ -93,12 +95,12 @@ internal sealed partial class DmaMerchantSale
             await MoveToMerchantControlAsync(window, controls.SellJunk, snapshots, input, pointMouseMovement, open).ConfigureAwait(false);
             await CheckSafetyAsync(open).ConfigureAwait(false);
             var prompt = await snapshots.OpenJunkPromptAsync(window, controls.SellJunk,
-                ct => ClickAsync(input, InputMouseButton.Left, ct), open).ConfigureAwait(false)
+                ct => ClickAsync(input, InputMouseButton.Left, ct), open, settings.BagFilter).ConfigureAwait(false)
                 ?? throw new InvalidOperationException("未确认出售所有垃圾物品的弹窗，已停止出售。");
             await MoveToMerchantControlAsync(prompt, prompt.ConfirmJunk, snapshots, input, pointMouseMovement, open).ConfigureAwait(false);
             await CheckSafetyAsync(open).ConfigureAwait(false);
             var batch = await snapshots.TrySellJunkAsync(prompt, prompt.ConfirmJunk,
-                ct => ClickAsync(input, InputMouseButton.Left, ct), open).ConfigureAwait(false);
+                ct => ClickAsync(input, InputMouseButton.Left, ct), open, settings.BagFilter).ConfigureAwait(false);
             if (batch is null) throw new InvalidOperationException("卖灰确认按钮或背包已变化，已停止出售。");
             submissions++;
             logger.Info("maintenance.sale.junk_submitted", new Dictionary<string, object?> { ["slots"] = batch.Length });
@@ -140,7 +142,7 @@ internal sealed partial class DmaMerchantSale
             {
                 outcome = "waiting_for_bag_slots";
                 bagBeforeVersion = slots.Stamp.Version;
-                var opened = await input.PressKeyAsync("Shift+B", TimeSpan.FromMilliseconds(50), open).ConfigureAwait(false);
+                var opened = await input.PressKeyAsync("Shift+B", InputTiming.Chord(), open).ConfigureAwait(false);
                 if (!opened.Success) throw new InvalidOperationException(opened.Error ?? "打开背包按键发送失败。");
                 do
                 {
@@ -262,7 +264,7 @@ internal sealed partial class DmaMerchantSale
         {
             var pressed = await input.MouseDownAsync(button, token).ConfigureAwait(false);
             if (!pressed.Success) throw new InvalidOperationException(pressed.Error ?? "商人鼠标按键发送失败。");
-            await Task.Delay(45, token).ConfigureAwait(false);
+            await Task.Delay(InputTiming.MouseHold(), token).ConfigureAwait(false);
         }
         finally
         {

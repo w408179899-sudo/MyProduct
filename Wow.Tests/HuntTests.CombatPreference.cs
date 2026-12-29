@@ -265,9 +265,15 @@ internal static partial class HuntTests
             if (scenario is "single" or "unreachable")
             {
                 Check(attempts.Count == 3, "无其他可达目标时不在每帧反复预检");
-                clock.Advance(675);
+                var deferred = log.Entries.Single(entry => entry.EventName == "hunt.smart.selection_deferred");
+                var retryMs = Convert.ToInt32(deferred.Fields["retryMs"]);
+                Check(retryMs is >= 800 and <= 1000, "拦截复核间隔保留八百毫秒下限");
+                clock.Advance(retryMs - 125 - 1);
                 await bot.TickAsync(default);
-                Check(attempts.Count == 4 && attempts.Last() == first.Id, "八百毫秒后复核原候选");
+                Check(attempts.Count == 3, "到期前一毫秒不得提前复核");
+                clock.Advance(1);
+                await bot.TickAsync(default);
+                Check(attempts.Count == 4 && attempts.Last() == first.Id, "按本次记录的间隔复核原候选");
                 clock.Advance(125);
                 await bot.TickAsync(default);
                 Check(attempts.Count == 4, "连续拒绝时维持复核间隔");

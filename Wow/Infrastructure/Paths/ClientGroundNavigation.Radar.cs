@@ -12,9 +12,28 @@ internal static partial class ClientGroundNavigation
     public static RadarScene Inspect(string directory, RoutePosition position, decimal floor, HuntRoutePoint? goal,
         IReadOnlyList<RadarDoor> doors, CancellationToken token, NavigationMeshCache? cache = null, RadarBounds? viewport = null)
     {
-        if (viewport is { CanScanScene: false }) throw new ArgumentOutOfRangeException(nameof(viewport));
+        if (viewport is { Width: <= 0 } or { Height: <= 0 }) throw new ArgumentOutOfRangeException(nameof(viewport));
         using var archive = BundledNavigationArchive.Open(directory);
-        var source = new WowMapGeometry(archive, position.MapId);
+        if (viewport is { OverviewStep: > 0 } wide)
+        {
+            if (cache?.IsPrepared(archive, position.MapId) == true)
+            {
+                var image = RadarOverview.Read(cache, archive, position.MapId, wide, floor, token)
+                    ?? throw new InvalidDataException("预生成雷达总览缺失，请重新预生成地图。");
+                return new RadarScene(position.MapId, [], [], [], [], false) { Overview = image };
+            }
+            // Legacy installations have no map-wide index. Keep the nearby mesh visible
+            // during a long route without starting an unbounded cold build.
+            var x = (float)position.Point.X;
+            var y = (float)position.Point.Y;
+            if (x < wide.MinX || x > wide.MaxX || y < wide.MinY || y > wide.MaxY)
+            {
+                x = (wide.MinX + wide.MaxX) / 2;
+                y = (wide.MinY + wide.MaxY) / 2;
+            }
+            viewport = new RadarBounds(x - 200, y - 200, x + 200, y + 200);
+        }
+        var source = new WowMapGeometry(archive, position.MapId, cache);
         var tileSource = new NavigationTiles(archive, source, position.MapId, cache, token);
         var start = ToMesh(position.Point);
         var nearbyTarget = viewport is null && goal is { } target && HorizontalDistance(start, ToMesh(target)) <= 180;
@@ -62,7 +81,7 @@ internal static partial class ClientGroundNavigation
         var inside = ToMesh(door.Inside);
         if (HorizontalDistance(outside, inside) is < .4f or > 12 || Math.Abs(outside.Y - inside.Y) > 2f) return null;
         using var archive = BundledNavigationArchive.Open(directory);
-        var source = new WowMapGeometry(archive, mapId);
+        var source = new WowMapGeometry(archive, mapId, cache);
         var tileSource = new NavigationTiles(archive, source, mapId, cache, token);
         var nav = NewMesh();
         var links = new DoorLinks(source, null, token);

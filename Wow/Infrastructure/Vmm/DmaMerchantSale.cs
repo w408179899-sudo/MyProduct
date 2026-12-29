@@ -18,10 +18,28 @@ internal sealed partial class DmaMerchantSale(DmaGameSnapshotReader reader, Devi
 {
     private const double ManualMerchantReach = 2.75;
 
+    internal static (CleanupNpcBinding Npc, MerchantServices Services)[] ManualStops(MaintenanceSettings settings, bool hunter)
+    {
+        var cleanup = settings.CleanupNpc;
+        const MerchantServices upkeep = MerchantServices.Repair | MerchantServices.Arrows;
+        if (!settings.BagFilter.AllAuction)
+            return [(cleanup ?? throw new InvalidOperationException("请先绑定清包商人。"), upkeep | MerchantServices.Sale)];
+        var repair = settings.RepairNpc ?? (cleanup is { CanRepair: true } ? cleanup : null);
+        var arrows = hunter ? settings.ArrowNpc ?? cleanup : null;
+        if (repair is null) return arrows is null ? [] : [(arrows, MerchantServices.Arrows)];
+        if (arrows is null) return [(repair, MerchantServices.Repair)];
+        if (repair.MapId == arrows.MapId && repair.EntryId == arrows.EntryId &&
+            (repair.Position == arrows.Position || repair.Position is { } from && arrows.Position is { } to &&
+                PathRecordingBuffer.Distance(from, to) <= 8))
+            return [(repair with { SellsGoods = true }, upkeep)];
+        return [(repair, MerchantServices.Repair), (arrows, MerchantServices.Arrows)];
+    }
+
     internal async Task<MerchantSaleResult> ExecuteAsync(AccountProfile account, MaintenanceSettings settings, CancellationToken token)
     {
         settings = CityRoute.Resolve(settings.Normalize());
-        var npc = settings.CleanupNpc ?? throw new InvalidOperationException("请先绑定清包商人。");
+        if (!settings.BagFilter.AllAuction && settings.CleanupNpc is null)
+            throw new InvalidOperationException("请先绑定清包商人。");
         var hardware = await reader.GetAvailableHardwareAsync(account, token).ConfigureAwait(false);
         return await guard.UseDmaLeaseAsync(hardware, Path.GetDirectoryName(executable)!, cancellation =>
             guard.UseKmBoxExclusiveAsync(hardware.KmBox, RunAsync, cancellation), token).ConfigureAwait(false);
@@ -49,34 +67,51 @@ internal sealed partial class DmaMerchantSale(DmaGameSnapshotReader reader, Devi
                     var weapon = await snapshots.ReadRangedWeaponAsync(exclusive).ConfigureAwait(false);
                     if (weapon.Session != window.Session) throw new InvalidOperationException("整备期间角色或地图已变化。");
                     settings = CityRoute.Resolve(settings, weapon);
-                    npc = settings.CleanupNpc!;
                 }
                 using var navigation = new DmaHuntNavigation(readClientDirectory, radarMaps, account.Automation.Obstacle,
                     navigationCache, logger, npcFile: npcFile) { SmoothNavigation = account.Automation.SmoothNavigation };
                 var game = new DmaHuntSession(snapshots, input, input, cameraCalibration: account.Automation.CameraCalibration,
                     useMiddleMouse: account.Automation.UseMiddleMouse,
                     logger: logger, pointMouseMovement: account.PointMouseMovement);
-                if (window.Merchant == Guid.Empty)
-                {
-                    var start = await game.ReadWorldAsync(exclusive).ConfigureAwait(false);
-                    if (start.Session != window.Session)
-                        throw new InvalidOperationException("整备期间角色或地图已变化。");
-                    var arrived = settings.City is not null
-                        ? await EnterCityAsync(settings, game, navigation, start, logger, exclusive, account.Automation.NavigationReach).ConfigureAwait(false)
-                        : await ApproachMerchantAsync(npc, game, navigation, start, exclusive,
-                            settings.TaxiDistanceThreshold, logger).ConfigureAwait(false);
-                    window = await game.OpenManualMerchantAsync(arrived, npc, exclusive).ConfigureAwait(false);
-                }
-
-                return await CompleteManualMaintenanceAsync(settings, window.Session, SellAtMerchantAsync,
-                    game, game, navigation, (frame, cancellation) => game.TryCloseManualMerchantAsync(frame, npc, window, cancellation),
+                var stops = ManualStops(settings, account.Automation.HunterEnabled);
+                if (stops.Length == 0 && window.Merchant != Guid.Empty)
+                    throw new InvalidOperationException("请先关闭当前商人窗口。");
+                var origin = window.Session;
+                return await CompleteManualMaintenanceAsync(settings, origin, ServiceStopsAsync,
+                    game, game, navigation, (frame, cancellation) => stops.Length == 0 ? Task.FromResult(true) :
+                        game.TryCloseManualMerchantAsync(frame, stops[^1].Npc, window, cancellation),
                     logger, exclusive, (frame, auctioneer, filter, cancellation) =>
                         new DmaAuctionListing(snapshots, input, logger, account.PointMouseMovement, game)
                             .ListAsync(frame, auctioneer, filter, cancellation), account.Automation.NavigationReach).ConfigureAwait(false);
 
-                Task<MerchantSaleResult> SellAtMerchantAsync(CancellationToken cancellation) =>
-                    SellAsync(settings, snapshots, input, logger, cancellation, expectedWindow: window,
-                        pointMouseMovement: account.PointMouseMovement);
+                async Task<MerchantSaleResult> ServiceStopsAsync(CancellationToken cancellation)
+                {
+                    var result = new MerchantSaleResult(0, [], [], null);
+                    for (int index = 0; index < stops.Length; index++)
+                    {
+                        var (npc, services) = stops[index];
+                        if (index > 0 || window.Merchant == Guid.Empty)
+                        {
+                            var start = await game.ReadWorldAsync(cancellation).ConfigureAwait(false);
+                            if (start.Session != origin || npc.MapId != origin.Map)
+                                throw new InvalidOperationException("整备期间角色或地图已变化。");
+                            var arrived = settings.City is not null
+                                ? await EnterCityAsync(settings, game, navigation, start, logger, cancellation, account.Automation.NavigationReach).ConfigureAwait(false)
+                                : await ApproachMerchantAsync(npc, game, navigation, start, cancellation,
+                                    settings.TaxiDistanceThreshold, logger).ConfigureAwait(false);
+                            window = await game.OpenManualMerchantAsync(arrived, npc, cancellation).ConfigureAwait(false);
+                        }
+                        var next = await SellAsync(settings with { CleanupNpc = npc }, snapshots, input, logger, cancellation,
+                            services, expectedWindow: window, pointMouseMovement: account.PointMouseMovement).ConfigureAwait(false);
+                        result = index == 0 ? next : next with { Repair = result.Repair };
+                        if (index + 1 == stops.Length || result.Repair is RepairOutcome.Interrupted or RepairOutcome.Unconfirmed)
+                            return result;
+                        var frame = await game.ReadWorldAsync(cancellation).ConfigureAwait(false);
+                        if (frame.Session != origin || !await game.TryCloseManualMerchantAsync(frame, npc, window, cancellation).ConfigureAwait(false))
+                            throw new InvalidOperationException("未确认修理窗口关闭。");
+                    }
+                    return result;
+                }
             }
             finally
             {
@@ -217,7 +252,7 @@ internal sealed partial class DmaMerchantSale(DmaGameSnapshotReader reader, Devi
         ApproachNpcAsync(npc, game, navigation, start, token, taxiThreshold, logger, auctioneerDestination: false);
 
     private static async Task<HuntWorld> ApproachNpcAsync(CleanupNpcBinding npc, IHuntSession game,
-        IHuntNavigation navigation, HuntWorld start, CancellationToken token, int taxiThreshold, IAppLogger? logger,
+        IHuntNavigation navigation, HuntWorld start, CancellationToken token, int? taxiThreshold, IAppLogger? logger,
         bool auctioneerDestination, double? reachOverride = null)
     {
         var destination = npc.Position ?? throw new InvalidOperationException("请先绑定清包商人。");
@@ -233,10 +268,10 @@ internal sealed partial class DmaMerchantSale(DmaGameSnapshotReader reader, Devi
         var departure = start;
         var taxiLeg = false;
         var initial = new Lazy<CoordinateRoute?>(() => navigation.PlanArrival(start.Position, destination, arrival, token));
-        if (game is IHuntTaxiSession taxi)
+        if (taxiThreshold is int threshold && game is IHuntTaxiSession taxi)
         {
             departure = await DmaPointTaxi.BeforeGroundWalkAsync(auctioneerDestination ? "manual_auction" : "manual_merchant",
-                game, taxi, navigation, start, destination, arrival, taxiThreshold, null,
+                game, taxi, navigation, start, destination, arrival, threshold, null,
                 logger ?? NoOpAppLogger.Instance, token, deferredGround: initial).ConfigureAwait(false);
             if (departure.OnTaxi == true)
                 throw new InvalidOperationException(auctioneerDestination ? "角色仍在飞行中。" : "角色仍在飞行中，无法打开商人。");

@@ -6,7 +6,8 @@ namespace Wow.Infrastructure.Paths;
 internal sealed partial class WowMapGeometry
 {
     internal bool HasTerrainCover(float x, float y, float z) =>
-        GetTile(TileIndex(y), TileIndex(x))?.Terrain.HasCover(x, y, z) == true;
+        (_prepared is null ? this : _coverSource ??= new WowMapGeometry(_archive, _worldId))
+            .GetTile(TileIndex(y), TileIndex(x))?.Terrain.HasCover(x, y, z) == true;
 
     private const int RadarTileCacheSize = 24;
     private readonly Dictionary<uint, WowTerrainTile> _radarTiles = [];

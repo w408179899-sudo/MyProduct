@@ -7,6 +7,7 @@ namespace Wow.Desktop.Accounts;
 internal sealed partial class AccountSettingsForm
 {
     private readonly IMaintenanceSchemeStore? _maintenanceSchemes;
+    private readonly CheckBox _maintenanceEnabled = Check(UiText.Get("清包、修理和补给"), "maintenanceEnabled");
     private IReadOnlyList<MaintenanceScheme> _maintenanceSchemeOptions = [];
     private MaintenanceNpcSettings? _maintenanceSchemeBaseline;
     private bool _maintenanceSchemeOptionsLoaded;
@@ -18,7 +19,10 @@ internal sealed partial class AccountSettingsForm
 
     private Control CreateMaintenanceHeading()
     {
-        var heading = SettingsLayout.Heading(UiText.Get("清包、修理和补给"));
+        var heading = _maintenanceEnabled;
+        heading.ForeColor = SettingsPalette.Border;
+        heading.Font = new Font("Microsoft YaHei UI", 11, FontStyle.Bold);
+        TrackChanges(heading);
         if (_maintenanceSchemes is null) return heading;
         heading.Margin = new Padding(3, 4, 12, 5);
         var choices = _maintenanceSchemeChoices = new ComboBox

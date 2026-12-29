@@ -92,7 +92,7 @@ internal sealed class HuntMonsterObstacles
         bool includeAggressiveGroups = true, MonsterAvoidanceSettings? settings = null, bool includeDanger = true)
     {
         settings ??= MonsterAvoidanceSettings.Default;
-        var active = includeAggressiveGroups ? units.Where(unit => unit is { Aggressive: true, Position: not null }).ToArray() : [];
+        var active = includeAggressiveGroups && settings.GroupAvoidance ? units.Where(unit => unit is { Aggressive: true, Position: not null }).ToArray() : [];
         var grouped = new HashSet<Guid>();
         var groupDistanceSquared = settings.GroupDistance * settings.GroupDistance;
         for (var i = 0; i < active.Length - 1; i++)
@@ -115,7 +115,7 @@ internal sealed class HuntMonsterObstacles
         {
             if (unit.Position is not { } position) continue;
             var belongsToGroup = grouped.Contains(unit.Id);
-            var dangerous = includeDanger && (unit.IsElite || unit.Aggressive && playerLevel is > 0 && unit.Level is > 0 &&
+            var dangerous = includeDanger && settings.DangerAvoidance && (unit.IsElite || unit.Aggressive && playerLevel is > 0 && unit.Level is > 0 &&
                 unit.Level.Value - playerLevel.Value >= settings.DangerLevelDifference);
             if (dangerous)
             {

@@ -7,19 +7,30 @@ using static Wow.Infrastructure.Vmm.WowSkillMemory;
 
 namespace Wow.Infrastructure.Vmm;
 
-internal interface IWowHuntObservationSource
+internal interface IWowPositionObservationSource
 {
-    SkillObservation<HuntWorld> ObserveHuntWorld(SkillGameSession session, CancellationToken token);
-    SkillObservation<HuntLoot> ObserveHuntLoot(SkillGameSession session, Guid id, CancellationToken token);
-    SkillObservation<HuntMonsters> ObserveHuntMonsters(SkillGameSession session, CancellationToken token);
-    SkillObservation<HuntMonsters> ObserveRadarMonsters(SkillGameSession session, CancellationToken token) =>
-        ObserveHuntMonsters(session, token);
-    SkillObservation<HuntPoseObservation> ObserveHuntPose(SkillGameSession session, CancellationToken token);
-    SkillObservation<HuntRecoveryUi> ObserveRecoveryUi(SkillGameSession session, CancellationToken token);
     SkillObservation<RoutePosition> ObservePosition(SkillGameSession session, CancellationToken token);
 }
 
+internal interface IWowHuntObservationSource : IWowPositionObservationSource
+{
+    SkillObservation<HuntWorld> ObserveHuntWorld(SkillGameSession session, CancellationToken token);
+    SkillObservation<HuntLoot> ObserveHuntLoot(SkillGameSession session, Guid id, CancellationToken token);
+    SkillObservation<HuntMonsters> ObserveCandidate(SkillGameSession session, Guid id, CancellationToken token) =>
+        ObserveHuntMonsters(session, token);
+    SkillObservation<HuntMonsters> ObserveHuntMonsters(SkillGameSession session, CancellationToken token);
+    SkillObservation<HuntMonsters> ObserveRadarMonsters(SkillGameSession session, CancellationToken token) =>
+        ObserveHuntMonsters(session, token);
+    Func<SkillObservation<HuntMonsters>> PrepareMonsterScan(SkillGameSession session, CancellationToken token,
+        bool radar, ScanDevice access) =>
+        () => radar ? ObserveRadarMonsters(session, token) : ObserveHuntMonsters(session, token);
+    SkillObservation<HuntPoseObservation> ObserveHuntPose(SkillGameSession session, CancellationToken token);
+    SkillObservation<HuntCameraObservation> ObserveHuntCamera(SkillGameSession session, CancellationToken token);
+    SkillObservation<HuntRecoveryUi> ObserveRecoveryUi(SkillGameSession session, CancellationToken token);
+}
+
 internal sealed record HuntPoseObservation(SkillGameSession Session, RouteFollowFields Fields);
+internal sealed record HuntCameraObservation(SkillGameSession Session, RouteCamera Camera);
 
 internal sealed partial class WowSkillReader
 {
@@ -30,6 +41,10 @@ internal sealed partial class WowSkillReader
     private WowPetCombatLayout? _petCombat;
     private WowRecoveryUi? _recoveryUi;
     private readonly WowRoutePositionProbe.PositionCapture _huntPose = new(vmm);
+    private WowMonsterProbe.Capture _candidateMonsters = new(vmm, hunting: true, freeHunt);
+    public SkillObservation<HuntMonsters> ObserveCandidate(SkillGameSession session, Guid id, CancellationToken token) =>
+        MonsterObservation(session, _candidateMonsters.Prepare(token, false, null, id, _huntMonsters)());
+
     private WowMonsterProbe.Capture _huntMonsters = new(vmm, hunting: true, freeHunt);
 
     public SkillObservation<HuntWorld> ObserveHuntWorld(SkillGameSession session, CancellationToken token)
@@ -78,9 +93,18 @@ internal sealed partial class WowSkillReader
     public SkillObservation<HuntMonsters> ObserveRadarMonsters(SkillGameSession session, CancellationToken token) =>
         ObserveMonsters(session, token, radar: true);
 
-    private SkillObservation<HuntMonsters> ObserveMonsters(SkillGameSession session, CancellationToken token, bool radar)
+    public Func<SkillObservation<HuntMonsters>> PrepareMonsterScan(SkillGameSession session, CancellationToken token,
+        bool radar, ScanDevice access)
     {
-        var capture = _huntMonsters.Observe(token, radar);
+        var collect = _huntMonsters.Prepare(token, radar, access);
+        return () => MonsterObservation(session, collect());
+    }
+
+    private SkillObservation<HuntMonsters> ObserveMonsters(SkillGameSession session, CancellationToken token, bool radar) =>
+        MonsterObservation(session, _huntMonsters.Observe(token, radar));
+
+    private static SkillObservation<HuntMonsters> MonsterObservation(SkillGameSession session, MonsterCapture capture)
+    {
         if (capture.Observations is null && capture.Issue is { } issue)
         {
             if (capture.SlotReadIssue is { } slots) throw new MonsterSlotReadException(issue, slots);
@@ -93,8 +117,10 @@ internal sealed partial class WowSkillReader
         return new(new HuntMonsters(session, capture.Observations!.Where(row => row.Value is not null)
                 .Select(row => row.Value!).ToImmutableArray()), capture.Complete)
         {
-            RadarEnemies = capture.EnemyPlayers,
+            RadarPlayers = capture.RadarPlayers,
+            UnreadPlayers = capture.UnreadPlayers,
             TraversalVerified = capture.TraversalVerified,
+            VerifiedRoster = capture.VerifiedRoster,
             RevivalCoverageVerified = capture.RevivalCoverageComplete,
             Removed = capture.Observations!.Where(row => row.Value is null).Select(row => row.Id).ToImmutableArray(),
             UnobservedMonsterFactions = capture.Observations!.Where(row => !row.FactionObserved)
@@ -104,6 +130,14 @@ internal sealed partial class WowSkillReader
             Issue = capture.Issue,
             SlotReadIssue = capture.SlotReadIssue
         };
+    }
+
+    public SkillObservation<HuntCameraObservation> ObserveHuntCamera(SkillGameSession session, CancellationToken token)
+    {
+        token.ThrowIfCancellationRequested();
+        var (actor, camera) = _huntPose.ObserveCamera();
+        Require(MatchesActor(actor, session), "镜头与当前角色会话不一致。");
+        return new(new(session, camera), true);
     }
 
     public SkillObservation<HuntPoseObservation> ObserveHuntPose(SkillGameSession session, CancellationToken token)

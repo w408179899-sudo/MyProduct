@@ -30,7 +30,7 @@ internal sealed partial class WowSkillSnapshotProvider
             ["processId"] = ui.Session.ProcessId, ["sessionGeneration"] = stamp.Generation,
             ["snapshotVersion"] = stamp.Version, ["mailFrame"] = $"0x{ui.Frame:X}",
             ["open"] = ui.Open, ["blocked"] = ui.Blocked, ["loading"] = ui.Loading,
-            ["collecting"] = ui.Collecting, ["bounds"] = ui.Bounds.ToString(),
+            ["collecting"] = ui.Collecting, ["inboxEmpty"] = ui.InboxEmpty, ["bounds"] = ui.Bounds.ToString(),
             ["openAllBounds"] = ui.OpenAll.ToString(), ["closeBounds"] = ui.Close.ToString()
         });
     }
@@ -67,6 +67,7 @@ internal sealed partial class WowSkillSnapshotProvider
             var ui = CaptureComplete(MailboxWindow, token);
             var button = before.Button(control);
             if (_session != before.Session || ui is null || !SameMailbox(before, ui) || ui.Blocked || button.IsEmpty ||
+                before.InboxEmpty.HasValue && ui.InboxEmpty != before.InboxEmpty ||
                 ui.Button(control) != button || !button.Contains(ui.Cursor.Position)) return null;
             var boundary = PublicationBoundary(MailboxWindow);
             await send(token).ConfigureAwait(false);

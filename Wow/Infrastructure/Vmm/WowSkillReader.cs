@@ -46,12 +46,16 @@ internal sealed partial class WowSkillReader(WowReadOnlyVmm vmm, bool contest = 
     private WowSkillRanges _ranges = null!;
     private WowHuntLayout? _combatLifeLayout;
     internal bool ReadPlayerCombat { get; set; }
-    internal bool EnableRetreat { get; init; }
+    internal bool EnableRetreat { get; set; }
 
     internal void ConfigureAutomation(AccountAutomationSettings automation)
     {
         var hunt = automation.AutoHuntEnabled;
-        if (freeHunt != hunt) _huntMonsters = new(vmm, hunting: true, freeHunt: hunt);
+        if (freeHunt != hunt)
+        {
+            _huntMonsters = new(vmm, hunting: true, freeHunt: hunt);
+            _candidateMonsters = new(vmm, hunting: true, freeHunt: hunt);
+        }
         freeHunt = hunt;
         contest = !hunt || automation.ContestMonster;
         checkPetSummon = hunt && automation.HunterEnabled;

@@ -7,6 +7,10 @@ namespace Wow.Application.Skills;
 internal sealed partial class SkillRotation
 {
     private const uint ThrowSpell = 2764;
+    internal IReadOnlySet<uint>? WalkingSpells { get; } = settings.Opening.Concat(settings.Priority)
+        .Any(skill => skill.SpellId == ThrowSpell)
+        ? settings.Opening.Concat(settings.Priority).Select(skill => skill.SpellId).Where(id => id != ThrowSpell).ToHashSet()
+        : null;
     private static readonly TimeSpan ThrowObservation = TimeSpan.FromSeconds(3);
     internal int OpeningThrowLimit { get; init; } = 30;
     internal Action? OpeningThrowLeftRange { get; set; }

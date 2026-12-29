@@ -4,7 +4,31 @@ namespace Wow.Application.Skills;
 
 internal sealed partial class SkillRotation
 {
-    private sealed record RogueAttempt(SkillCombatFrame Baseline, RogueDecision Decision, long Sent);
+    private sealed record RogueAttempt(SkillCombatFrame Baseline, RogueDecision Decision, long Sent,
+        int Presses = 1, TimeSpan? RepeatAfter = null, uint LastPressTick = 0);
+
+    private readonly HashSet<uint> _strikes = settings.ForAttack().Priority
+        .Where(skill => RoguePlanner.Identify(skill) == RogueAction.Build).Select(skill => skill.SpellId).ToHashSet();
+    internal bool HasSinisterStrike => _attack.Enabled && _attack.Rogue.Enabled && _strikes.Count != 0;
+
+    internal async Task WalkingStrikeAsync(SkillCombatFrame frame, Func<CancellationToken, Task<bool>> confirm, CancellationToken token)
+    {
+        if (!HasSinisterStrike || HasPendingAction || !_strikes.Any(id => frame.ReadyKey(id) != null)) return;
+        // Only let the normal opening cursor skip a throw already inside its minimum range.
+        IReadOnlySet<uint> allowed = _strikes;
+        var opening = OpeningIndex(frame);
+        if (opening < _attack.Opening.Count)
+        {
+            if (_attack.Opening[opening].SpellId != ThrowSpell ||
+                frame.OpeningSkills?.GetValueOrDefault(ThrowSpell) is not
+                    { Reason: SkillReadiness.OutsideSkillRange, ApproachRange: null } ||
+                frame.OpeningKey(ThrowSpell) != null) return;
+            allowed = new HashSet<uint>(_strikes) { ThrowSpell };
+        }
+        await TickAsync(frame, token, beforeInput: confirm, allowedSpells: allowed).ConfigureAwait(false);
+        if (_roguePending is { Decision.Action: RogueAction.Build } strike && (_rogueMisses?.Count ?? 0) + 1 < MaximumPresses)
+            _roguePending = strike with { RepeatAfter = RetryInterval(), LastPressTick = strike.Baseline.GameTick };
+    }
     private sealed class RogueMisses(int points)
     {
         public int Points { get; } = points;
@@ -36,6 +60,36 @@ internal sealed partial class SkillRotation
     private RogueMisses? _rogueMisses;
     private uint? _unchangedSince;
     private bool _observedGlobalCooldown;
+
+    private async Task<bool> RepeatWalkingStrikeAsync(RogueAttempt strike, SkillCombatFrame frame,
+        Func<CancellationToken, Task<bool>> confirm, CancellationToken token)
+    {
+        var spell = strike.Decision.SpellId;
+        var baseline = strike.Baseline;
+        bool StillReady(SkillCombatFrame next) =>
+            next.Session == baseline.Session && next.Target == baseline.Target &&
+            unchecked((int)(next.GameTick - strike.LastPressTick)) > 0 &&
+            _clock.GetElapsedTime(strike.Sent).TotalMilliseconds <= 600 &&
+            next.TargetDistance is >= 0 && next.TargetDistance <= next.MeleeReach &&
+            !next.BlockedByClaim && !next.CombatPageBlocked && next.Rogue is { Stealthed: false } state &&
+            state.Points == baseline.Rogue!.Points && state.Energy >= baseline.Rogue.Energy &&
+            next.ReadyKey(spell) is { } key && key == baseline.ReadyKey(spell);
+
+        if (!StillReady(frame) || RoguePlanner.Choose(frame, _attack.Priority, _attack.Rogue, CombatStyle).SpellId != spell ||
+            !await confirm(token).ConfigureAwait(false)) return false;
+        var repeat = await session.TryCastAsync(frame, spell, token, style: CombatStyle, confirmCast: StillReady).ConfigureAwait(false);
+        if (repeat is null) return false;
+        // Keep one feedback baseline and one learning event for the entire burst.
+        var presses = strike.Presses + 1;
+        _roguePending = strike with
+        {
+            Presses = presses, LastPressTick = repeat.GameTick,
+            RepeatAfter = presses + (_rogueMisses?.Count ?? 0) < MaximumPresses
+                ? _clock.GetElapsedTime(strike.Sent) + RetryInterval() : null
+        };
+        LogRogue(repeat, strike.Decision with { Reason = "repeated" }, strike.Sent);
+        return true;
+    }
 
     private async Task<bool> TickRogueAsync(SkillCombatFrame frame, Func<CancellationToken, Task<bool>>? beforeInput,
         IReadOnlySet<uint>? allowed, bool allowPriority, CancellationToken token)
@@ -73,6 +127,10 @@ internal sealed partial class SkillRotation
                     return true;
                 }
                 if (newer && frame.GlobalCooldown) _observedGlobalCooldown = true;
+                if (pending.RepeatAfter is { } due && allowPriority && beforeInput != null && newer &&
+                    !_observedGlobalCooldown && allowed?.Contains(pending.Decision.SpellId) != false &&
+                    _clock.GetElapsedTime(pending.Sent) >= due &&
+                    await RepeatWalkingStrikeAsync(pending, frame, beforeInput, token).ConfigureAwait(false)) return true;
                 // Only finish a failed attempt after sustained, advancing game time with
                 // unchanged points and a usable binding. A missed strike may spend
                 // some energy and start a GCD without awarding any points.
@@ -88,7 +146,7 @@ internal sealed partial class SkillRotation
                         Learning?.Feedback(frame, pending.Decision.SpellId, "no_effect");
                         var misses = _rogueMisses ??= new(current.Points);
                         misses.Tick = frame.GameTick;
-                        misses.Count = Math.Min(MaximumPresses, misses.Count + 1);
+                        misses.Count = Math.Min(MaximumPresses, misses.Count + pending.Presses);
                         misses.Bindings.Add((pending.Decision.SpellId, previous.ReadyKey(pending.Decision.SpellId)));
                         _roguePending = null;
                         _unchangedSince = null;

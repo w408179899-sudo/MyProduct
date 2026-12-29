@@ -103,7 +103,10 @@ internal sealed partial class HuntController
         _hearthstoneTried = saved.HearthstoneTried;
         _hearthstoneResume = saved.HearthstoneResume;
         _hearthstoneAttempt = saved.Hearthstone;
-        if (saved.Trip is { } t)
+        // Continue observing submitted flights and hearthstones, but don't resume disabled service stops.
+        if (settings.Maintenance.Enabled && saved.Trip is { } t &&
+            (t.Phase != MaintenancePhase.CityBuff || settings.Maintenance.CityBuffEnabled &&
+                settings.Maintenance.City is { } city && city.Key == t.FixedCity && city.MapId == frame.Position.MapId))
         {
             // Reacquire UI and route from this session. Never reuse an in-flight input or a cached window.
             var phase = t.Phase switch

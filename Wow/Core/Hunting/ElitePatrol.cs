@@ -23,6 +23,8 @@ internal sealed class ElitePatrol
         {
             if (!(unit.IsElite || includeOrdinary && unit.Aggressive) || unit.Position is not { } point ||
                 unit.Id == Guid.Empty || !seen.Add(unit.Id)) continue;
+            var high = unit.IsElite || unit.Level - frame.PlayerLevel >= settings.DangerLevelDifference;
+            if (high && !settings.DangerAvoidance) continue;
             if (!_tracks.TryGetValue(unit.Id, out var track)) _tracks[unit.Id] = track = [];
             track.RemoveAll(sample => (now - sample.Time).TotalSeconds > 5);
             var changed = true;
@@ -57,7 +59,6 @@ internal sealed class ElitePatrol
             var vy = (double)(track[^1].Point.Y - track[0].Point.Y);
             var length = Math.Sqrt(vx * vx + vy * vy);
             if (length < 1 || length / seconds > 12) continue;
-            var high = unit.IsElite || unit.Level - frame.PlayerLevel >= settings.DangerLevelDifference;
             forecasts.Add(new(point, vx / length, vy / length, Math.Min(40, (high ? 10 : 5) * length / seconds),
                 high ? settings.DangerRadius : settings.LowAggressorRadius, settings.FloorTolerance)
                 { Speed=length/seconds });

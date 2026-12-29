@@ -78,6 +78,21 @@ internal static partial class Program
             DriveDialog(() => form.ShowDialog(), window => window == form, dialog =>
             {
                 Find<TabControl>(dialog, "huntSettingsTabs").SelectedTab = Find<TabPage>(dialog, "monsterAvoidancePage");
+                var retreat = Find<CheckBox>(dialog, "autoRetreat");
+                Require(retreat.Visible && retreat.Checked);
+                retreat.Checked = false;
+                var avoidanceSwitch = Find<CheckBox>(dialog, "combatAvoidance");
+                Require(avoidanceSwitch.Visible && avoidanceSwitch.Checked);
+                var radius = Find<NumericUpDown>(dialog, "combatAvoidanceRadius");
+                Require(radius.Visible && radius.Value == 0);
+                radius.Value = 12.5m;
+                avoidanceSwitch.Checked = false;
+                foreach (var name in new[] { "dangerAvoidance", "groupAvoidance", "lowAggressorPriority", "reviveAvoidance" })
+                {
+                    var toggle = Find<CheckBox>(dialog, name);
+                    Require(toggle.Visible && toggle.Checked);
+                    toggle.Checked = false;
+                }
                 var danger = Find<NumericUpDown>(dialog, "monsterDangerRadius");
                 var group = Find<NumericUpDown>(dialog, "monsterGroupDistance");
                 Require(danger.Visible && group.Visible && danger.Value == 40 && group.Value == 10);
@@ -96,12 +111,20 @@ internal static partial class Program
         using var reopened = new AccountSettingsForm(accounts.Load().Single(), accounts, schemes);
         reopened.Show();
         Find<TabControl>(reopened, "huntSettingsTabs").SelectTab("monsterAvoidancePage");
+        Require(!Find<CheckBox>(reopened, "autoRetreat").Checked);
+        Require(!Find<CheckBox>(reopened, "combatAvoidance").Checked);
+        Require(Find<NumericUpDown>(reopened, "combatAvoidanceRadius").Value == 12.5m);
         Require(Find<NumericUpDown>(reopened, "monsterDangerRadius").Value == 31.5m &&
             Find<NumericUpDown>(reopened, "monsterGroupDistance").Value == 22);
         var scheme = System.Text.Json.JsonSerializer.SerializeToElement(schemes.Load().Single().Settings, CloudPlanSettings.Json);
         Require(accounts.Load().Single().Automation is { PlayerStrategy: NearbyPlayerStrategy.AvoidCompetition, PlayerRadius: 42 });
         Require(scheme.GetProperty("playerRadius").GetInt32() == 42);
         var avoidance = scheme.GetProperty("monsterAvoidance");
+        Require(!avoidance.GetProperty("autoRetreat").GetBoolean());
+        foreach (var name in new[] { "dangerAvoidance", "groupAvoidance", "lowAggressorPriority", "reviveAvoidance" })
+            Require(!Find<CheckBox>(reopened, name).Checked && !avoidance.GetProperty(name).GetBoolean());
+        Require(!avoidance.GetProperty("combatAvoidance").GetBoolean());
+        Require(avoidance.GetProperty("combatAvoidanceRadius").GetDecimal() == 12.5m);
         Require(avoidance.GetProperty("dangerRadius").GetDecimal() == 31.5m &&
             avoidance.GetProperty("groupDistance").GetDecimal() == 22);
     }
@@ -313,7 +336,7 @@ internal static partial class Program
                     VerifyDiagram("monsterGroupDiagram", "主动怪抱团（自由打怪）",
                         ("monsterGroupDistance", 31.5m), ("monsterGroupHeightTolerance", 12.5m),
                         ("monsterGroupRadius", 21.5m), ("monsterFloorTolerance", 4.5m));
-                    VerifyDiagram("monsterLowAggressorDiagram", "低等级主动怪（自由打怪）",
+                    VerifyDiagram("monsterLowAggressorDiagram", "主动怪优先清理（自由打怪）",
                         ("monsterLowAggressorRadius", 17.5m), ("monsterFloorTolerance", 4.5m));
                     VerifyDiagram("reviveAvoidanceDiagram", "复活落点避让",
                         ("reviveEliteRadius", 33.5m), ("reviveAggressiveRadius", 46.5m));

@@ -322,8 +322,17 @@ internal static class Program
                 Console.WriteLine($"已导出 {result.Maps.Count(map => map.Included)}/{result.Maps.Count} 张地图，共 {result.Resources} 项寻路资源。");
                 return 0;
             }
-            if (args is ["--prebuild-navigation-mesh", _, _] or ["--prebuild-navigation-mesh", _, _, _]
-                or ["--prebuild-navigation-mesh", _, _, _, "--include-detailed"])
+            if (args is ["--verify-navigation-cache", _, _] or ["--verify-navigation-cache", _, _, _])
+            {
+                Console.SetOut(new StreamWriter(Console.OpenStandardOutput(), new System.Text.UTF8Encoding(false)) { AutoFlush = true });
+                Console.SetError(new StreamWriter(Console.OpenStandardError(), new System.Text.UTF8Encoding(false)) { AutoFlush = true });
+                NavigationMeshCache.Verify(args[1], args[2], args.Length == 4
+                    ? uint.Parse(args[3], System.Globalization.CultureInfo.InvariantCulture) : null, Console.WriteLine, default);
+                return 0;
+            }
+            if (args is ["--prepare-navigation", _] or ["--prepare-navigation", _, _] or
+                ["--prebuild-navigation-mesh", _, _] or ["--prebuild-navigation-mesh", _, _, _]
+                or ["--prebuild-navigation-mesh", _, _, _, "--include-detailed" or "--complete"])
             {
                 Console.SetOut(new StreamWriter(Console.OpenStandardOutput(), new System.Text.UTF8Encoding(false)) { AutoFlush = true });
                 Console.SetError(new StreamWriter(Console.OpenStandardError(), new System.Text.UTF8Encoding(false)) { AutoFlush = true });
@@ -333,12 +342,23 @@ internal static class Program
                     eventArgs.Cancel = true;
                     cancellation.Cancel();
                 };
-                var detailed = args.Length > 3 && args[^1] == "--include-detailed";
-                var mapId = args.Length == 5 || args.Length == 4 && !detailed
-                    ? uint.Parse(args[3], System.Globalization.CultureInfo.InvariantCulture) : (uint?)null;
-                var cache = new NavigationMeshCache(args[2], memoryTileLimit: 0, requireStorage: true);
+                var shared = args[0] == "--prepare-navigation";
+                var complete = shared || args.Length > 3 && args[^1] == "--complete";
+                var detailed = complete || args.Length > 3 && args[^1] == "--include-detailed";
+                var mapArg = shared ? 2 : 3;
+                var mapId = args.Length > mapArg && !args[mapArg].StartsWith("--", StringComparison.Ordinal)
+                    ? uint.Parse(args[mapArg], System.Globalization.CultureInfo.InvariantCulture) : (uint?)null;
+                var outputDirectory = shared ? NavigationMeshCache.SharedPreparedRoot(args[1]) : args[2];
+                var parallelism = Math.Clamp(Environment.ProcessorCount / 2, 1, 8);
+                if (shared)
+                {
+                    NavigationMeshCache.PrepareShared(args[1], outputDirectory, mapId, Console.WriteLine, cancellation.Token, parallelism);
+                    return 0;
+                }
+                using var cache = new NavigationMeshCache(outputDirectory, memoryTileLimit: 0, requireStorage: true);
                 ClientGroundNavigation.Prebuild(args[1], cache, mapId,
-                    (map, completed, total) => Console.WriteLine($"{map}: {completed}/{total}"), cancellation.Token, detailed);
+                    (map, completed, total) => Console.WriteLine($"{map}: {completed}/{total}"), cancellation.Token, detailed, parallelism, complete);
+                if (complete) NavigationMeshCache.Verify(args[1], outputDirectory, mapId, Console.WriteLine, cancellation.Token);
                 Console.WriteLine($"built={cache.Statistics.Builds} disk={cache.Statistics.DiskHits} " +
                     $"decodes={cache.Statistics.Decodes} sharedWaits={cache.Statistics.SharedWaits}");
                 return 0;
@@ -499,6 +519,11 @@ internal static class Program
                 readCleanupNpc: (account, token) => Task.Run(() => snapshots.ReadCleanupNpcAsync(account, token), token),
                 readInventory: (account, token) => Task.Run(() => snapshots.ReadBagInventoryAsync(account, token), token),
 #if WOW_LOCAL_AUCTION
+                listScanBags: (account, rule, progress, token) =>
+                    Task.Run(() => merchantSale.ListScanBagsAsync(account, rule, progress, token), token),
+                collectScanMail: (account, mailbox, progress, token) =>
+                    Task.Run(() => merchantSale.CollectMailAsync(account, mailbox, progress, token), token),
+                readScanMailbox: (account, token) => Task.Run(() => merchantSale.BindMailboxAsync(account, token), token),
                 refreshMaterials: (account, rule, progress, token) =>
                     Task.Run(() => merchantSale.MaterialsAsync(account, rule, progress, token), token),
                 scanAuction: (account, rule, progress, token) =>

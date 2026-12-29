@@ -59,7 +59,7 @@ internal sealed partial class HuntController
             if (PathRecordingBuffer.Distance(origin,target) > distance + PreferenceMargin ||
                 option.AttackWalk > baseline.AttackWalk + PreferenceMargin || Cost(option) > Cost(baseline) + PreferenceMargin ||
                 obstacles.PatrolPenalty(origin,target) > 0 ||
-                nearby.Any(u => IsLowAggressorNear(frame,u,target))) continue;
+                nearby.Any(u => IsNearbyAggressor(frame, u, option.Monster.Id, target))) continue;
             eligible.Add(option);
             if (eligible.Count == recordedOptions) break;
         }

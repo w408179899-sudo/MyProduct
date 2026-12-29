@@ -72,7 +72,7 @@ internal sealed partial class HuntController
             return "combat_changed";
         if (!_skills.CheckOpeningThrowLimit(combat)) return null;
         if (_skills.RogueMeleePhase(combat))
-            return frame.TargetDistance > settings.MeleeReach ? null : "rogue_melee_distance";
+            return await CheckRogueReachAsync(frame, combat, token).ConfigureAwait(false);
         if (combat.Busy) return "combat_changed";
         var sight = AttackLine(frame, token);
         if (sight != AttackSight.Clear) return sight == AttackSight.Unavailable ? "geometry_unavailable" : null;
@@ -110,7 +110,7 @@ internal sealed partial class HuntController
         // Stop moving before attempting a throw. The normal controller rechecks the next frame.
         if (ConsiderPursuitThrow(frame, combat, inRange)) return "rogue_finishing_throw";
         if (_skills.RogueMeleePhase(combat))
-            return frame.TargetDistance > settings.MeleeReach ? null : "rogue_melee_distance";
+            return await CheckRogueReachAsync(frame, combat, token).ConfigureAwait(false);
         if (EnteredHunterMeleeRange(combat)) return "melee_distance";
         if (await HunterHasNoArrowsAsync(frame, token).ConfigureAwait(false)) return "arrows_depleted";
 
@@ -131,7 +131,22 @@ internal sealed partial class HuntController
         }
     }
 
-    private async Task TryCastWhileWalkingAsync(HuntWorld walking, SkillCombatFrame combat, CancellationToken token)
+    private async Task<string?> CheckRogueReachAsync(HuntWorld frame, SkillCombatFrame combat, CancellationToken token)
+    {
+        if (frame.TargetDistance > settings.MeleeReach) return null;
+        await TryWalkingStrikeAsync(frame, combat, token).ConfigureAwait(false);
+        return "rogue_melee_distance";
+    }
+
+    private async Task TryWalkingStrikeAsync(HuntWorld frame, SkillCombatFrame combat, CancellationToken token)
+    {
+        if (!_skills.HasSinisterStrike || frame.Target.Id != _engaged || frame.TargetDistance is not >= 0 ||
+            frame.TargetDistance > settings.MeleeReach || combat.TargetDistance is not >= 0 ||
+            combat.TargetDistance > settings.MeleeReach || combat.Rogue is null || !combat.CanFight) return;
+        await TryCastWhileWalkingAsync(frame, combat, token, strikeOnly: true).ConfigureAwait(false);
+    }
+
+    private async Task TryCastWhileWalkingAsync(HuntWorld walking, SkillCombatFrame combat, CancellationToken token, bool strikeOnly = false)
     {
         // Only the walking callback carries the published camera heading. Never start a nested turn here.
         if (combat.Rogue is { Stealthed: true } || combat.CombatPageBlocked) return;
@@ -139,16 +154,22 @@ internal sealed partial class HuntController
             !TryGetCombatTarget(walking, combat, out var aim) || !FacingFreeCandidate(walking, aim, (double)settings.CombatYawTolerance) ||
             !combat.HasReadySkill && !_skills.HasReadyOpening(combat)) return;
 
+        if (strikeOnly)
+        {
+            await _skills.WalkingStrikeAsync(combat, ConfirmAsync, token).ConfigureAwait(false);
+            return;
+        }
         if (navigation is not null && _skills.TryDirectApproach(walking, combat, walking: true)) return;
         await _skills.TickAsync(combat, token, beforeInput: ConfirmAsync,
-            beforeOpeningInput: ConfirmAsync).ConfigureAwait(false);
+            beforeOpeningInput: ConfirmAsync, allowedSpells: _skills.WalkingSpells).ConfigureAwait(false);
 
         async Task<bool> ConfirmAsync(CancellationToken cancellation)
         {
             var current = await game.ReadWorldAsync(cancellation).ConfigureAwait(false);
             return !current.Target.BlockedByClaim && TryGetCombatTarget(current, combat, out var target) &&
-                WithinAttackDistance(current) &&
-                FacingFreeCandidate(current with { ForwardYaw = walking.ForwardYaw }, target, (double)settings.CombatYawTolerance) &&
+                WithinAttackDistance(current) && (!strikeOnly || current.TargetDistance <= settings.MeleeReach) &&
+                // The input provider rechecks the current target and camera after the skill cadence delay.
+                (current.ForwardYaw is null || FacingFreeCandidate(current, target, (double)settings.CombatYawTolerance)) &&
                 await ConfirmAttackAvoidanceAsync(current, combat, cancellation).ConfigureAwait(false);
         }
     }

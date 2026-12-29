@@ -115,7 +115,7 @@ internal sealed class WowGameLoginSession(WowLoginSnapshotProvider snapshots,
         {
             var down = await input.MouseDownAsync(InputMouseButton.Left, token).ConfigureAwait(false);
             if (!down.Success) throw new InvalidOperationException("自动登录点击未获得设备确认。");
-            await Task.Delay(45, token).ConfigureAwait(false);
+            await Task.Delay(InputTiming.MouseHold(), token).ConfigureAwait(false);
         }
         finally
         {

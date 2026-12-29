@@ -53,22 +53,23 @@ internal static partial class ClientGroundNavigation
             if (!InMapBounds(from) || !InMapBounds(to) ||
                 !Project(query, filter, ToMesh(from), out var origin, out var start, 1.2f, .25f) ||
                 !Project(query, filter, ToMesh(to), out var goal, out var end, 2f, .10f) ||
-                !Connected(origin, start, goal, end)) return null;
+                !ConnectedGround(mesh, query, filter, origin, start, goal, end)) return null;
             var landing = ToWorld(end);
             if (!passage(from, landing)) return null;
             return new GroundSample(landing, WallClearance(query, filter, goal, end));
         };
+    }
 
-        bool Connected(long origin, RcVec3f start, long goal, RcVec3f end)
-        {
-            Span<long> polygons = stackalloc long[512];
-            if (!query.Raycast(origin, start, end, filter, out var hit, out _, polygons, out var count, polygons.Length).Succeeded() ||
-                count == 0 || (1 - hit) * HorizontalDistance(start, end) > .015f) return false;
-            var last = polygons[count - 1];
-            if (last == goal) return true;
-            // Funnel endpoints lie on shared vertices. Either adjacent poly can win FindNearestPoly.
-            mesh.ClosestPointOnPoly(last, end, out var onLast, out _);
-            return HorizontalDistance(onLast, end) <= .015f && Math.Abs(onLast.Y - end.Y) < .15f;
-        }
+    private static bool ConnectedGround(DtNavMesh mesh, DtNavMeshQuery query, IDtQueryFilter filter,
+        long origin, RcVec3f start, long goal, RcVec3f end)
+    {
+        Span<long> polygons = stackalloc long[512];
+        if (!query.Raycast(origin, start, end, filter, out var hit, out _, polygons, out var count, polygons.Length).Succeeded() ||
+            count == 0 || (1 - hit) * HorizontalDistance(start, end) > .015f) return false;
+        var last = polygons[count - 1];
+        if (last == goal) return true;
+        // Funnel endpoints lie on shared vertices. Either adjacent poly can win FindNearestPoly.
+        mesh.ClosestPointOnPoly(last, end, out var onLast, out _);
+        return HorizontalDistance(onLast, end) <= .015f && Math.Abs(onLast.Y - end.Y) < .15f;
     }
 }

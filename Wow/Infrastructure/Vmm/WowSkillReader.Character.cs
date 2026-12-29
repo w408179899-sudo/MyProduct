@@ -6,6 +6,8 @@ namespace Wow.Infrastructure.Vmm;
 
 internal interface IWowCharacterObservationSource
 {
+    SkillObservation<CharacterIdentity> ObserveDeviceCharacterName(SkillGameSession session, CancellationToken token);
+
     SkillObservation<CharacterIdentity> ObserveCharacter(SkillGameSession session, CancellationToken token,
         CharacterIdentity? known = null, bool freshLookup = false);
 }
@@ -13,6 +15,16 @@ internal interface IWowCharacterObservationSource
 internal sealed partial class WowSkillReader
 {
     private WowCharacterNameLayout? _characterName;
+
+    public SkillObservation<CharacterIdentity> ObserveDeviceCharacterName(SkillGameSession session, CancellationToken token)
+    {
+        // GetSession already verified the player GUID. The name cache needs no unit or skill layout.
+        byte[] Relative(uint offset, int size) => Read(session.Module + offset, size);
+        token.ThrowIfCancellationRequested();
+        var layout = WowCharacterNameLayout.Resolve(Relative);
+        token.ThrowIfCancellationRequested();
+        return new(new(session, layout.Read(session.Player, Relative, Read)), true);
+    }
 
     public SkillObservation<CharacterIdentity> ObserveCharacter(SkillGameSession session, CancellationToken token,
         CharacterIdentity? known = null, bool freshLookup = false)

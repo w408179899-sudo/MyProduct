@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using System.Drawing;
+using System.Threading.Channels;
 using Wow.Application.Hunting;
 using Wow.Application.Input;
 using Wow.Application.Paths;
@@ -24,7 +25,8 @@ internal sealed partial class DmaHuntSession(WowSkillSnapshotProvider snapshots,
     MonsterSnapSettings? monsterSnap = null, bool releaseRightInCombat = false, bool useMiddleMouse = false,
     bool includePlayers = false) :
     IHuntSession, ISkinningSession, IHuntMaintenanceSession, IHuntCareSession, IMaintenanceDirectory,
-    IHuntEquipmentSession, IHuntBagExpansionSession, ISpiritHealerRecoverySession, IStatusSkillSession
+    IHuntEquipmentSession, IHuntBagExpansionSession, ISpiritHealerRecoverySession, IStatusSkillSession, IHuntMovementReadiness,
+    ITravelSurveySource
 {
     private readonly MonsterSnapSettings? _snap = monsterSnap?.ForCombat;
     private readonly HandDrawnRadar _radar = new();
@@ -33,6 +35,14 @@ internal sealed partial class DmaHuntSession(WowSkillSnapshotProvider snapshots,
         { UseMiddleMouse = useMiddleMouse, KeepRightDown = !useMiddleMouse && keepRightMouseDown };
     private readonly bool _combatRightMode = !useMiddleMouse && keepRightMouseDown && releaseRightInCombat;
     private int _movementDepth;
+    private Func<CancellationToken, ValueTask<(bool Pending, HuntMonsters? Survey)>>? _pollTravel;
+
+    public async ValueTask<(bool Pending, HuntMonsters? Survey)> PollTravelSurveyAsync(HuntWorld frame, CancellationToken token)
+    {
+        if (_pollTravel is { } poll) return await poll(token).ConfigureAwait(false);
+        return (false, await ReadMonstersInSessionAsync(frame.Session, token).ConfigureAwait(false));
+    }
+    private const int SafetyPollMs = 100;
     private SkillGameSession? _cameraSession;
     public long LastWorldVersion { get; private set; }
     public Guid WorldGeneration { get; private set; }
@@ -45,12 +55,15 @@ internal sealed partial class DmaHuntSession(WowSkillSnapshotProvider snapshots,
     public PackSignal? CurrentPack => Training?.CurrentPack;
     public ChainSignal? CurrentChain => Training?.CurrentChain;
     private CameraFeedbackBoundary? _cameraRetryAfter;
+    private WalkingCastCheck? _walkingCast;
     private WowSnapshotStamp? _lootSubmitted;
     private DateTimeOffset _nextRadarFailureLog;
     private static TimeSpan Tap => InputTiming.Interaction();
     private static TimeSpan MouseHold => InputTiming.MouseHold();
     private static TimeSpan JumpHold => InputTiming.Jump();
     private readonly InputCadence _tabs = new(InputTiming.TabInterval);
+    private readonly InputCadence _repeatTab = new(InputTiming.TabRetry);
+    private (SkillGameSession Session, Guid Candidate)? _lastTab;
     private readonly InputCadence _panels = new(InputTiming.PanelInterval);
 
     private Task<Wow.Core.Common.OperationResult> PressPanelAsync(string key, CancellationToken token)
@@ -59,13 +72,16 @@ internal sealed partial class DmaHuntSession(WowSkillSnapshotProvider snapshots,
         return input.PressKeyAsync(key, Tap, token);
     }
 
-    public async Task<HuntWorld> ReadWorldAsync(CancellationToken token)
-        => await ReadWorldAsync(token, moving: false).ConfigureAwait(false);
+    public async Task<HuntWorld> ReadWorldAsync(CancellationToken token) =>
+        await ApplyWorldAsync(await snapshots.ReadHuntWorldPublicationAsync(token, includePlayers,
+            _movementDepth > 0 ? (_cameraSession, WorldGeneration) : null).ConfigureAwait(false),
+            moving: false).ConfigureAwait(false);
 
-    private async Task<HuntWorld> ReadWorldAsync(CancellationToken token, bool moving)
+    private async Task<HuntWorld> ApplyWorldAsync(PublishedWowSnapshot<HuntWorld> publication, bool moving)
     {
-        var publication = await snapshots.ReadHuntWorldPublicationAsync(token, includePlayers).ConfigureAwait(false);
         var world = publication.Value;
+        if (_cameraRetryAfter is { } pending && pending.Stamp.Generation != publication.Stamp.Generation)
+            _cameraRetryAfter = null;
         if (_cameraSession != world.Session)
         {
             await ReleaseCameraAsync().ConfigureAwait(false);
@@ -104,7 +120,7 @@ internal sealed partial class DmaHuntSession(WowSkillSnapshotProvider snapshots,
     }
     public async Task<HuntMonsters> ReadMonstersAsync(CancellationToken token)
     {
-        var publication = await snapshots.ReadHuntMonsterPublicationAsync(token).ConfigureAwait(false);
+        var publication = await snapshots.ReadHuntMonsterPublicationAsync(token, sharePlan: true).ConfigureAwait(false);
         stall?.Progress.ObservePublication(true, publication.Stamp.Generation, publication.Stamp.Version);
         Training?.Survey(publication.Value);
         return publication.Value;
@@ -146,12 +162,13 @@ internal sealed partial class DmaHuntSession(WowSkillSnapshotProvider snapshots,
         bool opening = false, bool melee = false, CombatPreferences style = default,
         Func<SkillCombatFrame, bool>? confirmCast = null)
     {
+        if (spellId == 2764 && _movementDepth != 0) return null;
         bool acknowledged = false;
         var dispatched = await snapshots.TryCastWithFeedbackAsync(expected, spellId, publication =>
         {
             acknowledged = true;
             if (stall is not null) RecordSkillInput(publication, spellId);
-        }, token, opening, melee, style, confirmCast).ConfigureAwait(false);
+        }, token, opening, melee, style, confirmCast, _walkingCast).ConfigureAwait(false);
         LastCastAcknowledged = dispatched is null ? null : acknowledged;
         return dispatched;
     }
@@ -182,7 +199,11 @@ internal sealed partial class DmaHuntSession(WowSkillSnapshotProvider snapshots,
                 onSelectionBlocked, token).ConfigureAwait(false);
         if (action == HuntInput.SelectEnemyTab && _snap?.Hybrid != true) return false;
         if (action is HuntInput.SelectEnemy or HuntInput.SelectEnemyTab)
-            await _tabs.WaitAsync(token).ConfigureAwait(false);
+        {
+            var sameCandidate = candidate != Guid.Empty && _lastTab == (expected.Session, candidate);
+            var retry = sameCandidate && !requireAttacker && petEnemy == Guid.Empty && !expected.Target.Defending;
+            await (retry ? _repeatTab : _tabs).WaitAsync(token).ConfigureAwait(false);
+        }
         return await snapshots.TryHuntInputAsync(expected, (now, cancellation) => action switch
         {
             HuntInput.SelectEnemyTab => DispatchHybridTabAsync(now, cancellation),
@@ -204,6 +225,8 @@ internal sealed partial class DmaHuntSession(WowSkillSnapshotProvider snapshots,
         var started = Stopwatch.GetTimestamp();
         _tabs.MarkPress();
         var result = await input.PressKeyAsync(HuntWorld.SelectEnemyKey, InputTiming.Tab(), token).ConfigureAwait(false);
+        _lastTab = (expected.Session, candidate);
+        _repeatTab.MarkPress();
         snapshots.LogSelectionInput(expected, candidate, "keyboard", result.Success ? "acknowledged" : "failed",
             error: result.Error, inputDevice: input.GetType().Name, elapsedMs: Stopwatch.GetElapsedTime(started).TotalMilliseconds);
         return result.Success;
@@ -280,6 +303,16 @@ internal sealed partial class DmaHuntSession(WowSkillSnapshotProvider snapshots,
         }, token, CanDispatch, verifyPetLevel: true, verifyPetMana: revive).ConfigureAwait(false);
     }
 
+    public async Task<bool> PrepareMovementPlanAsync(HuntWorld frame, CancellationToken token)
+    {
+        if (!await RetryMovementPanelsAsync(frame, token).ConfigureAwait(false)) return false;
+        if (_cameraRetryAfter is not { } prior) return true;
+        // Replanning cannot recover a stalled camera. Only probe after local retries failed.
+        // Retain the boundary until the first post-recovery walking pose is also fresh.
+        return await snapshots.ReadHuntCameraAsync(frame.Session, prior, SafetyPollMs, token)
+            .ConfigureAwait(false) is not null;
+    }
+
     public async Task<HuntMove> MoveAsync(HuntWorld expected, RouteExecutionRequest request,
         Func<HuntWorld, CancellationToken, Task<bool>> keepMoving, CancellationToken token)
         => await RunMovementAsync("move", expected, keepMoving, async (follower, cancellation) =>
@@ -324,7 +357,7 @@ internal sealed partial class DmaHuntSession(WowSkillSnapshotProvider snapshots,
             else
                 await follower.ExecuteAsync(request, cancellation).ConfigureAwait(false);
             return HuntMove.Arrived;
-        }, token).ConfigureAwait(false);
+        }, token, request.CombatYawTolerance).ConfigureAwait(false);
 
     public bool IsDirectMovementClear(RoutePosition position, HuntRoutePoint target)
     {
@@ -355,22 +388,55 @@ internal sealed partial class DmaHuntSession(WowSkillSnapshotProvider snapshots,
                 ? HuntMove.Arrived : HuntMove.Interrupted, token);
 
     private async Task<HuntMove> RunMovementAsync(string action, HuntWorld expected, Func<HuntWorld, CancellationToken, Task<bool>> keepMoving,
-        Func<RouteFollower, CancellationToken, Task<HuntMove>> move, CancellationToken token)
+        Func<RouteFollower, CancellationToken, Task<HuntMove>> move, CancellationToken token, double? walkingTolerance = null)
     {
         if (!snapshots.CanStartMovement ||
             !await ClearActionPanelsAsync(expected.Session, token, action).ConfigureAwait(false))
             return HuntMove.Interrupted;
         RouteFollower? follower = null;
         CameraFeedbackBoundary? lastPose = null;
+        RouteFollowPose? lastPosition = null;
+        var world = expected;
+        var checkedRightDown = false;
+        var initialized = false;
+        var checkedForward = false;
+        var generation = WorldGeneration;
+        var phase = 0;
+        using var refresh = new SemaphoreSlim(0, 1);
+        var checks = Channel.CreateBounded<(int Phase, PublishedWowSnapshot<HuntWorld> World)>(new BoundedChannelOptions(1)
+            { SingleReader = true, SingleWriter = true, FullMode = BoundedChannelFullMode.DropOldest });
+        using var monitoring = CancellationTokenSource.CreateLinkedTokenSource(token);
+        using var movement = CancellationTokenSource.CreateLinkedTokenSource(token);
+        var interrupted = new TaskCompletionSource<HuntMove>(TaskCreationOptions.RunContinuationsAsynchronously);
+        Task players = Task.CompletedTask;
+        Task safety = Task.CompletedTask;
+        Task<PublishedWowSnapshot<HuntMonsters>?>? survey = null;
+        var previousPoll = _pollTravel;
+        long lastSurveyAt = 0;
+        long scanStarted = 0;
+        long deliveredAtVersion = -1;
+        HuntMonsters? delivered = null;
+        _pollTravel = PollAsync;
+        var previousCast = _walkingCast;
+        _walkingCast = null;
         ResetMovementFeedback();
         _movementDepth++;
         try
         {
+            safety = MonitorSafetyAsync(monitoring.Token);
             follower = new RouteFollower(ReadMovementPoseAsync, input, movementProgress, dragOptions: _dragOptions,
-                cameraInput: _cameraInput, logger: logger, onCameraInput: stall is null ? null : RecordCameraInput,
+                cameraInput: _cameraInput, logger: logger, onCameraInput: RecordCameraInput,
                 onRouteTurn: stall is null ? null : ObserveRouteTurn,
-                randomJump: actions is not null && expected.Life == HuntLife.Alive ? JumpAsync : null, actions: actions);
-            return await move(follower, token).ConfigureAwait(false);
+                randomJump: actions is not null && expected.Life == HuntLife.Alive ? JumpAsync : null, actions: actions,
+                readTurnFeedback: ReadTurnFeedbackAsync, checkSafety: CheckDuringInputAsync);
+            var result = await move(follower, movement.Token).ConfigureAwait(false);
+            movement.Token.ThrowIfCancellationRequested();
+            return result;
+        }
+        catch (OperationCanceledException) when (!token.IsCancellationRequested && interrupted.Task.IsCompletedSuccessfully)
+        {
+            await ReleaseCameraAsync().ConfigureAwait(false);
+            return await interrupted.Task.ConfigureAwait(false);
         }
         catch (CameraFeedbackTimeoutException)
         {
@@ -381,12 +447,13 @@ internal sealed partial class DmaHuntSession(WowSkillSnapshotProvider snapshots,
         }
         catch (RouteHazardException)
         {
+            await ReleaseCameraAsync().ConfigureAwait(false);
             logger?.Info("hunt.navigation.hazard_interrupted");
             return HuntMove.Interrupted;
         }
         catch (MoveStopped stop)
         {
-            if (stop.Result == HuntMove.Died) await ReleaseCameraAsync().ConfigureAwait(false);
+            if (stop.ReleaseCamera) await ReleaseCameraAsync().ConfigureAwait(false);
             return stop.Result;
         }
         catch (Exception error)
@@ -401,7 +468,54 @@ internal sealed partial class DmaHuntSession(WowSkillSnapshotProvider snapshots,
                 ObserveStall(_movementEvidence, progressed: false);
             throw;
         }
-        finally { _movementDepth--; stall?.Progress.EndRoute(); ResetMovementFeedback(); }
+        finally
+        {
+            _pollTravel = previousPoll;
+            _movementDepth--;
+            _walkingCast = previousCast;
+            stall?.Progress.EndRoute();
+            ResetMovementFeedback();
+            monitoring.Cancel();
+            if (survey is not null)
+                await ((Task)survey).ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
+            try { await Task.WhenAll(safety, players).ConfigureAwait(false); }
+            catch (OperationCanceledException) when (monitoring.IsCancellationRequested) { }
+        }
+
+        async ValueTask<(bool Pending, HuntMonsters? Survey)> PollAsync(CancellationToken ct)
+        {
+            ct.ThrowIfCancellationRequested();
+            // One scan per walk at a time. Never advance the obstacle version on a pending scan.
+            if (deliveredAtVersion == LastWorldVersion) return (false, delivered);
+            if (scanStarted == 0 && snapshots.DepartureSurvey(expected.Session, generation, LastWorldVersion) is { } seed)
+            {
+                lastSurveyAt = scanStarted = seed.At;
+                deliveredAtVersion = LastWorldVersion;
+                delivered = seed.Publication.Value;
+                return (false, delivered);
+            }
+            if (survey is null)
+            {
+                if (scanStarted != 0 && Stopwatch.GetElapsedTime(scanStarted) < HuntController.MovingScanInterval)
+                    return (true, null);
+                scanStarted = Stopwatch.GetTimestamp();
+                survey = snapshots.ReadTravelSurveyAsync(expected.Session, monitoring.Token);
+            }
+            if (!survey.IsCompleted && lastSurveyAt != 0 &&
+                Stopwatch.GetElapsedTime(lastSurveyAt).TotalMilliseconds < 1500)
+                return (true, null);
+            // Before departure or after the safety horizon we must verify the ground again.
+            var result = await survey.WaitAsync(ct).ConfigureAwait(false);
+            survey = null;
+            if (result is null || result.Stamp.Generation != generation || result.Value.Session != expected.Session)
+                return (false, null);
+            lastSurveyAt = Stopwatch.GetTimestamp();
+            deliveredAtVersion = LastWorldVersion;
+            delivered = result.Value;
+            stall?.Progress.ObservePublication(true, result.Stamp.Generation, result.Stamp.Version);
+            Training?.Survey(result.Value);
+            return (false, result.Value);
+        }
 
         async Task JumpAsync(HuntRoutePoint target, double reach, CancellationToken cancellation)
         {
@@ -412,36 +526,154 @@ internal sealed partial class DmaHuntSession(WowSkillSnapshotProvider snapshots,
                 logger?.Info("hunt.navigation.random_jump_sent");
         }
 
+        async Task MonitorSafetyAsync(CancellationToken ct)
+        {
+            try
+            {
+                while (true)
+                {
+                    var sampledPhase = Volatile.Read(ref phase);
+                    var publication = await snapshots.ReadHuntWorldPublicationAsync(ct, includePlayers, (expected.Session, generation))
+                        .ConfigureAwait(false);
+                    var next = publication.Value;
+                    if (generation == Guid.Empty) generation = publication.Stamp.Generation;
+                    if (next.Session != expected.Session || generation != publication.Stamp.Generation || next.Life != expected.Life)
+                    {
+                        var died = next.Session.Player == expected.Session.Player &&
+                            next.Session.ProcessId == expected.Session.ProcessId && next.Session.Module == expected.Session.Module &&
+                            expected.Life == HuntLife.Alive && next.Life != HuntLife.Alive;
+                        interrupted.TrySetResult(died ? HuntMove.Died : HuntMove.Interrupted);
+                        movement.Cancel();
+                        return;
+                    }
+                    checks.Writer.TryWrite((sampledPhase, publication));
+                    await refresh.WaitAsync(SafetyPollMs, ct).ConfigureAwait(false);
+                }
+            }
+            catch (OperationCanceledException) when (ct.IsCancellationRequested) { }
+            catch
+            {
+                movement.Cancel();
+                throw;
+            }
+            finally { checks.Writer.TryComplete(); }
+        }
+
+        // Death and identity changes cancel the follower directly. The route guard
+        // mutates waypoints, so consume its input serially even within a long drag.
+        ValueTask CheckDuringInputAsync(CancellationToken cancellation) =>
+            CheckSafetyAsync(false, cancellation);
+
+        async ValueTask CheckSafetyAsync(bool walking, CancellationToken cancellation)
+        {
+            cancellation.ThrowIfCancellationRequested();
+            var transition = _cameraInput.RightDown && !checkedRightDown || walking && !checkedForward;
+            var required = !initialized || transition;
+            checkedForward = walking || checkedForward && follower is { HasForwardInput: true };
+            checkedRightDown = _cameraInput.RightDown;
+            if (transition && initialized)
+            {
+                // Never authorize the first drag or walking cast with a pre-input sample.
+                Interlocked.Increment(ref phase);
+                if (refresh.CurrentCount == 0) refresh.Release();
+            }
+            PublishedWowSnapshot<HuntWorld> publication;
+            do
+            {
+                if (!checks.Reader.TryRead(out var sample))
+                {
+                    if (!required) return;
+                    if (!await checks.Reader.WaitToReadAsync(cancellation).ConfigureAwait(false))
+                        cancellation.ThrowIfCancellationRequested();
+                    continue;
+                }
+                if (sample.Phase != phase || WorldGeneration == sample.World.Stamp.Generation &&
+                    sample.World.Stamp.Version < LastWorldVersion) continue;
+                publication = sample.World;
+                break;
+            } while (true);
+            if (!initialized && includePlayers && expected.Life == HuntLife.Alive)
+                players = snapshots.RefreshMovementPlayersAsync(expected.Session, monitoring.Token);
+            initialized = true;
+            world = await ApplyWorldAsync(publication, walking).ConfigureAwait(false);
+            var frame = world;
+            if (walking && lastPosition is not null && lastPose is { } boundary && walkingTolerance is { } tolerance)
+            {
+                frame = world with { ForwardYaw = lastPosition.Camera.Yaw };
+                _walkingCast = new(boundary, tolerance);
+            }
+            try
+            {
+                if (!await keepMoving(frame, cancellation).ConfigureAwait(false))
+                    throw new MoveStopped(HuntMove.Interrupted, releaseCamera: !walking);
+            }
+            finally { _walkingCast = null; }
+        }
+
+        // A stalled pose or camera must not prevent a completed safety check from stopping movement.
+        async Task<T> ReadGuardedAsync<T>(Func<CancellationToken, Task<T>> sample, bool walking, CancellationToken cancellation)
+        {
+            if (!walking || !initialized) await CheckSafetyAsync(false, cancellation).ConfigureAwait(false);
+            using var read = CancellationTokenSource.CreateLinkedTokenSource(cancellation);
+            var pending = sample(read.Token);
+            try
+            {
+                while (!pending.IsCompleted)
+                {
+                    var ready = checks.Reader.WaitToReadAsync(read.Token).AsTask();
+                    if (await Task.WhenAny(pending, ready).ConfigureAwait(false) == pending) break;
+                    if (!await ready.ConfigureAwait(false)) cancellation.ThrowIfCancellationRequested();
+                    // Let an in-flight pose supply the heading for this guard. Never wait
+                    // on a stuck pose or attach a pre-turn direction to a newer world.
+                    if (walking && !pending.IsCompleted)
+                        await Task.WhenAny(pending, Task.Delay(20, read.Token)).ConfigureAwait(false);
+                    if (!pending.IsCompleted) await CheckSafetyAsync(false, cancellation).ConfigureAwait(false);
+                }
+                return await pending.ConfigureAwait(false);
+            }
+            finally
+            {
+                read.Cancel();
+                if (!pending.IsCompleted)
+                    await ((Task)pending).ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
+            }
+        }
+
+        async Task<RouteFollowPose> ReadTurnFeedbackAsync(CancellationToken cancellation)
+        {
+            if (lastPosition is null || lastPose is not { } prior)
+                return await ReadMovementPoseAsync(cancellation).ConfigureAwait(false);
+            var (camera, stamp) = await ReadGuardedAsync(ct => snapshots.ReadHuntCameraAsync(expected.Session, prior,
+                _dragOptions.AngleChangeTimeoutMs, ct), false, cancellation).ConfigureAwait(false)
+                ?? throw new CameraFeedbackTimeoutException();
+            lastPose = new(stamp, camera.CapturedAt);
+            lastPosition = lastPosition with { Camera = camera };
+            ObserveCameraFeedback(world, camera, stamp, false);
+            await CheckSafetyAsync(false, cancellation).ConfigureAwait(false);
+            return lastPosition;
+        }
+
         async Task<RouteFollowPose> ReadMovementPoseAsync(CancellationToken cancellation)
         {
             var walking = follower is { HasForwardInput: true };
-            var world = await ReadWorldAsync(cancellation, walking).ConfigureAwait(false);
-            if (world.Session.Player == expected.Session.Player &&
-                world.Session.ProcessId == expected.Session.ProcessId && world.Session.Module == expected.Session.Module &&
-                expected.Life == HuntLife.Alive && world.Life != HuntLife.Alive)
-                throw new MoveStopped(HuntMove.Died);
-            if (world.Session != expected.Session) throw new MoveStopped(HuntMove.Interrupted);
-            if (world.Life != expected.Life || !walking && !await keepMoving(world, cancellation).ConfigureAwait(false))
-                throw new MoveStopped(HuntMove.Interrupted);
-
             var feedback = _cameraRetryAfter ?? (_cameraFeedback is { } sent
                 ? new CameraFeedbackBoundary(sent.Boundary, sent.Camera.CapturedAt) : (CameraFeedbackBoundary?)null);
-            var (scope, pose, stamp) = await snapshots.ReadHuntPosePublicationAsync(
-                feedback, _dragOptions.AngleChangeTimeoutMs, cancellation).ConfigureAwait(false)
+            var (scope, pose, stamp) = await ReadGuardedAsync(ct => snapshots.ReadHuntPosePublicationAsync(
+                feedback, _dragOptions.AngleChangeTimeoutMs, ct), walking, cancellation).ConfigureAwait(false)
                 ?? throw new CameraFeedbackTimeoutException();
             lastPose = new(stamp, pose.Camera.CapturedAt);
             _cameraRetryAfter = null;
-            if (scope != expected.Session)
+            if (scope != expected.Session || stamp.Generation != generation)
             {
                 await ReleaseCameraAsync().ConfigureAwait(false);
                 throw new MoveStopped(HuntMove.Interrupted);
             }
             if (pose.IsDead && expected.Life == HuntLife.Alive) throw new MoveStopped(HuntMove.Died);
-            if (walking && !await keepMoving(world with { ForwardYaw = pose.Camera.Yaw }, cancellation).ConfigureAwait(false))
-                throw new MoveStopped(HuntMove.Interrupted);
-            if (stall is not null) ObserveCameraFeedback(world, pose.Camera, stamp, walking);
+            lastPosition = expected.Life == HuntLife.Ghost ? pose with { IsDead = false } : pose;
+            ObserveCameraFeedback(world, pose.Camera, stamp, walking);
+            await CheckSafetyAsync(walking && follower is { HasForwardInput: true }, cancellation).ConfigureAwait(false);
             // Ghost movement is allowed only while the official world state matches the original ghost.
-            return expected.Life == HuntLife.Ghost ? pose with { IsDead = false } : pose;
+            return lastPosition;
         }
     }
 
@@ -528,8 +760,9 @@ internal sealed partial class DmaHuntSession(WowSkillSnapshotProvider snapshots,
 
     private sealed class RecoveryButtonChanged : Exception;
 
-    private sealed class MoveStopped(HuntMove result) : Exception
+    private sealed class MoveStopped(HuntMove result, bool releaseCamera = true) : Exception
     {
+        public bool ReleaseCamera { get; } = releaseCamera;
         internal HuntMove Result { get; } = result;
     }
 }

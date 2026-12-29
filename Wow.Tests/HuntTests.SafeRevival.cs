@@ -162,6 +162,12 @@ internal static partial class HuntTests
 
     internal static async Task SafeRevivalUsesCustomDistancesAsync()
     {
+        using var disabled = new SafeRevivalScene(Start, buttonVisible: true,
+            ReadAvoidance(Settings, """{"reviveAvoidance":false}"""));
+        disabled.ObserveMonsters([EliteAt(new(1, 0, 0))]);
+        await disabled.TickAsync();
+        Check(disabled.Clicks.SequenceEqual([Start]), "关闭落点避让时允许在精英附近点击复活。");
+
         var settings = ReadAvoidance(Settings, """{"reviveEliteRadius":20,"reviveAggressiveRadius":32}""");
         using var scene = new SafeRevivalScene(Start, buttonVisible: false, settings);
         var elite = EliteAt(new(30, 0, 0));

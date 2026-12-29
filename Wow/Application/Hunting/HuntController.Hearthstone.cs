@@ -32,11 +32,11 @@ internal sealed partial class HuntController
     }
 
     private async Task<bool> TryStartHearthstoneAsync(HuntWorld frame, bool needsRepair, bool bagsFull,
-        HuntRoutePoint resume, CancellationToken token)
+        HuntRoutePoint resume, CancellationToken token, bool forCityBuff = false)
     {
         var city = settings.Maintenance.City;
         if (city is not null && !settings.Maintenance.UseCityHearthstone) return false;
-        if (!needsRepair && !(city is not null && bagsFull))
+        if (!needsRepair && !(city is not null && (bagsFull || forCityBuff)))
         {
             ResetHearthstone();
             return false;

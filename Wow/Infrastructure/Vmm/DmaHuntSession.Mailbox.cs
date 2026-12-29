@@ -7,6 +7,39 @@ using Wow.Core.Paths;
 
 namespace Wow.Infrastructure.Vmm;
 
+#if WOW_LOCAL_AUCTION
+internal sealed class ScanMailCollection
+{
+    private long? emptySince;
+    private long? clickedAt;
+    private MailboxWindow? submitted;
+
+    internal void Submitted(MailboxWindow window)
+    {
+        submitted = window;
+        emptySince = null;
+    }
+
+    internal (bool Click, bool Done) Step(MailboxWindow ui, long now)
+    {
+        if (submitted is not null && !WowSkillSnapshotProvider.SameMailbox(submitted, ui))
+        {
+            submitted = null;
+            clickedAt = null;
+            emptySince = null;
+        }
+        var ready = ui.Open && !ui.Blocked && !ui.Button(MailboxControl.OpenAll).IsEmpty;
+        if (!ready || ui.InboxEmpty != true) emptySince = null;
+        if (!ready) return default;
+        if (submitted is not null && ui.InboxEmpty == true)
+            return (false, now - (emptySince ??= now) >= 3000);
+        if ((submitted is not null && ui.InboxEmpty is null) || (clickedAt is long last && now - last < 3000)) return default;
+        clickedAt = now;
+        return (true, false);
+    }
+}
+#endif
+
 internal sealed partial class DmaHuntSession : IAuctionMailboxSession
 {
     internal static TimeSpan MailCollectionLimit(bool submittedOrCollecting) =>
@@ -15,10 +48,26 @@ internal sealed partial class DmaHuntSession : IAuctionMailboxSession
     internal static RouteExecutionRequest MailboxWalk(CoordinateRoute route) =>
         route.ToWalkRequest() with { ReachDistance = 1.15m, SmoothGround = null };
 
-    public async Task VisitMailboxAsync(HuntWorld expected, CleanupNpcBinding auctioneer, IHuntNavigation navigation,
-        Func<CancellationToken, Task<bool>> keepGoing, CancellationToken cancellationToken, uint? fixedEntry = null)
+    public Task VisitMailboxAsync(HuntWorld expected, CleanupNpcBinding auctioneer, IHuntNavigation navigation,
+        Func<CancellationToken, Task<bool>> keepGoing, CancellationToken cancellationToken, uint? fixedEntry = null) =>
+        VisitMailboxCoreAsync(expected, auctioneer, navigation, keepGoing, cancellationToken, fixedEntry, null, null);
+
+#if WOW_LOCAL_AUCTION
+    internal Task DrainScanMailboxAsync(HuntWorld expected, AuctionMailboxBinding binding, IHuntNavigation navigation,
+        IProgress<string> progress, CancellationToken token)
     {
-        await ClosePanelAsync(cancellationToken).ConfigureAwait(false);
+        if (binding.MapId != expected.Session.Map || binding.EntryId == 0)
+            throw new InvalidOperationException("请绑定当前地图的邮箱。");
+        return VisitMailboxCoreAsync(expected, null, navigation, _ => Task.FromResult(true), token,
+            binding.EntryId, binding.Position, progress);
+    }
+#endif
+
+    private async Task VisitMailboxCoreAsync(HuntWorld expected, CleanupNpcBinding? auctioneer, IHuntNavigation navigation,
+        Func<CancellationToken, Task<bool>> keepGoing, CancellationToken cancellationToken, uint? fixedEntry,
+        HuntRoutePoint? boundPosition, IProgress<string>? progress)
+    {
+        if (boundPosition is null) await ClosePanelAsync(cancellationToken).ConfigureAwait(false);
         var fixedBox = fixedEntry switch
         {
             StormwindMaintenance.MailEntry => StormwindMaintenance.Mail,
@@ -26,16 +75,129 @@ internal sealed partial class DmaHuntSession : IAuctionMailboxSession
             IronforgeMaintenance.MailEntry => IronforgeMaintenance.Mail,
             _ => (HuntRoutePoint?)null
         };
-        if (auctioneer.Position is not { } anchor || auctioneer.MapId != expected.Session.Map) return;
+        if ((boundPosition ?? auctioneer?.Position) is not { } anchor ||
+            auctioneer is not null && auctioneer.MapId != expected.Session.Map) return;
         using var visit = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         var started = Environment.TickCount64;
         var phase = "scan";
-        visit.CancelAfter(MailVisitLimit);
+        if (boundPosition is null) visit.CancelAfter(MailVisitLimit);
         var token = visit.Token;
         MailboxObject? chosen = null;
         MailboxWindow? opened = null;
         var openDispatched = false;
         var result = "mailbox_unavailable";
+#if WOW_LOCAL_AUCTION
+        if (boundPosition is not null)
+        {
+            var state = new ScanMailCollection();
+            var attempts = 0;
+            var submissions = 0;
+            var approaching = false;
+            string? last = null;
+            async Task OpenBoundAsync()
+            {
+                Report("正在查找绑定邮箱");
+                var survey = await snapshots.ReadMailboxesAsync(expected.Session, token).ConfigureAwait(false);
+                chosen = survey?.Objects.Where(box => box.EntryId == fixedEntry &&
+                    PathRecordingBuffer.Distance(box.Position, anchor) <= 2)
+                    .MinBy(box => PathRecordingBuffer.Distance(box.Position, anchor));
+                if (chosen is null) Report("等待绑定的邮箱出现");
+                else
+                {
+                    var current = await ReadWorldAsync(token).ConfigureAwait(false);
+                    if (CanContinue(current) && await ApproachAsync(current, chosen.Position).ConfigureAwait(false))
+                    {
+                        Report("正在打开绑定邮箱，等待收件箱显示");
+                        await OpenAsync(chosen, ++attempts).ConfigureAwait(false);
+                        if (openDispatched) approaching = false;
+                    }
+                }
+                await Task.Delay(750, token).ConfigureAwait(false);
+            }
+
+            void Report(string message)
+            {
+                if (message == last) return;
+                progress?.Report(message);
+                last = message;
+            }
+            while (true)
+            {
+                token.ThrowIfCancellationRequested();
+                try
+                {
+                    var frame = await ReadWorldAsync(token).ConfigureAwait(false);
+                    if (frame.Session != expected.Session || frame.Life != HuntLife.Alive)
+                        throw new InvalidOperationException("角色状态或会话已变化，停止收件。");
+                    if (!CanContinue(frame))
+                    {
+                        state = new ScanMailCollection();
+                        Report("等待角色脱离战斗或结束飞行后继续收件");
+                        await Task.Delay(1000, token).ConfigureAwait(false);
+                        continue;
+                    }
+                    // A distant mailbox does not need a loaded MailFrame to start travel.
+                    if (PathRecordingBuffer.Distance(frame.Position.Point, anchor) > MailboxObject.Reach)
+                    {
+                        approaching = true;
+                        state = new ScanMailCollection();
+                        Report("正在前往绑定邮箱");
+                        if (!await ApproachAsync(frame, anchor, face: false).ConfigureAwait(false))
+                        {
+                            Report("尚未到达绑定邮箱，正在重新寻路");
+                            await Task.Delay(1500, token).ConfigureAwait(false);
+                            continue;
+                        }
+                    }
+                    if (approaching)
+                    {
+                        await OpenBoundAsync().ConfigureAwait(false);
+                        continue;
+                    }
+                    if (last is null) Report("正在核对当前邮箱窗口");
+                    var ui = await snapshots.ReadMailboxWindowAsync(expected.Session, token).ConfigureAwait(false)
+                        ?? throw new InvalidOperationException("收件期间会话已变化。");
+                    var action = state.Step(ui, Environment.TickCount64);
+                    if (ui.Blocked) Report("邮箱被遮挡，等待处理弹窗后继续收件");
+                    else if (!ui.Open)
+                    {
+                        await OpenBoundAsync().ConfigureAwait(false);
+                        continue;
+                    }
+                    else if (action.Done)
+                    {
+                        Log("mailbox.scan_empty", ("submissions", submissions));
+                        if (await CloseAsync(ui, token).ConfigureAwait(false)) return;
+                        var current = await snapshots.ReadMailboxWindowAsync(expected.Session, token).ConfigureAwait(false);
+                        if (current is { Open: false }) return;
+                    }
+                    else if (action.Click)
+                    {
+                        Report(submissions == 0 ? "正在点击全部获取" : $"仍有邮件，正在重试收件（第 {submissions + 1} 次）");
+                        if (await ClickAsync(ui, MailboxControl.OpenAll, token).ConfigureAwait(false) is not null)
+                        {
+                            state.Submitted(ui);
+                            Log("mailbox.collect_submitted", ("attempt", ++submissions));
+                        }
+                        else Report("全部获取未点击成功，正在重试");
+                    }
+                    else if (ui.Collecting) Report("正在收件，等待全部领完");
+                    else if (ui.InboxEmpty == true && submissions > 0) Report("正在确认邮箱已清空");
+                    else if (ui.Loading) Report("等待加载邮件");
+                    else if (ui.InboxEmpty is null) Report("等待收件箱就绪，请确认处于收件箱页面");
+                    await Task.Delay(300, token).ConfigureAwait(false);
+                }
+                catch (Exception error) when (!token.IsCancellationRequested &&
+                    error is TimeoutException or IOException or OperationCanceledException or RouteWalkBlockedException)
+                {
+                    state = new ScanMailCollection();
+                    Report("收件中断，正在重新核对邮箱");
+                    Log("mailbox.scan_retry", ("reason", error.Message));
+                    await Task.Delay(1500, token).ConfigureAwait(false);
+                }
+            }
+        }
+#endif
         try
         {
             for (var attempt = 1; attempt <= 3; attempt++)
@@ -61,7 +223,7 @@ internal sealed partial class DmaHuntSession : IAuctionMailboxSession
                     phase = "approach";
                     frame = await ReadWorldAsync(token).ConfigureAwait(false);
                     if (!CanContinue(frame)) throw new InvalidOperationException("邮箱行程期间角色状态已变化。");
-                    if (!await ApproachAsync(frame, box).ConfigureAwait(false)) continue;
+                    if (!await ApproachAsync(frame, box.Position).ConfigureAwait(false)) continue;
                     opened = await OpenAsync(box, attempt).ConfigureAwait(false);
                     if (opened is not null) break;
                 }
@@ -105,20 +267,20 @@ internal sealed partial class DmaHuntSession : IAuctionMailboxSession
             current.Life == HuntLife.Alive && current.OnTaxi == false &&
             current.Target is not { Defending: true, Health: > 0 };
 
-        async Task<bool> ApproachAsync(HuntWorld frame, MailboxObject box)
+        async Task<bool> ApproachAsync(HuntWorld frame, HuntRoutePoint destination, bool face = true)
         {
-            var distance = PathRecordingBuffer.Distance(frame.Position.Point, box.Position);
+            var distance = PathRecordingBuffer.Distance(frame.Position.Point, destination);
             if (distance > 3)
             {
-                var route = navigation.PlanTravelLeg(frame.Position, box.Position, 2.8, token);
+                var route = navigation.PlanTravelLeg(frame.Position, destination, 2.8, token);
                 if (route is not { Waypoints.Count: > 0 } ||
-                    PathRecordingBuffer.Distance(route.Waypoints[^1], box.Position) > 2.8)
+                    PathRecordingBuffer.Distance(route.Waypoints[^1], destination) > 2.8)
                 {
                     Log("mailbox.route_unavailable", ("distance", distance));
                     return false;
                 }
                 Log("mailbox.travel", ("waypoints", route.Waypoints.Count), ("length", route.Length),
-                    ("position", box.Position), ("landing", route.Waypoints[^1]));
+                    ("position", destination), ("landing", route.Waypoints[^1]));
                 var moved = HuntMove.Blocked;
                 try
                 {
@@ -132,11 +294,12 @@ internal sealed partial class DmaHuntSession : IAuctionMailboxSession
                 if (moved is HuntMove.Died or HuntMove.Interrupted) return false;
                 frame = await ReadWorldAsync(token).ConfigureAwait(false);
             }
-            var range = PathRecordingBuffer.Distance(frame.Position.Point, box.Position);
+            var range = PathRecordingBuffer.Distance(frame.Position.Point, destination);
             Log("mailbox.approach", ("distance", range), ("position", frame.Position.Point));
             if (!CanContinue(frame) || range > MailboxObject.Reach)
                 return false;
-            var faced = await FaceAsync(frame, box.Position, SafeAsync, token, precise: true).ConfigureAwait(false);
+            if (!face) return true;
+            var faced = await FaceAsync(frame, destination, SafeAsync, token, precise: true).ConfigureAwait(false);
             await ReleaseCameraAsync().ConfigureAwait(false);
             return faced == HuntMove.Arrived;
         }
@@ -238,6 +401,7 @@ internal sealed partial class DmaHuntSession : IAuctionMailboxSession
                     if (current is null || current.Blocked) return false;
                     if (!current.Open) return true;
                     if (window is not null && !WowSkillSnapshotProvider.SameMailbox(window, current)) return false;
+                    if (boundPosition is not null && current.InboxEmpty != true) return false;
                     var stamp = await ClickAsync(current, MailboxControl.Close, close.Token).ConfigureAwait(false);
                     if (stamp is null) continue;
                     var result = await WaitAsync(stamp, ui => !ui.Open, close.Token).ConfigureAwait(false);
@@ -273,28 +437,34 @@ internal sealed partial class DmaHuntSession : IAuctionMailboxSession
                     ?? throw new InvalidOperationException("邮箱光标会话已变化。"), movementMode: pointMouseMovement, logger: logger, context: "mailbox");
             try { await mouse.MoveAsync(center, cancellation, arrivalTolerance: 3, targetSize: bounds.Size).ConfigureAwait(false); }
             catch (MouseMovementTimeoutException) { return null; }
-            return await snapshots.TryClickMailboxAsync(window, control, async ct =>
+            var acknowledged = false;
+            var sent = await snapshots.TryClickMailboxAsync(window, control, async ct =>
             {
                 try
                 {
                     var down = await input.MouseDownAsync(InputMouseButton.Left, ct).ConfigureAwait(false);
                     Log("mailbox.button_sent", ("button", control.ToString()), ("acknowledged", down.Success));
+                    acknowledged = down.Success;
                     if (down.Success) await Task.Delay(MouseHold, ct).ConfigureAwait(false);
                 }
                 finally
                 {
                     using var release = new CancellationTokenSource(TimeSpan.FromSeconds(2));
                     if (!(await input.MouseUpAsync(InputMouseButton.Left, release.Token).ConfigureAwait(false)).Success)
+                    {
+                        acknowledged = false;
                         await ReleaseAsync(release.Token).ConfigureAwait(false);
+                    }
                 }
             }, cancellation).ConfigureAwait(false);
+            return boundPosition is not null && !acknowledged ? null : sent;
         }
 
         void Log(string message, params (string Key, object? Value)[] extra)
         {
             if (logger is null) return;
             var fields = extra.ToDictionary(field => field.Key, field => field.Value);
-            fields["entryId"] = auctioneer.EntryId;
+            fields["entryId"] = auctioneer?.EntryId;
             fields["processId"] = expected.Session.ProcessId;
             fields["mapId"] = expected.Session.Map;
             fields["mailboxEntryId"] = chosen?.EntryId;

@@ -44,6 +44,7 @@ internal sealed class BundledNavigationArchive : IWowNavigationArchive
         }
     }
 
+    internal string MapDirectory => _file.DirectoryName!;
     internal string CacheIdentity => CacheKeys.Geometry;
     internal string LegacyCacheIdentity => CacheKeys.Legacy;
 
@@ -127,8 +128,11 @@ internal sealed class BundledNavigationArchive : IWowNavigationArchive
         catch (JsonException error) { throw new InvalidDataException("寻路数据包的地图清单无效。", error); }
     }
 
+    internal int ResourceReads { get; private set; }
+
     public byte[] Read(uint fileId)
     {
+        ResourceReads++;
         var entry = _zip.GetEntry(EntryName(fileId));
         if (entry is null) throw new InvalidDataException($"寻路数据包缺少地图资源 {fileId}。");
         if (entry.Length is < 1 or > CascArchive.MaximumResourceSize)

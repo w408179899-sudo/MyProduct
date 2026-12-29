@@ -143,15 +143,15 @@ internal sealed partial class HuntController
             if (now - _combatSurveyAt <= TimeSpan.FromSeconds(2)) return _lastCombatHazards;
             // A held publication must not keep a stale patrol projection alive.
             return HuntMonsterObstacles.From(survey.Units.Where(u => u.Id != enemy).ToArray(),
-                frame.PlayerLevel, IsFreeHunt, _monsterAvoidance);
+                frame.PlayerLevel, IsFreeHunt, _combatAvoidance);
         }
         _combatSurveyAt = now;
         // The engaged enemy follows the player. Do not let its own circle close every exit.
         var other = survey.Units.Where(u => u.Id != enemy).ToArray();
-        var actual = HuntMonsterObstacles.From(other, frame.PlayerLevel, IsFreeHunt, _monsterAvoidance);
+        var actual = HuntMonsterObstacles.From(other, frame.PlayerLevel, IsFreeHunt, _combatAvoidance);
         _lastCombatSurvey = survey;
         _lastCombatEnemy = enemy;
-        return _lastCombatHazards = _combatPatrol.Observe(frame,other,actual,_monsterAvoidance,
+        return _lastCombatHazards = _combatPatrol.Observe(frame,other,actual,_combatAvoidance,
             now,includeOrdinary:true);
     }
 
@@ -288,7 +288,7 @@ internal sealed partial class HuntController
     {
         var preferred = _preferredExit is { } prior && prior.Until > _clock.GetUtcNow() ? prior.Point : (HuntRoutePoint?)null;
         _preferredExit = null;
-        if (!obstacles.CoversDanger(frame.Position.Point)) return false;
+        if (!ShouldAvoidMonsters(frame) || !obstacles.CoversDanger(frame.Position.Point)) return false;
         var inCombat = following != Guid.Empty || frame.PlayerInCombat == true || _engaged != Guid.Empty;
         if (following == Guid.Empty && (_engaged != Guid.Empty || _nominated != Guid.Empty))
             ResetEngagement();
@@ -596,15 +596,19 @@ internal sealed partial class HuntController
     }
 
     private bool AvoidMonstersDuringMovement(HuntWorld frame, bool ignoreDanger) =>
-        frame.Life == HuntLife.Alive && !_nominatedDefense && !_engagedDefense && (!ignoreDanger || IsFreeHunt);
+        frame.Life == HuntLife.Alive && !_nominatedDefense && !_engagedDefense && (!ignoreDanger || IsFreeHunt) &&
+        (_engaged == Guid.Empty || ShouldAvoidMonsters(frame));
 
     private readonly ElitePatrol _patrol = new();
 
     private HuntMonsterObstacles MonsterObstacles(HuntWorld frame, IReadOnlyList<NearbyMonster> units, bool includeDanger = true)
     {
+        var avoidance = InAvoidanceCombat(frame) ||
+            (_combatAvoidance != _monsterAvoidance && units.Any(unit => frame.IsDefenseTarget(unit)))
+            ? _combatAvoidance : _monsterAvoidance;
         var actual = HuntMonsterObstacles.From(units, frame.PlayerLevel, includeAggressiveGroups: IsFreeHunt,
-            settings: _monsterAvoidance, includeDanger: includeDanger);
-        return includeDanger ? _patrol.Observe(frame, units, actual, _monsterAvoidance, _clock.GetUtcNow()) : actual;
+            settings: avoidance, includeDanger: includeDanger);
+        return includeDanger ? _patrol.Observe(frame, units, actual, avoidance, _clock.GetUtcNow()) : actual;
     }
 
     private async Task<HuntMonsterObstacles?> ReadMovementMonsterObstaclesAsync(HuntWorld frame, CancellationToken token,
@@ -612,7 +616,9 @@ internal sealed partial class HuntController
     {
         if (!AvoidMonstersDuringMovement(frame, ignoreDanger)) return HuntMonsterObstacles.Empty;
         var survey = await game.ReadMonstersInSessionAsync(frame.Session, token).ConfigureAwait(false);
-        return survey?.Session == frame.Session ? MonsterObstacles(frame, survey.Units, includeDanger: !ignoreDanger) : null;
+        if (survey?.Session != frame.Session) return null;
+        var obstacles = MonsterObstacles(frame, survey.Units, includeDanger: !ignoreDanger);
+        return ignoreDanger || OpeningStillSafe(frame, survey.Units, obstacles, approaching: true) ? obstacles : null;
     }
 
     private Func<HuntWorld, CancellationToken, Task<bool>> GuardMovementAgainstMonsterGroups(HuntWorld frame,
@@ -625,7 +631,19 @@ internal sealed partial class HuntController
         return async (next, token) =>
         {
             var now = _clock.GetUtcNow();
-            if (now >= nextScan)
+            if (game is ITravelSurveySource source && !ignoreDanger &&
+                State is HuntState.TravelToStart or HuntState.Explore or HuntState.ReturnHome)
+            {
+                var (pending, survey) = await source.PollTravelSurveyAsync(next, token).ConfigureAwait(false);
+                if (!pending)
+                {
+                    if (survey?.Session != next.Session) return false;
+                    var obstacles = MonsterObstacles(next, survey.Units);
+                    if (!OpeningStillSafe(next, survey.Units, obstacles, approaching: true) ||
+                        !routeClear(next, obstacles)) return false;
+                }
+            }
+            else if (now >= nextScan)
             {
                 nextScan = now + MovingScanInterval;
                 var obstacles = await ReadMovementMonsterObstaclesAsync(next, token, ignoreDanger).ConfigureAwait(false);

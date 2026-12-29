@@ -93,8 +93,8 @@ internal static partial class HuntTests
             clock.Advance(1);
             await bot.TickAsync(default);
             await bot.TickAsync(default);
-            Check(expansion.Checks == 1 && game.Moves.Count == 1 && bot.State == HuntState.TravelToMerchant,
-                "剥皮窗口持续无结果时，在扩容检查后仍可处理满包。");
+            Check(expansion.Checks == 2 && expansion.FullChecks == 1 && game.Moves.Count == 1 && bot.State == HuntState.TravelToMerchant,
+                $"剥皮超时后应先检查扩容再复核满包丢弃，然后出发清包。检查 {expansion.Checks}，满包 {expansion.FullChecks}，移动 {game.Moves.Count}，状态 {bot.State}");
             return;
         }
 
@@ -110,12 +110,57 @@ internal static partial class HuntTests
         Check(game.Moves.Count == 0 && maintenance.Events.Count == 0, "剥皮完成后先扩容，扩出空格后无需清包。");
     }
 
+    internal static async Task FullBagDiscardAsync(string scenario)
+    {
+        var game = MaintenanceGame();
+        var clock = new Clock();
+        var logger = new InMemoryAppLogger();
+        var repair = Merchant(3290, 20);
+        var auction = Merchant(8673, 45) with { CanAuction = true, SellsGoods = false };
+        var service = new MaintenanceFake(game)
+        {
+            Supplies = Supplies(scenario == "repair" ? 2 : 0, 2000) with { NeedsRepair = scenario == "repair" },
+            OnAuction = (_, _, _) => new AuctionListingResult(1, 1, 1) { WindowClosed = true }
+        };
+        service.OnService = (_, work, _) =>
+        {
+            Check(work == MerchantServices.Repair, "不能向商人出售。");
+            service.Supplies = service.Supplies with { NeedsRepair = false };
+            return Task.FromResult(new MerchantSaleResult(0, [], [], null) { Repair = RepairOutcome.Repaired });
+        };
+        var expansion = new BagExpansionFake();
+        expansion.Run = () =>
+        {
+            Check(service.Events.Count == 0 && game.Moves.Count == 0, "满包清理前不能出发");
+            if (expansion.Checks == 1) return BagExpansionResult.Deferred;
+            if (scenario != "freed" || expansion.Checks > 2) return BagExpansionResult.Finished;
+            service.Supplies = Supplies(1, 2000);
+            return BagExpansionResult.Sent;
+        };
+        var config = Settings with { Maintenance = new() { RepairNpc = repair, AuctionNpc = auction,
+            BagFilter = new() { AllAuction = true } } };
+        var bot = new HuntController(config, game, logger, [], [], clock, new FakeHuntNavigation(), service, expansion);
+        for (var i = 0; i < 35 && !service.Events.Contains("auction:8673"); i++)
+        {
+            clock.Advance(1000);
+            await bot.TickAsync(default);
+            if (logger.Entries.Any(e => e.EventName == "hunt.maintenance.resumed")) break;
+        }
+        Check(scenario switch
+        {
+            "freed" => expansion.FullChecks >= 2 && service.Events.Count == 0 && service.InventoryReads == 0,
+            "full" => expansion.FullChecks >= 2 && service.Events.Contains("auction:8673"),
+            _ => expansion.FullChecks == 0 && service.Work.SequenceEqual([MerchantServices.Repair]) && service.InventoryReads == 0
+        }, $"满包清理 {scenario}，检查 {expansion.FullChecks}，服务 {string.Join(",", service.Events)}");
+    }
+
     private sealed class BagExpansionFake : IHuntBagExpansionSession
     {
-        internal int Checks;
+        internal int Checks, FullChecks;
         internal Func<BagExpansionResult>? Run;
-        public Task<BagExpansionResult> TryExpandBagsAsync(HuntWorld world, CancellationToken token)
+        public Task<BagExpansionResult> TryExpandBagsAsync(HuntWorld world, CancellationToken token, bool fullBag = false)
         {
+            if (fullBag) FullChecks++;
             Checks++;
             return Task.FromResult(Run?.Invoke() ?? BagExpansionResult.Finished);
         }

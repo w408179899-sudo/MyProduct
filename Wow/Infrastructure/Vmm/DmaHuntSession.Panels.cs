@@ -4,11 +4,11 @@ using Wow.Core.Skills;
 
 namespace Wow.Infrastructure.Vmm;
 
-internal sealed partial class DmaHuntSession : IHuntPanels, IHuntMovementPanels
+internal sealed partial class DmaHuntSession : IHuntPanels
 {
     private SkillGameSession? _movementPanelRetry;
 
-    public Task<bool> RetryMovementPanelsAsync(HuntWorld frame, CancellationToken token)
+    internal Task<bool> RetryMovementPanelsAsync(HuntWorld frame, CancellationToken token)
     {
         if (_movementPanelRetry == frame.Session)
             return ClearActionPanelsAsync(frame.Session, token, "move");

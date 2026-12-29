@@ -15,6 +15,19 @@ internal sealed partial class NavigationRadarForm : Form
     private readonly NavigationRadarCanvas _canvas = new();
     private readonly string _titlePrefix;
     private readonly bool _readOnlyMap;
+    private readonly Label _accountState = new()
+    {
+        Name = "radarAccountState", Dock = DockStyle.Fill, TextAlign = ContentAlignment.MiddleLeft,
+        AutoEllipsis = true, Visible = false
+    };
+
+    internal void UpdateAccountState(string state)
+    {
+        if (IsDisposed || _accountState.Text == state) return;
+        _accountState.Text = state;
+        _accountState.Visible = state.Length > 0;
+    }
+
     private readonly Label _status = new() { Name = "radarStatus", Dock = DockStyle.Fill, TextAlign = ContentAlignment.MiddleLeft, AutoEllipsis = true };
     private readonly ComboBox _tools = new() { Name = "radarTool", DropDownStyle = ComboBoxStyle.DropDownList, Width = 155 };
     private readonly ComboBox _previewMode = new() { DropDownStyle = ComboBoxStyle.DropDownList, Width = 138 };
@@ -169,16 +182,15 @@ internal sealed partial class NavigationRadarForm : Form
         root.Controls.Add(_canvas, 0, 3);
         root.Controls.Add(Caption(UiText.Get("灰 可走 · 棕 陡坡与碰撞 · 深色 未确认 · 蓝 水 · 青纹 多层 · 青边 地下 · 白圈 疑似出入口 · 橙线 墙 · 青线 门 · 黄线 预览") + UiText.Get(" · 红虚线 内置墙") +
             (watchPosition is null && navigate is null ? "" : "  ·  " + UiText.Get("紫线 正在行走"))), 0, 4);
-        if (watchPosition is null) root.Controls.Add(_status, 0, 5);
-        else
-        {
-            var footer = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 2, RowCount = 1, Margin = Padding.Empty };
-            footer.ColumnStyles.Add(new(SizeType.Percent, 100));
-            footer.ColumnStyles.Add(new(SizeType.Absolute, 350));
-            footer.Controls.Add(_status, 0, 0);
-            footer.Controls.Add(_livePosition, 1, 0);
-            root.Controls.Add(footer, 0, 5);
-        }
+        var footer = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 3, RowCount = 1, Margin = Padding.Empty };
+        footer.ColumnStyles.Add(new(SizeType.AutoSize));
+        footer.ColumnStyles.Add(new(SizeType.Percent, 100));
+        footer.ColumnStyles.Add(new(SizeType.Absolute, watchPosition is null ? 0 : 350));
+        _accountState.Width = 200;
+        footer.Controls.Add(_accountState, 0, 0);
+        footer.Controls.Add(_status, 1, 0);
+        if (watchPosition is not null) footer.Controls.Add(_livePosition, 2, 0);
+        root.Controls.Add(footer, 0, 5);
         DesktopTheme.Apply(this);
 
         Shown += async (_, _) =>
@@ -366,7 +378,7 @@ internal sealed partial class NavigationRadarForm : Form
             _canvas.Scene = null;
             _canvas.Terrain = null;
             _canvas.Monsters = [];
-            _canvas.EnemyPlayers = [];
+            _canvas.Players = [];
             _displayedUnits = null;
             _canvas.Atlas = null;
             _matches.Items.Clear();
@@ -524,7 +536,24 @@ internal sealed partial class NavigationRadarForm : Form
                     _status.Text = mark.ToString();
                     break;
                 }
-                var heights = RadarFloors.At(_canvas.Scene, point);
+                var groundScene = _canvas.Scene;
+                if (groundScene?.Overview is not null && _inspect is not null)
+                {
+                    // Never infer the click height from a downsampled map pixel.
+                    var local = new RadarBounds((float)point.X - 4, (float)point.Y - 4, (float)point.X + 4, (float)point.Y + 4);
+                    var request = new RadarSceneView(_map.MapId, _floor.Value, local, _map.Doors);
+                    groundScene = _viewportCache.FindScene(_radarSource, request)?.Scene;
+                    if (groundScene is null)
+                    {
+                        var centre = new RoutePosition(request.MapId, point, DateTimeOffset.UnixEpoch);
+                        groundScene = await _inspect(_clientDirectory, centre, request.Floor, null, request.Doors, local, token);
+                        token.ThrowIfCancellationRequested();
+                        if (IsDisposed || _map?.MapId != request.MapId || groundScene.MapId != request.MapId ||
+                            _floor.Value != request.Floor || !_map.Doors.AsSpan().SequenceEqual(request.Doors)) return;
+                        _viewportCache.Remember(_radarSource, request, groundScene);
+                    }
+                }
+                var heights = RadarFloors.At(groundScene, point);
                 if (heights.Length > 1)
                 {
                     ChooseLevel(point, heights);

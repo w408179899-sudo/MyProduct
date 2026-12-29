@@ -17,6 +17,11 @@ namespace Wow.Tests;
 
 internal static class NavigationBundleTests
 {
+    internal static NavigationMeshCache OfflineCache(string name) =>
+        Environment.GetEnvironmentVariable("WOW_TEST_PREPARED_ROUTES") is { Length: > 0 } prepared
+            ? new NavigationMeshCache(prepared, preparedOnly: true)
+            : new NavigationMeshCache(Path.Combine(AppContext.BaseDirectory, name));
+
     // First failed return leg of each trip in the 2026-12-13 logs, in time order.
     internal static bool VerifyDurotarMaintenanceReturn(string directory)
     {
@@ -27,7 +32,7 @@ internal static class NavigationBundleTests
             (new(-582.1916m, -4111.702m, 43.46225m), new(-609.6873m, -4092.126m, 78.11857m)),
             (new(-582.0916m, -4111.494m, 43.45745m), new(-450.704m, -4125.211m, 50.97675m))
         ];
-        var cache = new NavigationMeshCache(Path.Combine(AppContext.BaseDirectory, "durotar-return-test-mesh"));
+        using var cache = OfflineCache("durotar-return-test-mesh");
         var passed = 0;
         foreach (var (start, goal) in cases)
         {
@@ -49,7 +54,7 @@ internal static class NavigationBundleTests
 
     internal static void VerifyShadowpreyMaintenanceTravel(string directory)
     {
-        var cache = new NavigationMeshCache(Path.Combine(AppContext.BaseDirectory, "shadowprey-maintenance-test-mesh"));
+        using var cache = OfflineCache("shadowprey-maintenance-test-mesh");
         var logger = new InMemoryAppLogger();
         using var navigation = new DmaHuntNavigation(() => directory, null, new(), cache, logger);
         var field = new HuntRoutePoint(-1622.162m, 1700.259m, 63.10715m);
@@ -80,7 +85,7 @@ internal static class NavigationBundleTests
 
     internal static void VerifyShadowpreyHuntStart(string directory)
     {
-        var cache = new NavigationMeshCache(Path.Combine(AppContext.BaseDirectory, "shadowprey-hunt-test-mesh"));
+        using var cache = OfflineCache("shadowprey-hunt-test-mesh");
         using var navigation = new DmaHuntNavigation(() => directory, null, new(), cache, NoOpAppLogger.Instance);
         var dock = new HuntRoutePoint(-1758.820m, 3256.421m, 4.947467m);
         var center = new HuntRoutePoint(-1882.835m, 2547.194m, 59.82m);
@@ -98,7 +103,7 @@ internal static class NavigationBundleTests
 
     internal static void VerifyInnDoorway(string directory)
     {
-        var cache = new NavigationMeshCache(Path.Combine(AppContext.BaseDirectory, "inn-doorway-test-mesh"));
+        using var cache = OfflineCache("inn-doorway-test-mesh");
         using var navigation = new DmaHuntNavigation(() => directory, null, new(), cache, NoOpAppLogger.Instance);
         var room = new HuntRoutePoint(-1600.051m, 3137.420m, 46.49479m);
         var merchant = new HuntRoutePoint(-1701.760m, 3112.569m, 32.64042m);
@@ -234,7 +239,7 @@ internal static class NavigationBundleTests
 
     internal static void VerifyOrgrimmarRepairRoundtrip(string directory)
     {
-        var cache = new NavigationMeshCache(Path.Combine(AppContext.BaseDirectory, "orgrimmar-test-mesh"));
+        using var cache = OfflineCache("orgrimmar-test-mesh");
         using var navigation = new DmaHuntNavigation(() => directory, null, new(), cache, NoOpAppLogger.Instance);
         var city = TaxiStation.Catalog.Single(station => station.EntryId == 3310);
         var crossroads = TaxiStation.Catalog.Single(station => station.EntryId == 3615);
@@ -607,7 +612,7 @@ internal static class NavigationBundleTests
 
     internal static void VerifyDurotarMine(string directory)
     {
-        var cache = new NavigationMeshCache(Path.Combine(AppContext.BaseDirectory, "durotar-mine-mesh"));
+        using var cache = OfflineCache("durotar-mine-mesh");
         var mine = new HuntRoutePoint(-586.0705m, -4120.326m, 43.86488m);
         var last = new HuntRoutePoint(-582.003m, -4111.524m, 43.46113m);
         var field = new HuntRoutePoint(372.728m, -4328.603m, 25.13113m);
@@ -801,7 +806,8 @@ internal static class NavigationBundleTests
         {
             using var source = new FixtureArchive(files);
             NavigationDataExporter.Export(source, folder.FullName, null, default, [WowNavigationMaps.Get(34)]);
-            test(folder.FullName, new NavigationMeshCache(Path.Combine(folder.FullName, "mesh-cache")));
+            using var cache = new NavigationMeshCache(Path.Combine(folder.FullName, "mesh-cache"));
+            test(folder.FullName, cache);
         }
         finally { folder.Delete(recursive: true); }
     }

@@ -21,6 +21,14 @@ internal static partial class HuntTests
         var next = await provider.ReadHuntPosePublicationAsync(null, 500, stop.Token);
         Check(reads == 2 && next!.Value.Pose.Camera.Yaw == 90 && next.Value.Pose.Position.Point == Point2 &&
             next.Value.Stamp.IsAfter(previous!.Value.Stamp), "动作不能用旧镜头补新位置，必须在本轮取得镜头与生死状态");
+        reader.PoseRead = () => throw new InvalidOperationException("转向反馈不得读取完整姿态");
+        var angles = 0;
+        reader.TurnCameraRead = () => ++angles == 1 ? new(90, 10, Now.AddSeconds(1)) : new(105, 10, Now.AddSeconds(2));
+        var boundary = new CameraFeedbackBoundary(next!.Value.Stamp, next.Value.Pose.Camera.CapturedAt);
+        var turn = await provider.ReadHuntCameraAsync(Scope, boundary, 500, stop.Token);
+        Check(angles == 2 && turn?.Camera.Yaw == 105, "旧角度不得确认转向，独立镜头发布应能跨姿态通道确认");
+        Check(await provider.ReadHuntCameraAsync(Scope, new(boundary.Stamp with { Generation = Guid.NewGuid() },
+            boundary.CapturedAt), 100, stop.Token) is null, "换会话不得确认旧转向");
     }
 
     internal static async Task DesktopSnapshotsKeepSameSessionAndRejectStaleInputAsync()

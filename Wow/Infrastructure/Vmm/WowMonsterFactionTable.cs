@@ -46,17 +46,21 @@ internal sealed class WowMonsterFactionTable
         return (target.EnemyMask & actor.GroupMask) != 0 || Includes(5, target.EnemyList, actor.Faction);
     }
 
-    internal bool OpposingPlayers(uint actorId, uint otherId)
+    internal bool? PlayersAreEnemies(uint actorId, uint otherId)
     {
-        if (actorId == otherId) return false;
         var actor = Template(actorId);
         var other = Template(otherId);
-        return OpposingGroups(actor.GroupMask, other.GroupMask);
+        return AreEnemies(actor.GroupMask, other.GroupMask);
     }
 
     // Player templates include the player bit alongside the Alliance or Horde group.
-    internal static bool OpposingGroups(uint actor, uint other) =>
-        (actor & 6, other & 6) is (2, 4) or (4, 2);
+    internal static bool? AreEnemies(uint actor, uint other) =>
+        (actor & 6, other & 6) switch
+        {
+            (2, 4) or (4, 2) => true,
+            (2, 2) or (4, 4) => false,
+            _ => null
+        };
 
     internal bool AllowsNpcSummon(WowMonsterPlayerFaction player, uint templateId) =>
         AllowsTarget(player, templateId) && IsHostileToPlayer(player, templateId);

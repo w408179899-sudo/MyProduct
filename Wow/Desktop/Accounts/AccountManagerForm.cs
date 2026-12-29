@@ -25,6 +25,9 @@ internal sealed partial class AccountManagerForm : Form
     private readonly Func<AccountProfile, CancellationToken, Task<BagInventory>>? _readInventory;
     private readonly Func<AccountProfile, MouseTrial, CancellationToken, Task>? _testMouse;
 #if WOW_LOCAL_AUCTION
+    private readonly Func<AccountProfile, CancellationToken, Task<AuctionMailboxBinding>>? _readScanMailbox;
+    private readonly Func<AccountProfile, AuctionScanSettings, IProgress<string>, CancellationToken, Task<string>>? _listScanBags;
+    private readonly Func<AccountProfile, AuctionMailboxBinding, IProgress<string>, CancellationToken, Task<string>>? _collectScanMail;
     private readonly Func<AccountProfile, AuctionScanSettings, IProgress<string>, CancellationToken, Task<AuctionMaterial[]>>? _refreshMaterials;
     private readonly Func<AccountProfile, AuctionScanSettings, AuctionScanProgress, CancellationToken, Task<string>>? _scanAuction;
 #endif
@@ -99,7 +102,10 @@ internal sealed partial class AccountManagerForm : Form
         Func<AccountProfile, MouseTrial, CancellationToken, Task>? testMouse = null
 #if WOW_LOCAL_AUCTION
         , Func<AccountProfile, AuctionScanSettings, AuctionScanProgress, CancellationToken, Task<string>>? scanAuction = null,
-        Func<AccountProfile, AuctionScanSettings, IProgress<string>, CancellationToken, Task<AuctionMaterial[]>>? refreshMaterials = null
+        Func<AccountProfile, AuctionScanSettings, IProgress<string>, CancellationToken, Task<AuctionMaterial[]>>? refreshMaterials = null,
+        Func<AccountProfile, CancellationToken, Task<AuctionMailboxBinding>>? readScanMailbox = null,
+        Func<AccountProfile, AuctionMailboxBinding, IProgress<string>, CancellationToken, Task<string>>? collectScanMail = null,
+        Func<AccountProfile, AuctionScanSettings, IProgress<string>, CancellationToken, Task<string>>? listScanBags = null
 #endif
         )
     {
@@ -123,6 +129,9 @@ internal sealed partial class AccountManagerForm : Form
         _sellInventory = sellInventory;
 #if WOW_LOCAL_AUCTION
         _scanAuction = scanAuction;
+        _readScanMailbox = readScanMailbox;
+        _collectScanMail = collectScanMail;
+        _listScanBags = listScanBags;
         _refreshMaterials = refreshMaterials;
 #endif
         _testMouse = testMouse;
@@ -382,6 +391,7 @@ internal sealed partial class AccountManagerForm : Form
             npcFile: _workspace.Paths.CampNpcs, logger: _workspace.Logger, navigationCache: _workspace.NavigationCache,
             scanCampNpcs: _scanCampNpcs is null ? null : token => _scanCampNpcs(account, token),
             accountName: account.Name, readOnlyMap: settings.PortableRules is not null);
+        radar.UpdateAccountState(DisplayedState(account.Id));
         _radarWindows.Add(account.Id, radar);
         await radar.ShowModelessAsync(() => _radarWindows.Remove(account.Id));
         await _workspace.RadarViews.SaveAsync();
@@ -398,8 +408,15 @@ internal sealed partial class AccountManagerForm : Form
         if (IsConfigurationBusy)
             throw new InvalidOperationException(UiText.Get(ConfigurationBusy));
 
-        // The behavior profile switch saves independently of the other account edits.
-        account = account with { Rhythm = _accounts.Load().Single(x => x.Id == account.Id).Rhythm };
+        // These settings are saved independently of the manager's cached row.
+        var saved = _accounts.Load().Single(x => x.Id == account.Id);
+        account = account with
+        {
+            Rhythm = saved.Rhythm,
+#if WOW_LOCAL_AUCTION
+            AuctionFavorites = saved.AuctionFavorites,
+#endif
+        };
         using var form = new AccountSettingsForm(account, _accounts, new JsonAccountSchemeStore(_workspace.Paths.AccountSchemes),
             _readRoutePosition is null ? null : token => _readRoutePosition(account, token),
             new JsonSharedRouteStore(_workspace.Paths.SharedRoutes), _workspace.Paths.Config,
@@ -414,6 +431,11 @@ internal sealed partial class AccountManagerForm : Form
             _radarMaps, _inspectRadar, _validateRadarDoor, _workspace.CloudPlans, _workspace,
             readInventory: _readInventory is null ? null : token => _readInventory(account, token),
 #if WOW_LOCAL_AUCTION
+            listScanBags: _listScanBags is null ? null : (rule, progress, token) =>
+                _listScanBags(ProfilesOnScreen().Single(profile => profile.Id == account.Id), rule, progress, token),
+            collectScanMail: _collectScanMail is null ? null : (box, progress, token) =>
+                _collectScanMail(ProfilesOnScreen().Single(profile => profile.Id == account.Id), box, progress, token),
+            readScanMailbox: _readScanMailbox is null ? null : token => _readScanMailbox(account, token),
             refreshMaterials: _refreshMaterials is null ? null : (rule, progress, token) =>
                 _refreshMaterials(ProfilesOnScreen().Single(profile => profile.Id == account.Id), rule, progress, token),
             scanAuction: _scanAuction is null ? null : (rule, progress, token) =>
@@ -442,6 +464,7 @@ internal sealed partial class AccountManagerForm : Form
             _settingsWindows.Remove(account.Id);
             closed.TrySetResult();
         };
+        form.UpdateRadarState(DisplayedState(account.Id));
         _settingsWindows.Add(account.Id, form);
         form.Show();
         await closed.Task;
@@ -503,6 +526,9 @@ internal sealed partial class AccountManagerForm : Form
         await ReloadAsync(token);
         return UiText.Format("已删除 {0} 条账号配置。", count);
     });
+
+    private string DisplayedState(Guid id) => _grid.Rows.Cast<DataGridViewRow>()
+        .FirstOrDefault(row => row.Tag is AccountProfile profile && profile.Id == id)?.Cells["state"].Value as string ?? "";
 
     private HashSet<Guid> CheckedIds() => _grid.Rows.Cast<DataGridViewRow>()
         .Where(x => x.Cells[CheckedColumn].Value is true).Select(x => ((AccountProfile)x.Tag!).Id).ToHashSet();

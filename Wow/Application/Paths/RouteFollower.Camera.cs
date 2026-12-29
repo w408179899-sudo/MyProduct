@@ -53,6 +53,7 @@ internal sealed partial class RouteFollower
         {
             uint map;
             RouteCamera beforeRelease;
+            var releaseRight = precise;
             try
             {
                 RouteFollowPose pose;
@@ -75,7 +76,12 @@ internal sealed partial class RouteFollower
                     return aligned;
                 beforeRelease = pose.Camera;
             }
-            finally { await ReleaseAsync(forceRightUp: precise).ConfigureAwait(false); }
+            catch (CameraFeedbackTimeoutException)
+            {
+                releaseRight = true;
+                throw;
+            }
+            finally { await ReleaseAsync(forceRightUp: releaseRight).ConfigureAwait(false); }
 
             if (_turn != null) _turn.Stats.Stage = "release_feedback";
             RouteFollowPose stable;
@@ -84,7 +90,7 @@ internal sealed partial class RouteFollower
             else
             {
                 await DelayMs(_drag.AngleChangeSettleMs, token).ConfigureAwait(false);
-                var released = await ReadTurnPoseAsync(map, token).ConfigureAwait(false);
+                var released = await ReadTurnPoseAsync(map, token, feedback: true).ConfigureAwait(false);
                 stable = await WaitForStableAnglesAsync(released, map, token).ConfigureAwait(false);
             }
             var errors = AngleErrors(stable, currentAim?.Invoke() ?? target, routeMovement: false);
@@ -192,7 +198,7 @@ internal sealed partial class RouteFollower
         var fresh = false;
         do
         {
-            var pose = await ReadTurnPoseAsync(map, token).ConfigureAwait(false);
+            var pose = await ReadTurnPoseAsync(map, token, feedback: true).ConfigureAwait(false);
             if (!_drag.UseWowCameraFeedback || pose.Camera.CapturedAt > previous.CapturedAt)
             {
                 fresh = true;
@@ -216,7 +222,7 @@ internal sealed partial class RouteFollower
         var timeout = Math.Max(_drag.AngleStableMs, _drag.AngleStableTimeoutMs);
         do
         {
-            var pose = await ReadTurnPoseAsync(map, token).ConfigureAwait(false);
+            var pose = await ReadTurnPoseAsync(map, token, feedback: true).ConfigureAwait(false);
             if (_drag.UseWowCameraFeedback && pose.Camera.CapturedAt <= lastSample)
             {
                 if (_turn != null) _turn.Stats.StaleReads++;
@@ -237,10 +243,11 @@ internal sealed partial class RouteFollower
         return baseline;
     }
 
-    private async Task<RouteFollowPose> ReadTurnPoseAsync(uint map, CancellationToken token)
+    private async Task<RouteFollowPose> ReadTurnPoseAsync(uint map, CancellationToken token, bool feedback = false)
     {
         RouteFollowPose pose;
-        using (_turn?.Stats.Read()) pose = await read(token).ConfigureAwait(false);
+        var sample = feedback && !_forward && readTurnFeedback is not null ? readTurnFeedback : read;
+        using (_turn?.Stats.Read()) pose = await sample(token).ConfigureAwait(false);
         token.ThrowIfCancellationRequested();
         ValidatePose(pose, map);
         _turn?.Observe(pose);
@@ -264,7 +271,7 @@ internal sealed partial class RouteFollower
 
     private async Task SendCameraStepAsync(int x, int y, CancellationToken token)
     {
-        token.ThrowIfCancellationRequested();
+        await CheckSafetyAsync(token).ConfigureAwait(false);
         OperationResult result;
         using (_turn?.Stats.Send(x, y))
             result = await input.MoveMouseRelativeAsync(x, y, token).ConfigureAwait(false);
@@ -312,8 +319,25 @@ internal sealed partial class RouteFollower
         Math.Abs(ShortestYaw(current.Yaw - baseline.Yaw)) >= _drag.MinAngleChange ||
         Math.Abs(current.PitchDown - baseline.PitchDown) >= _drag.MinAngleChange;
 
-    private Task DelayMs(int milliseconds, CancellationToken token) =>
-        milliseconds > 0 ? Delay(TimeSpan.FromMilliseconds(milliseconds), token) : Task.CompletedTask;
+    private async ValueTask CheckSafetyAsync(CancellationToken token)
+    {
+        token.ThrowIfCancellationRequested();
+        if (checkSafety is null) return;
+        await checkSafety(token).ConfigureAwait(false);
+        token.ThrowIfCancellationRequested();
+    }
+
+    private async Task DelayMs(int milliseconds, CancellationToken token)
+    {
+        // Consume an already published stop between drag batches without starting a new read.
+        while (checkSafety is not null && milliseconds > 40)
+        {
+            await Delay(TimeSpan.FromMilliseconds(40), token).ConfigureAwait(false);
+            await CheckSafetyAsync(token).ConfigureAwait(false);
+            milliseconds -= 40;
+        }
+        if (milliseconds > 0) await Delay(TimeSpan.FromMilliseconds(milliseconds), token).ConfigureAwait(false);
+    }
 
     private static bool Improved(double before, double after) =>
         Math.Abs(before) > .0001 && Math.Abs(after) < Math.Abs(before);

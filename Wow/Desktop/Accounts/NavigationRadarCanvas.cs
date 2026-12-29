@@ -52,9 +52,13 @@ internal sealed partial class NavigationRadarCanvas : Control
     internal bool UnitVisible(HuntRoutePoint point) =>
         EnabledLayer(RadarLayer.Monsters) && OnUnitFloor(point);
 
-    internal HuntRoutePoint[] EnemyPlayers { get; set; } = [];
+    internal RadarPlayer[] Players { get; set; } = [];
     internal static readonly Color PassiveColor = Color.FromArgb(48, 220, 112);
     internal static readonly Color AggressiveColor = Color.FromArgb(255, 58, 58);
+    internal static readonly Color AllyColor = Color.FromArgb(189, 137, 255);
+    internal static string MonsterLabel(NearbyMonster monster) =>
+        monster.Level is { } level ? UiText.Format("{0} {1}级", monster.Name, level) : monster.Name;
+
     internal static readonly Color EnemyColor = Color.FromArgb(151, 0, 26);
     public HuntRoutePoint[] Route { get; set; } = [];
     public HuntRoutePoint? RouteStart { get; set; }
@@ -76,7 +80,7 @@ internal sealed partial class NavigationRadarCanvas : Control
             var northWest = World(Point.Empty);
             var southEast = World(new(Width, Height));
             var bounds = new RadarBounds((float)southEast.X, (float)southEast.Y, (float)northWest.X, (float)northWest.Y);
-            var step = _scale switch { < .28 => 0, < .45 => 8, < .9 => 4, < 1.8 => 2, _ => 1 };
+            var step = bounds.CanScanScene ? 1 : _scale switch { < .28 => 0, < .45 => 8, < .9 => 4, < 1.8 => 2, _ => 1 };
             if (Math.Max(bounds.Width, bounds.Height) > 4100) step = 0;
             return new(bounds, step);
         }
@@ -184,14 +188,36 @@ internal sealed partial class NavigationRadarCanvas : Control
         }
         if (EnabledLayer(RadarLayer.Monsters))
         {
+            using var small = new Font(Font.FontFamily, Math.Max(5f, Font.SizeInPoints - 3f), FontStyle.Regular);
+            var labels = new List<Rectangle>();
+            void UnitLabel(string text, HuntRoutePoint point)
+            {
+                var p = Project(point);
+                if (!ClientRectangle.Contains(Point.Round(p))) return;
+                const TextFormatFlags flags = TextFormatFlags.NoPrefix | TextFormatFlags.SingleLine | TextFormatFlags.NoPadding;
+                var size = TextRenderer.MeasureText(g, text, small, Size.Empty, flags);
+                foreach (var x in new[] { (int)p.X + 9, (int)p.X - 9 - size.Width })
+                {
+                    var box = new Rectangle(x, (int)p.Y - size.Height / 2, size.Width, size.Height);
+                    if (!ClientRectangle.Contains(box) || labels.Any(box.IntersectsWith)) continue;
+                    labels.Add(box);
+                    TextRenderer.DrawText(g, text, small, box, ForeColor, flags);
+                    break;
+                }
+            }
+            foreach (var marker in Players)
+                if (UnitVisible(marker.Position) && marker.ClassId.HasValue)
+                    UnitLabel(AccountManagerForm.CharacterClassName(marker.ClassId), marker.Position);
+            foreach (var monster in Monsters)
+                if (monster.Position is { } location && UnitVisible(location))
+                    UnitLabel(MonsterLabel(monster), location);
             foreach (var monster in Monsters)
             {
                 if (monster.Position is not { } point || !UnitVisible(point)) continue;
                 UnitMarker(point, monster.Aggressive ? AggressiveColor : PassiveColor, 4);
-                if (_scale >= 9) Label(monster.Name, point);
             }
-            foreach (var enemy in EnemyPlayers)
-                if (UnitVisible(enemy)) UnitMarker(enemy, EnemyColor, 6);
+            foreach (var marker in Players)
+                if (UnitVisible(marker.Position)) UnitMarker(marker.Position, marker.Enemy ? EnemyColor : AllyColor, 6);
         }
         if (EnabledLayer(RadarLayer.Player) && Player is { } player)
         {
@@ -219,10 +245,10 @@ internal sealed partial class NavigationRadarCanvas : Control
             TextRenderer.DrawText(g, status, Font, new Rectangle(10, 8, Math.Max(0, Width - 20), 23),
                 ForeColor, BackColor, TextFormatFlags.EndEllipsis | TextFormatFlags.SingleLine);
 
-        if (EnabledLayer(RadarLayer.Monsters) && (Monsters.Length > 0 || EnemyPlayers.Length > 0))
+        if (EnabledLayer(RadarLayer.Monsters) && (Monsters.Length > 0 || Players.Length > 0))
         {
             var right = Width - 10;
-            foreach (var (name, color) in new[] { ("敌对玩家", EnemyColor), ("主动怪", AggressiveColor), ("被动怪", PassiveColor) })
+            foreach (var (name, color) in new[] { ("敌对玩家", EnemyColor), ("同阵营玩家", AllyColor), ("主动怪", AggressiveColor), ("被动怪", PassiveColor) })
             {
                 var text = UiText.Get(name);
                 var width = TextRenderer.MeasureText(text, Font).Width + 24;
@@ -230,7 +256,7 @@ internal sealed partial class NavigationRadarCanvas : Control
                 if (right < 10) break;
                 using var bg = new SolidBrush(BackColor);
                 g.FillRectangle(bg, right, 8, width, 23);
-                Marker(new(right + 11, 19), color, color == EnemyColor ? 6 : 4);
+                Marker(new(right + 11, 19), color, color == EnemyColor || color == AllyColor ? 6 : 4);
                 TextRenderer.DrawText(g, text, Font, new Rectangle(right + 20, 8, width - 20, 23), ForeColor,
                     TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine);
             }
@@ -252,7 +278,7 @@ internal sealed partial class NavigationRadarCanvas : Control
         void Marker(PointF p, Color color, int radius)
         {
             using var fill = new SolidBrush(color);
-            using var outline = new Pen(color == EnemyColor ? Color.White : Color.FromArgb(29, 40, 49), 1.3f);
+            using var outline = new Pen(color == EnemyColor || color == AllyColor ? Color.White : Color.FromArgb(29, 40, 49), 1.3f);
             g.FillEllipse(fill, p.X - radius, p.Y - radius, radius * 2, radius * 2);
             g.DrawEllipse(outline, p.X - radius, p.Y - radius, radius * 2, radius * 2);
         }
@@ -418,6 +444,7 @@ internal sealed partial class NavigationRadarCanvas : Control
             graphics.TranslateTransform(padX, padY);
             var bounds = tracking ? visible.WithMargin() : visible;
             if (Terrain is { } terrain) DrawTerrain(graphics, terrain, bounds);
+            if (Scene?.Overview is { } overview) DrawOverview(graphics, overview);
             grid.Color = Color.FromArgb(42, 100, 133, 158);
             for (var x = Math.Floor((double)bounds.MinX / step) * step; x < bounds.MaxX; x += step)
             {
@@ -489,7 +516,7 @@ internal sealed partial class NavigationRadarCanvas : Control
             var slope = normal.LengthSquared() > .0001f ? (normal.X - normal.Y) / normal.Length() : 0;
             var height = (a.Z + b.Z + c.Z) / 3;
             var shade = (int)(Math.Clamp((height - floor) * .14f, -13, 14) + Math.Clamp(slope * 19, -18, 18));
-            var steep = !model && terrain.View.Step == 1 && normal.LengthSquared() > .0001f &&
+            var steep = !model && normal.LengthSquared() > .0001f &&
                 normal.Z < normal.Length() * RadarFloors.WalkableCosine;
             if (!EnabledLayer(RadarLayer.Relief)) shade = 0;
             if (model && height > floor + 2.1 && !Overlay) continue;

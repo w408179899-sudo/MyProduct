@@ -8,6 +8,13 @@ internal sealed record MonsterAvoidanceSettings
     internal const int MaximumLevelDifference = FreeHuntSettings.MaximumLevelDifference;
     internal static MonsterAvoidanceSettings Default { get; } = new();
 
+    public bool DangerAvoidance { get; init; } = true;
+    public bool GroupAvoidance { get; init; } = true;
+    public bool LowAggressorPriority { get; init; } = true;
+    public bool ReviveAvoidance { get; init; } = true;
+    public bool CombatAvoidance { get; init; } = true;
+    public decimal CombatAvoidanceRadius { get; init; }
+    public bool AutoRetreat { get; init; } = true;
     public decimal DangerRadius { get; init; } = 40;
     public int DangerLevelDifference { get; init; } = 3;
     public decimal FloorTolerance { get; init; } = 3;
@@ -18,10 +25,16 @@ internal sealed record MonsterAvoidanceSettings
     public decimal ReviveEliteRadius { get; init; } = 40;
     public decimal ReviveAggressiveRadius { get; init; } = 25;
 
+    internal MonsterAvoidanceSettings ForCombat() =>
+        CombatAvoidance && CombatAvoidanceRadius > 0
+            ? this with { DangerRadius = CombatAvoidanceRadius, GroupRadius = CombatAvoidanceRadius, LowAggressorRadius = CombatAvoidanceRadius }
+            : this;
+
     internal MonsterAvoidanceSettings? NormalizeOverride()
     {
         var settings = this with
         {
+            CombatAvoidanceRadius = CombatAvoidanceRadius <= 0 ? 0 : Distance(CombatAvoidanceRadius),
             DangerRadius = Distance(DangerRadius),
             DangerLevelDifference = Math.Clamp(DangerLevelDifference, 1, MaximumLevelDifference),
             FloorTolerance = Math.Clamp(FloorTolerance, MinimumDistance, MaximumHeight),

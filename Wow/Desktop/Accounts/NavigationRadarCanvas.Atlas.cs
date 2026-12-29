@@ -35,6 +35,33 @@ internal sealed partial class NavigationRadarCanvas
             (float)nearby.Max(a => a.X) + 20, (float)nearby.Max(a => a.Y) + 18));
     }
 
+    private void DrawOverview(Graphics graphics, RadarMapImage image)
+    {
+        if (image.Pixels.Length == 0) return;
+        var hasTerrain = Terrain is { View.IsOverview: false };
+        var palette = new int[256];
+        for (var i = 0; i < palette.Length; i++)
+        {
+            var p = (RadarPixel)i;
+            palette[i] = ((p & RadarPixel.Wall) != 0 && EnabledLayer(RadarLayer.Blocked) ? Color.FromArgb(90, 51, 31) :
+                (p & RadarPixel.Ground) != 0 && EnabledLayer(RadarLayer.Ground) ? Color.FromArgb(136, 136, 136) :
+                (p & RadarPixel.OtherFloor) != 0 && Overlay ? Color.FromArgb(155, 133, 140, 147) :
+                (p & RadarPixel.Water) != 0 && EnabledLayer(RadarLayer.Water) ? Color.FromArgb(43, 107, 153) :
+                (p & RadarPixel.Steep) != 0 && EnabledLayer(RadarLayer.Blocked) ? Color.FromArgb(118, 77, 49) :
+                !hasTerrain && (p & RadarPixel.Terrain) != 0 ? Color.FromArgb(43, 54, 65) : Color.Transparent).ToArgb();
+        }
+        var pixels = new int[image.Pixels.Length];
+        for (var i = 0; i < pixels.Length; i++) pixels[i] = palette[image.Pixels[i]];
+        using var bitmap = new Bitmap(image.Width, image.Height);
+        var bits = bitmap.LockBits(new(Point.Empty, bitmap.Size), System.Drawing.Imaging.ImageLockMode.WriteOnly,
+            System.Drawing.Imaging.PixelFormat.Format32bppArgb);
+        try { System.Runtime.InteropServices.Marshal.Copy(pixels, 0, bits.Scan0, pixels.Length); }
+        finally { bitmap.UnlockBits(bits); }
+        var start = Project(image.Bounds.MaxX, image.Bounds.MaxY);
+        var end = Project(image.Bounds.MinX, image.Bounds.MinY);
+        graphics.DrawImage(bitmap, RectangleF.FromLTRB(start.X, start.Y, end.X, end.Y));
+    }
+
     private void DrawFloors(Graphics g, RadarScene scene, Pen grid)
     {
         using var ground = new SolidBrush(Color.Gray);

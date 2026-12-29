@@ -19,18 +19,7 @@ internal sealed partial class NavigationRadarCanvas
     private bool TrackingPlayer => !_paused && _centerPlayer && Player.HasValue;
     private bool TrackingRoute => !_paused && _fitRoute && EnabledLayer(RadarLayer.Routes) && ActiveRoute is { Waypoints.Count: > 0 };
 
-    internal RadarBounds SceneBounds
-    {
-        get
-        {
-            var visible = VisibleTerrain.Bounds;
-            if (!TrackingRoute || visible.WithMargin().CanScanScene || Player is not { } player) return visible;
-            // Keep the detailed mesh local even when a long route spans many terrain tiles.
-            var x = (float)player.X;
-            var y = (float)player.Y;
-            return new(x - 100, y - 100, x + 100, y + 100);
-        }
-    }
+    internal RadarBounds SceneBounds => VisibleTerrain.Bounds;
 
     internal void SetTracking(bool center, bool fit)
     {

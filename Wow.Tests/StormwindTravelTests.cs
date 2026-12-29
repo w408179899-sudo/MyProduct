@@ -127,6 +127,34 @@ internal static class StormwindTravelTests
             throw new InvalidOperationException("地图错误应拒绝执行。");
     }
 
+    internal static void HiltonApproach()
+    {
+        var actual = new HuntRoutePoint(-8824.283m, 665.7112m, 97.38422m);
+        var city = StormwindMaintenance.Route;
+        var end = city.Legs[2].Approach[^1];
+        var path = Environment.GetEnvironmentVariable("WOW_STORMWIND_TEST_MAP");
+        var radarPath = Environment.GetEnvironmentVariable("WOW_STORMWIND_TEST_RADAR");
+        var radar = string.IsNullOrEmpty(radarPath) ? null : new JsonNavigationRadarStore(radarPath, WowNavigationMaps.DataBuild.Revision);
+        using var navigation = new DmaHuntNavigation(() => path ?? "", radar, new() { Enabled = radar is null },
+            new NavigationMeshCache(Path.Combine(AppContext.BaseDirectory, "hilton-test-mesh")), NoOpAppLogger.Instance);
+        HuntRoutePoint[] starts = [new(-8811.861m, 666.7384m, 95.42358m), new(-8803.029m, 663.9794m, 96.20195m),
+            StormwindMaintenance.Mail, city.Legs[2].Approach[0]];
+        if (!string.IsNullOrEmpty(path)) starts = [.. starts, new(-8813.864m, 647.8316m, 94.36224m)];
+        foreach (var start in starts)
+        {
+            var position = new RoutePosition(0, start, DateTimeOffset.UnixEpoch);
+            var route = navigation.PlanArrival(position, actual, RouteArrival.Auctioneer, default);
+            if (route is not { Waypoints.Count: > 0 } || route.Waypoints[^1] != end ||
+                !RouteArrival.Auctioneer.Contains(end, actual) || !navigation.AllowsFixedRoute(route))
+                throw new InvalidOperationException($"从 {start} 未能接入希尔顿柜台前站位。");
+        }
+        using var wall = new DmaHuntNavigation(() => "", null, new() { Enabled = true,
+            Segments = [new(-8817, 662, -8817, 671)] }, null, NoOpAppLogger.Instance);
+        var hall = new RoutePosition(0, starts[0], DateTimeOffset.UnixEpoch);
+        if (wall.PlanArrival(hall, actual, RouteArrival.Auctioneer, default) is not null)
+            throw new InvalidOperationException("录制路线不能穿过手绘墙。");
+    }
+
     internal static void FixedLegs()
     {
         var navigation = new HuntTests.FakeHuntNavigation

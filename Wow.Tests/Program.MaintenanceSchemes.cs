@@ -197,7 +197,9 @@ internal static partial class Program
             VerifyCenteredInput("maintenanceBagKeyword", "输入物品全名");
             var frame = SettingsFieldFrame(choices);
             var header = frame.Parent!;
-            var title = header.Controls.OfType<Label>().Single();
+            var title = Find<CheckBox>(form, "maintenanceEnabled");
+            Require(title.Checked && title.Visible && header.Contains(title));
+            title.Checked = false;
             Require(frame.Top < title.Bottom && frame.Left > title.Left && frame.Right <= header.ClientSize.Width &&
                 choices.GetItemText(choices.Items[0]) == "账号自定义");
             var auctionField = form.Controls.Find("maintenanceAuctionNpc", true).OfType<TextBox>().SingleOrDefault()
@@ -280,6 +282,7 @@ internal static partial class Program
             saved.BagFilter.SellGreenEquipment && saved.AuctionNpc == firstAuctioneer);
         var main = schemes.Load().Single();
         Require(main.Settings.Maintenance.SchemeId == second.Id);
+        Require(!saved.Enabled && !main.Settings.Maintenance.Enabled);
         var edited = store.Load().Single(row => row.Id == second.Id);
         store.Save(edited.Name, edited.Npcs with { ArrowRestockThreshold = 600, AuctionNpc = secondAuctioneer }, edited);
         using var reopened = new AccountSettingsForm(accounts.Load().Single(), accounts, schemes, maintenanceSchemes: store);
@@ -287,6 +290,7 @@ internal static partial class Program
         {
             var tabs = Find<TabControl>(dialog, "accountSettingsTabs");
             tabs.SelectTab("maintenanceSettingsPage");
+            Require(!Find<CheckBox>(dialog, "maintenanceEnabled").Checked);
             var auctionField = Find<TextBox>(dialog, "maintenanceAuctionNpc");
             PumpUntil(() => auctionField.Text.Contains(secondAuctioneer.Name));
             var latest = store.Load().Single(row => row.Id == second.Id);
