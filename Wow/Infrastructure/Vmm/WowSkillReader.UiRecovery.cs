@@ -38,7 +38,7 @@ internal sealed partial class WowSkillUnits
             return ReadUInt32LittleEndian(memory.Read(player.Object + memory.Layout.ChannelSpellOffset, 4)) != 0
                 ? "channeling" : null;
         }
-        var reason = BlockReason() ?? (ReadLocalPets(session, manager, combat, token, out _).Any(pet => pet.InCombat)
+        var reason = BlockReason() ?? (ReadLocalPets(session, manager, combat, token, out _, readTarget: false).Any(pet => pet.InCombat)
             ? "pet_combat" : BlockReason());
         Require(Valid(player) && Pointer(memory.Relative(memory.Layout.World.ObjectManagerRva, 8)) == manager,
             "重载前角色已变化。");
@@ -85,7 +85,7 @@ internal sealed partial class WowSkillUnits
 internal sealed partial class WowSkillReader : IWowHuntReloadSource
 {
     public SkillObservation<HuntReloadSafety> ObserveHuntReloadSafety(SkillGameSession session, CancellationToken token) =>
-        new(_units.ReadReloadSafety(session, HuntLayout(session), _petCombat!, TaxiLayout(), token), true);
+        new(_units.ReadReloadSafety(session, HuntLayout(session), PetCombat(), TaxiLayout(), token), true);
 }
 
 internal sealed partial class WowSkillReader : IWowUiReloadObservationSource

@@ -39,6 +39,7 @@ internal static partial class HuntTests
             await bot.TickAsync(default);
             Check(bot.State == HuntState.WaitingForCityBuff, "重启后接着等待");
             game.Status.Unavailable = false;
+            game.Status.Read = _ => throw new InvalidOperationException("等主城增益不读取状态技能键位。");
             var both = StatusFrame() with { Auras = [460939, 22888] };
             foreach (var status in new[] { both with { Auras = [460939] }, both with { Auras = [22888] },
                 both with { Session = Scope with { Map = 0 } }, both with { Life = HuntLife.Ghost } })
@@ -216,13 +217,13 @@ internal static partial class HuntTests
             var service = new MaintenanceFake(game)
             {
                 GunEquipped = gun, Supplies = Supplies(0, 2000) with { Session = game.World.Session },
-                ExpectedStand = city.Legs[0].Approach[^1]
+                ExpectedStand = city.Merchant.Position!.Value
             };
             game.Monsters = new(game.World.Session, []);
             var config = Settings with { Maintenance = new() { FixedCity = "Ironforge" } };
             var bot = new HuntController(config, game, new InMemoryAppLogger(), [], [], clock, new FakeHuntNavigation(), service);
             await TickUntilAsync(bot, clock, () => service.Events.Contains($"open:{city.Merchant.EntryId}"));
-            Check(game.World.Position.Point == city.Legs[0].Approach[^1], "铁炉堡按当前远程装备到达对应楼层。");
+            Check(game.World.Position.Point == city.Merchant.Position, "铁炉堡按当前远程装备到达对应楼层。");
         }
     }
 
@@ -260,7 +261,13 @@ internal static partial class HuntTests
         var folder = Directory.CreateTempSubdirectory();
         try
         {
-            HuntController Restart() => new(config, game, logger, [], [], clock, new FakeHuntNavigation(), service,
+            HuntController Restart() => new(config, game, logger, [], [], clock,
+                new FakeHuntNavigation
+                {
+                    // Only the station search fails. Joining the fallback still uses the terrain planner.
+                    MaintenanceLeg = (start, goal, _) => city.Legs.Any(leg => leg.Destination == goal)
+                        ? null : GroundRoute(start, goal)
+                }, service,
                 workflows: new WorkerWorkflowStore(folder.FullName));
             await TickUntilAsync(Restart(), clock, () => service.Events.Contains("close:3410"));
             if (!skipAuction) await TickUntilAsync(Restart(), clock, () => service.Events.Contains("auction:8673"));
@@ -2732,7 +2739,9 @@ internal static partial class HuntTests
         }
         public Task<CarriedArrowStock> ReadCombatArrowsAsync(CancellationToken token) =>
             GunEquipped ? throw new InvalidOperationException("持枪不应查战斗箭量。") : ReadCarriedArrowsAsync(token);
+        internal bool RejectAmmo;
         public Task<EquippedRangedWeapon> ReadRangedWeaponAsync(CancellationToken token) =>
+            RejectAmmo ? throw new InvalidOperationException("当前动作无需读取远程武器。") :
             Task.FromResult(new EquippedRangedWeapon(Supplies.Session, 1, 2, GunEquipped ? 3u : 2u));
         public Task<CarriedArrowStock> ReadCarriedArrowsAsync(CancellationToken token) => Task.FromResult(new CarriedArrowStock(
             Supplies.Session, Supplies.Arrows, BackpackArrows));

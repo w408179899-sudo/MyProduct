@@ -73,7 +73,7 @@ internal static class SmoothMovingObstacleTests
     {
         foreach (var blind in new[] { false, true })
         {
-            var device = new RouteExecutionTests.SimulatedInput(0, 10) { YawDegreesPerCount = blind ? 0 : 1d / 4.45 };
+            var device = new RouteExecutionTests.SimulatedInput(0, 10) { AllowCursorReset = blind, YawDegreesPerCount = blind ? 0 : 1d / 4.45 };
             var route = new CoordinateRoute(1, default, [Goal], 25) { SmoothGround = Floor };
             var armed = true;
             var retreat = route with { Waypoints = [new(-12, 0, 0)], TemporaryRetreat = true };
@@ -99,7 +99,7 @@ internal static class SmoothMovingObstacleTests
             catch (OperationCanceledException) when (timeout.IsCancellationRequested && !blind) { }
             catch (RouteHazardException) when (blind) { }
             Check(!device.Walking && !device.Right && !armed &&
-                (blind ? device.Starts == 1 : device.Starts == 2 && Math.Abs(device.Yaw - 180) <= 3),
+                (blind ? device.Starts == 1 && device.CursorMoves.Count == 3 : device.Starts == 2 && Math.Abs(device.Yaw - 180) <= 3),
                 "避险掉头应在下一次怪物扫描前完成并核对朝向，无相机反馈时不能重复盲转或发 W。");
         }
     }

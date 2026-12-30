@@ -49,7 +49,7 @@ internal sealed partial class HuntController
 
     private async Task<bool> HunterHasNoArrowsAsync(HuntWorld frame, CancellationToken token)
     {
-        if (_hunterRangedSpells is null || maintenance is null) return false;
+        if (_hunterRangedSpells is not { Count: > 0 } || maintenance is null) return false;
         var weapon = await maintenance.ReadRangedWeaponAsync(token).ConfigureAwait(false);
         if (weapon.Session != frame.Session) return false;
         var stock = weapon.IsGun ? null : await maintenance.ReadCombatArrowsAsync(token).ConfigureAwait(false);

@@ -14,7 +14,7 @@ internal static class MonsterSnapshotTests
         var header = new byte[16];
         WriteUInt64LittleEndian(header, 1024);
         WriteUInt64LittleEndian(header.AsSpan(8), 0x40000);
-        var fullReads = 0;
+        var pageReads = 0;
         var shortTable = false;
         var shortSlot = false;
         uint template = 10;
@@ -27,10 +27,11 @@ internal static class MonsterSnapshotTests
         var memory = new WowMonsterProbe.MonsterMemory((address, length, _) =>
         {
             if (address == 0x30060) return header.ToArray();
-            if (address == 0x40000 && length == rows.Length)
+            if (address >= 0x40000 && address < 0x48000 && length > 32)
             {
-                fullReads++;
-                return shortTable ? rows[..32480] : rows.ToArray();
+                Check(length <= 4096);
+                pageReads++;
+                return shortTable ? [] : rows.AsSpan((int)(address - 0x40000), (int)length).ToArray();
             }
             if (address >= 0x40000 && address < 0x48000 && length == 32)
                 return shortSlot ? [] : rows.AsSpan((int)(address - 0x40000), 32).ToArray();
@@ -49,26 +50,26 @@ internal static class MonsterSnapshotTests
             return data;
         });
         Move(5);
-        Check(locator.ReadPlayerFaction(memory, session).Faction.TemplateId == 10 && fullReads == 1);
+        Check(locator.ReadPlayerFaction(memory, session).Faction.TemplateId == 10 && pageReads == 1);
         template = 20;
         shortTable = true;
-        Check(locator.ReadPlayerFaction(memory, session).Faction.TemplateId == 20 && fullReads == 1);
+        Check(locator.ReadPlayerFaction(memory, session).Faction.TemplateId == 20 && pageReads == 1);
         shortSlot = true;
         try { locator.ReadPlayerFaction(memory, session); Check(false); }
         catch (WowDmaShortReadException) { }
         shortSlot = shortTable = false;
-        var before = fullReads;
-        Check(locator.ReadPlayerFaction(memory, session).Object == 0x70000 && fullReads == before + 1);
+        var before = pageReads;
+        Check(locator.ReadPlayerFaction(memory, session).Object == 0x70000 && pageReads == before + 1);
         Move(21);
         locator.ReadPlayerFaction(memory, session);
-        Check(fullReads == before + 2);
+        Check(pageReads == before + 2);
         session = session with { Map = 2 };
         locator.ReadPlayerFaction(memory, session);
-        Check(fullReads == before + 3);
+        Check(pageReads == before + 3);
         session = session with { Actor = Guid.NewGuid() };
         Move(21);
         locator.ReadPlayerFaction(memory, session);
-        Check(fullReads == before + 4);
+        Check(pageReads == before + 4);
     }
 
     internal static void TargetContinuityTreatsInactiveEntityAsUnverified()
@@ -180,6 +181,21 @@ internal static class MonsterSnapshotTests
         readMap[module + 0x2083ADB] = Convert.FromHexString("4C8968D84C8BEA488B159F8621064C8970D0E8AE830000488D5590");
         readMap[module + 0x2FD6309] = Convert.FromHexString("8B4A08488D157DB424020FB64624850C820F8495000000");
         readMap[module + 0x2FD7A95] = Convert.FromHexString("488B80301E0000B9FFFFFF7F483BC1440FB6C6400FB6D70F4EC8E88CFDFFFF");
+        var allowTarget = false;
+        var targetReads = 0;
+        var fields = WowSkillSignatures.Resolve(module, (address, length) =>
+        {
+            if (address == module || address == module + 0x2083ADB) return Read(address, length);
+            if (address != module + 0x2FACE71) throw new InvalidOperationException("不应读取无关的怪物或技能特征码。");
+            targetReads++;
+            if (!allowTarget) throw new IOException("target unavailable");
+            return Convert.FromHexString("0F1005000000000F2903EB0041B9E3000000");
+        });
+        Check(fields.World.ObjectManagerRva == 0x829C188 && targetReads == 0);
+        try { _ = fields.SelectedTarget; Check(false); }
+        catch (IOException) { }
+        allowTarget = true;
+        Check(fields.SelectedTarget == 0x2FACE78 && fields.SelectedTarget == 0x2FACE78 && targetReads == 2);
         var layout = WowMonsterLayout.Resolve(module, Read);
         Check(layout is { ObjectManagerRva: 0x829C188, TypeTableRva: 0x5221790, HealthOffset: 0x1E28,
             MaxHealthOffset: 0x1E30, DeathFlagsOffset: 0x1E60, DeadMask: 0x2000, NpcFlagsOffset: 0x1D04 });

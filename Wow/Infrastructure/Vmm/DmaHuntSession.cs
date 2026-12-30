@@ -25,7 +25,7 @@ internal sealed partial class DmaHuntSession(WowSkillSnapshotProvider snapshots,
     MonsterSnapSettings? monsterSnap = null, bool releaseRightInCombat = false, bool useMiddleMouse = false,
     bool includePlayers = false) :
     IHuntSession, ISkinningSession, IHuntMaintenanceSession, IHuntCareSession, IMaintenanceDirectory,
-    IHuntEquipmentSession, IHuntBagExpansionSession, ISpiritHealerRecoverySession, IStatusSkillSession, IHuntMovementReadiness,
+    IHuntEquipmentSession, IHuntBagExpansionSession, ISpiritHealerRecoverySession, IStatusSkillSession, ICityBuffSession, IHuntMovementReadiness,
     ITravelSurveySource
 {
     private readonly MonsterSnapSettings? _snap = monsterSnap?.ForCombat;
@@ -174,6 +174,8 @@ internal sealed partial class DmaHuntSession(WowSkillSnapshotProvider snapshots,
     }
 
     public Task<HuntCareSnapshot> ReadCareAsync(CancellationToken token) => snapshots.ReadCareAsync(token, forHunt: true);
+
+    public Task<CityBuffState?> ReadCityBuffsAsync(CancellationToken token) => snapshots.ReadCityBuffsAsync(token);
 
     public Task<StatusSkillFrame?> ReadStatusAsync(CancellationToken token) => snapshots.ReadStatusForMaintenanceAsync(token);
 

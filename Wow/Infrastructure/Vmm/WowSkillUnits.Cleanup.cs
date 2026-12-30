@@ -18,8 +18,8 @@ internal sealed partial class WowSkillUnits
         var position = ToPoint(Position(player));
         var alive = Life(player, hunt) == HuntLife.Alive;
         var soft = memory.Relative(softAddress, 16);
-        var selected = memory.Relative(memory.Layout.SelectedTarget, 20);
         var useSoft = soft.AsSpan().ContainsAnyExcept((byte)0);
+        var selected = useSoft ? [] : memory.Relative(memory.Layout.SelectedTarget, 20);
         ReadOnlySpan<byte> target = useSoft ? soft : selected.AsSpan(0, 16);
         var high = ReadUInt64LittleEndian(target[8..]);
         var id = new Guid(target);
@@ -31,7 +31,7 @@ internal sealed partial class WowSkillUnits
             CommandKeyObservation.Unbound;
         Require(Valid(player) && memory.UInt64(session.Module + memory.Layout.World.ObjectManagerRva) == manager &&
             memory.Relative(softAddress, 16).AsSpan().SequenceEqual(soft) &&
-            memory.Relative(memory.Layout.SelectedTarget, 20).AsSpan().SequenceEqual(selected),
+            (useSoft || memory.Relative(memory.Layout.SelectedTarget, 20).AsSpan().SequenceEqual(selected)),
             "读取期间商人交互目标发生变化。");
         return new(new(session, alive, position, id, npc, select.Key), true) { SelectKeyObserved = select.Observed };
     }

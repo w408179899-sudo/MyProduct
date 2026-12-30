@@ -72,10 +72,35 @@ internal static class SmoothPursuitTurnTests
             Check(trial.Error is null && trial.StartYaw <= 1 && trial.Batches == 0,
                 $"窄路、起步弧线受阻或已锁定时应保留精准转向，场景 {cause}。");
         }
-        foreach (var cause in new[] { "stale", "frozen", "replan", "hazard" })
+        var rejected = await RunAsync(177, "rejected");
+        Check(rejected.Error is null && rejected.Device.CursorMoves.Count == 3 && rejected.Device.Starts == 1,
+            "a rejected drag should reset and retry from a new pose");
+        var moving = await RunAsync(15, "recover");
+        Check(moving.Error is null && moving.Device.CursorMoves.Count == 3 && moving.Device.Starts == 2 &&
+              moving.Device.Events.IndexOf("w-up") < moving.Device.Events.IndexOf("cursor-move"),
+            "stop before recovering a frozen moving turn");
+        var recovered = await RunAsync(177, "recover");
+        Check(recovered.Error is null && recovered.Device.CursorMoves.Count > 0 &&
+              recovered.Device.Events.Count(e => e == "right-down") == 2 &&
+              recovered.Device.Starts == 1 && recovered.StartYaw <= 18 && recovered.Batches == 4,
+            "快速转向无响应时应复位鼠标，按剩余角度转好后再前进。");
+        var slow = await RunAsync(177, "slow");
+        Check(slow.Error is RouteHazardException && slow.Device.CursorMoves.Count == 3 &&
+              slow.Batches == 16 && slow.Device.Starts == 0, "partial turns must have a bounded retry");
+        var frozen = await RunAsync(177, "frozen");
+        Check(frozen.Error is RouteHazardException && frozen.Device.Starts == 0 && frozen.Batches == 2 &&
+              frozen.Device.Events.Count(e => e == "right-down") == 2,
+            "复位后仍无响应只允许重试一次。");
+        var delayed = await RunAsync(177, "delayed");
+        Check(delayed.Error is null && delayed.Device.CursorMoves.Count > 0 && delayed.Batches == 1 &&
+              delayed.StartYaw <= 1, "复位期间已转到目标角度时不能重复拖动。");
+        var interrupted = await RunAsync(177, "resetHazard");
+        Check(interrupted.Error is RouteHazardException && interrupted.Device.CursorMoves.Count > 0 &&
+              interrupted.Batches == 1 && interrupted.Device.Starts == 0, "复位期间出现危险时禁止继续转向和前进。");
+        foreach (var cause in new[] { "stale", "reversed", "replan", "hazard" })
         {
             var trial = await RunAsync(177, cause);
-            Check(trial.Device.Starts == 0 && trial.Batches == 1 && (cause switch
+            Check(trial.Device.Starts == 0 && trial.Batches == (cause == "reversed" ? 2 : 1) && (cause switch
             {
                 "stale" => trial.Error is CameraFeedbackTimeoutException,
                 "replan" => trial.Error is RouteWalkBlockedException,
@@ -109,6 +134,9 @@ internal static class SmoothPursuitTurnTests
 
     internal static async Task EscapeFeedbackAsync()
     {
+        var recovered = await RunAsync(176, "recover", escape: true);
+        Check(recovered.Error == null && recovered.Device.CursorMoves.Count == 3 && recovered.Device.Starts == 1,
+            "escape turn should retry after reset");
         foreach (var scenario in new[] { "stale", "hazard", "reversed", "frozen" })
         {
             var trial = await RunAsync(176, scenario, escape: true);
@@ -121,7 +149,9 @@ internal static class SmoothPursuitTurnTests
         RunAsync(double yaw, string scenario = "", int? directAngle = null, bool escape = false)
     {
         var device = new SimulatedInput(yaw, scenario == "slope" ? 15.75 : 10)
-            { YawDegreesPerCount = (scenario == "reversed" ? -1 : 1) / 4.45, CameraNeedsRecovery = scenario == "frozen" };
+            { YawDegreesPerCount = (scenario switch { "reversed" => -1, "frozen" => 0, "slow" => .05, _ => 1 }) / 4.45,
+              AllowCursorReset = scenario is "reversed" or "slow", RejectFirstDrag = scenario == "rejected",
+              CameraNeedsRecovery = scenario is "frozen" or "recover" or "delayed" or "resetHazard" };
         double? startYaw = null;
         var timer = new System.Diagnostics.Stopwatch();
         device.Walked += () =>
@@ -147,7 +177,8 @@ internal static class SmoothPursuitTurnTests
                 replacement = true;
                 return plan with { SmoothGround = ground with { Open = () => (_, _) => null } };
             },
-            MovementObstacles = () => scenario == "hazard" && device.Moves.Count != 0
+            MovementObstacles = () => scenario == "hazard" && device.Moves.Count != 0 ||
+                scenario == "resetHazard" && device.CursorMoves.Count != 0
                 ? HuntMonsterObstacles.Empty.WithTerrainExclusion(new(4, 0, 0)) : HuntMonsterObstacles.Empty
         };
         if (escape)
@@ -175,6 +206,8 @@ internal static class SmoothPursuitTurnTests
         var stamp = DateTimeOffset.UnixEpoch;
         var follower = new RouteFollower(_ =>
         {
+            if (scenario == "delayed" && device.CursorMoves.Count > 0 && device.Yaw == yaw)
+                device.DriftYaw(-yaw);
             if (scenario != "stale" || device.Moves.Count == 0) stamp = stamp.AddMilliseconds(60);
             if (device.Walking)
             {

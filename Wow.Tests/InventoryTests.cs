@@ -124,7 +124,9 @@ internal static class InventoryTests
                 throw new WowDmaShortReadException("visibility", address, size, 0, null);
             if (failFirstSlot && address == buttonFrame + 0x148) return [];
             if (instructions.TryGetValue(address, out var instruction)) return instruction;
-            if (shortNodeTail && address == shortNodes && address + (uint)size > pageEnd)
+            if (shortNodeTail && address >= shortNodes && address < pageEnd && size > 4096)
+                throw new InvalidOperationException("控件查询不得整读跨页节点表。");
+            if (shortNodeTail && address >= shortNodes && address < pageEnd && address + (uint)size > pageEnd)
             {
                 var availableBytes = (int)(pageEnd - address);
                 throw new WowDmaShortReadException("控件 Lua 节点末尾短读。", address, size, availableBytes, availableBytes);
@@ -996,7 +998,7 @@ internal static class InventoryTests
             Check(reader.ReadMaintenanceSupplies(scope, layout, default) is
                 { FreeBagSlots: 1, Arrows.Quantity: 212, NeedsRepair: true, HasBrokenEquipment: true },
                 "表尾缺 160 字节时，末个可读行的箭量和装备零耐久均应生效。");
-            Check(fullReads == 1 && blockReads is > 0 and <= 12, "整表短读后按页补读，不逐行扫描。");
+            Check(fullReads == 0 && blockReads is > 0 and <= 12, "按需分块定位，不整读或逐行扫描。");
             Check(reader.ReadCarriedArrows(scope, layout, default).Quiver.Quantity == 212 &&
                 reader.ReadInventory(scope, layout, false, default).Inventory.Items.Length == 2 &&
                 reader.ReadBagExpansionContents(scope, layout, default).Capacity == 3 &&
@@ -1092,11 +1094,12 @@ internal static class InventoryTests
             hole = 0;
             fullReads = blockReads = 0;
             Check(reader.ReadCarriedArrows(scope, layout, default).Quiver.Quantity == 212 &&
-                fullReads == 1 && blockReads == 0, "恢复后直接整读一次。");
-            hole = tail;
+                fullReads == 0 && blockReads is > 0 and <= 12, "恢复后仍按需定位。");
+            hole = table;
+            blockReads = 0;
             cancel = true;
             try { reader.ReadCarriedArrows(scope, layout, stop.Token); }
-            catch (OperationCanceledException) when (stop.IsCancellationRequested && blockReads == 0) { return; }
+            catch (OperationCanceledException) when (stop.IsCancellationRequested && blockReads == 1) { return; }
             throw new InvalidOperationException("停止后不应继续分块重读。");
         }
 

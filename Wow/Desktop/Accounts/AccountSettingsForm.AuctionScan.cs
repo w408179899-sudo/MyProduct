@@ -6,6 +6,17 @@ namespace Wow.Desktop.Accounts;
 
 internal sealed partial class AccountSettingsForm
 {
+    private readonly RadioButton _scanStandard = new() { Name = "auctionStandard", Text = "普通扫货", Checked = true, AutoSize = true };
+    private readonly RadioButton _scanOneKey = new() { Name = "auctionPlugin", Text = "一键购买", AutoSize = true };
+    private readonly Button _scanPickKey = Button("选键", "auctionPickKey");
+    private string _scanPurchaseKey = "";
+
+    private void SetScanKey(string key)
+    {
+        _scanPurchaseKey = key;
+        _scanPickKey.Text = string.IsNullOrEmpty(key) ? "选键" : KeyboardPickerDialog.DisplayKey(key);
+    }
+
     private readonly TextBox _scanCategory = TextField("auctionCategory");
     private readonly TextBox _scanSubcategory = TextField("auctionSubcategory");
     private readonly TextBox _scanItem = TextField("auctionItem");
@@ -37,6 +48,9 @@ internal sealed partial class AccountSettingsForm
 
     private void ApplyAuctionScan(AuctionScanSettings rule)
     {
+        SetScanKey(rule.PurchaseKey ?? "");
+        _scanStandard.Checked = !rule.OneKeyPurchase;
+        _scanOneKey.Checked = rule.OneKeyPurchase;
         SetScanMailbox(rule.Mailbox);
         _scanNpc = rule.AuctionNpc;
         _scanNpcDisplay.Text = FormatMaintenanceNpc(_scanNpc);
@@ -67,6 +81,7 @@ internal sealed partial class AccountSettingsForm
         (long)(_scanGold.Value * 10000 + _scanSilver.Value * 100 + _scanCopper.Value),
         _scanCategory.Text, _scanSubcategory.Text, _scanTimeout.Value, (int)_scanQuantity.Value, _retryUncharged.Checked, _scanItemId)
         {
+            OneKeyPurchase = _scanOneKey.Checked, PurchaseKey = _scanPurchaseKey,
             HourlyService = _hourlyService.Checked,
             AuctionNpc = _scanNpc, Mailbox = _scanMailbox,
             ReserveCopper = (long)(_reserveGold.Value * 10000 + _reserveSilver.Value * 100 + _reserveCopper.Value)
@@ -308,7 +323,27 @@ internal sealed partial class AccountSettingsForm
         };
         var stats = Caption("本轮统计    尚未开始");
         stats.Name = "auctionStats";
-        stats.ForeColor = Color.FromArgb(9, 84, 137);
+        var sales = Caption("");
+        sales.Name = "auctionPluginSales";
+        sales.ForeColor = stats.ForeColor = Color.FromArgb(9, 84, 137);
+        const string pluginHelp = "只连按所选热键，直到手动停止。商品、单价、每次数量和保留金由游戏插件控制。";
+        void ShowMode()
+        {
+            _scanPickKey.Enabled = _scanOneKey.Checked && _auctionRequest is null;
+            sales.Visible = _scanOneKey.Checked;
+            sales.Text = "按本次开窗和当前商品统计成交，发键次数不等于成交件数。";
+            stats.Text = _scanOneKey.Checked ? pluginHelp : "本轮统计    尚未开始";
+            _settingsHelpTip.SetToolTip(start, _scanOneKey.Checked ? pluginHelp : "按本页设置扫货，绑定拍卖师和邮箱后自动循环。");
+        }
+        _scanOneKey.CheckedChanged += (_, _) => { ShowMode(); MarkDirty(); };
+        _scanPickKey.Click += (_, _) =>
+        {
+            using var picker = new KeyboardPickerDialog(_scanPurchaseKey, "选择插件购买热键");
+            if (picker.ShowDialog(this) != DialogResult.OK || picker.SelectedKey is not { } key) return;
+            SetScanKey(key);
+            MarkDirty();
+        };
+        ShowMode();
         var npcRow = MaintenanceNpcRow("拍卖师", _scanNpcDisplay, readNpc, () => _scanNpc,
             npc => _scanNpc = npc, npc => npc.CanAuction, "请在游戏中选中一位拍卖师，再点绑定。");
         var bindMailbox = Button("绑定附近邮箱", "scanMailboxBind");
@@ -344,12 +379,13 @@ internal sealed partial class AccountSettingsForm
             MarkDirty();
             status.Text = "已解除邮箱绑定";
         };
-        var options = SettingsLayout.Section("逐件购买（绑定拍卖师和邮箱后自动循环，买满或余额低于保留金额时收件并上架当前物品）",
+        var options = SettingsLayout.Section("购买模式",
+            Row(_scanStandard, _scanOneKey, _scanPickKey, Caption("一键购买请选与游戏插件相同的热键。下方交易设置仅用于普通扫货。")),
             npcRow, mailboxRow,
             Row(Caption("物品全名"), _scanItem, Caption("每轮数量"), _scanQuantity,
                 Caption("最高单价（含）"), _scanGold, Caption("金"), _scanSilver, Caption("银"), _scanCopper, Caption("铜"), addFavorite, _hourlyService),
             Row(Caption("转圈后重开拍卖行"), _scanTimeout, timeoutLabel, _retryUncharged, Caption("我的收藏"), favorites, removeFavorite),
-            Row(stats),
+            Row(stats), Row(sales),
             Row(start, stop, status, manual, list));
         layout.Controls.Add(options, 0, 2);
         layout.SetColumnSpan(options, 2);
@@ -368,6 +404,11 @@ internal sealed partial class AccountSettingsForm
                 return;
             }
             var rule = ReadAuctionScan();
+            if (action == ScanAction.Purchase && rule.OneKeyPurchase && string.IsNullOrWhiteSpace(rule.PurchaseKey))
+            {
+                status.Text = "请先选择插件购买热键";
+                return;
+            }
             if (action == ScanAction.ListBags && rule.Item.Length == 0)
             {
                 status.Text = "请先选择要上架的扫拍卖物品";
@@ -375,6 +416,7 @@ internal sealed partial class AccountSettingsForm
             }
             using var request = new CancellationTokenSource();
             _auctionRequest = request;
+            _scanStandard.Enabled = _scanOneKey.Enabled = _scanPickKey.Enabled = false;
             foreach (var field in fields) field.Enabled = false;
             mailboxRow.Enabled = npcRow.Enabled = _scanTimeout.Enabled = _save.Enabled = false;
             categories.Enabled = grid.Enabled = filter.Enabled = load.Enabled = start.Enabled = manual.Enabled = list.Enabled = false;
@@ -386,8 +428,18 @@ internal sealed partial class AccountSettingsForm
             void RenderStats()
             {
                 if (scan is null || IsDisposed) return;
-                var value = scan.Latest;
                 var elapsed = scan.Elapsed;
+                if (rule.OneKeyPurchase)
+                {
+                    sales.Text = scan.PluginSummary;
+                    var sent = scan.KeyCount;
+                    var rate = sent > 0 ? $"{sent / elapsed.TotalSeconds:F1} 次/秒" : "—";
+                    var interval = sent > 0 ? $"{elapsed.TotalMilliseconds / sent:F1} ms" : "—";
+                    stats.Text = $"一键购买 · {KeyboardPickerDialog.DisplayKey(rule.PurchaseKey)}     已发键 {sent} 次     " +
+                        $"平均速度 {rate}     平均间隔 {interval}     用时 {(int)elapsed.TotalHours:D2}:{elapsed.Minutes:D2}:{elapsed.Seconds:D2}";
+                    return;
+                }
+                var value = scan.Latest;
                 var detail = value.UnverifiedDebit > 0 ? $"（另扣 {AuctionMaterial.Money(value.UnverifiedDebit)}）" : "";
                 var text = $"本轮 · {rule.Item}     已买 {value.Purchased}/{rule.Quantity} 件     " +
                     $"花费 {AuctionMaterial.Money(value.Spent)}     均价 {value.Average}     " +
@@ -438,6 +490,8 @@ internal sealed partial class AccountSettingsForm
                 if (!IsDisposed)
                 {
                     RenderStats();
+                    _scanStandard.Enabled = _scanOneKey.Enabled = true;
+                    _scanPickKey.Enabled = _scanOneKey.Checked;
                     foreach (var field in fields) field.Enabled = true;
                     mailboxRow.Enabled = npcRow.Enabled = _scanTimeout.Enabled = _save.Enabled = true;
                     categories.Enabled = grid.Enabled = filter.Enabled = true;

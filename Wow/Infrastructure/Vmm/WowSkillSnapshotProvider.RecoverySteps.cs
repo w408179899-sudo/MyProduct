@@ -27,6 +27,45 @@ internal sealed partial class WowSkillSnapshotProvider
     private readonly Dictionary<UiRemedy, long> _lastRemedy = [];
     private int _recovering;
 
+    private readonly Dictionary<string, (ulong Address, long Start, long Last)> _cacheFailures = [];
+    private long? _lastCacheRefresh;
+
+    // Called under the provider gate after rechecking the session. Never replay input
+    // or clear a publication. The next ordinary capture must pass all checks again.
+    private void TrackCacheRecovery<T>(Channel<T> channel, string stage, Exception error) where T : class
+    {
+        if (reader is not IWowWakeSource source || _uiReloadInProgress || HasPendingTrade()) return;
+        ulong address;
+        if (error is WowDmaShortReadException dma && dma.Data["panelFrame"] is null &&
+            (stage == "prepare_session" || ReferenceEquals(channel, World)))
+            address = dma.Address;
+        else if ((ReferenceEquals(channel, PricedDiscardList) || ReferenceEquals(channel, DiscardList)) &&
+                 error.Data["inventoryObjectTypeAddress"] is ulong itemAddress)
+            address = itemAddress;
+        else return;
+
+        var now = _accountClock.GetTimestamp();
+        if (!_cacheFailures.TryGetValue(channel.Name, out var fault) || fault.Address != address ||
+            _accountClock.GetElapsedTime(fault.Last, now) > WaitGap)
+        {
+            _cacheFailures[channel.Name] = (address, now, now);
+            return;
+        }
+        _cacheFailures[channel.Name] = (address, fault.Start, now);
+        if (_accountClock.GetElapsedTime(fault.Start, now) < CommonRecovery.Trigger ||
+            _lastCacheRefresh is { } last && _accountClock.GetElapsedTime(last, now) < CommonRecovery.Passive) return;
+        _lastCacheRefresh = now;
+        bool refreshed;
+        try { refreshed = source.RefreshUiCaches(); }
+        catch (Exception ex) when (WowSkillMemory.IsReadIssue(ex) || ex is InvalidOperationException)
+        { refreshed = false; }
+        logger.Warn("skill.snapshot.cache_refresh", new Dictionary<string, object?>
+        {
+            ["channel"] = channel.Name, ["readStage"] = stage, ["processId"] = _session?.ProcessId,
+            ["readAddress"] = $"0x{address:X}", ["success"] = refreshed
+        });
+    }
+
     private void CompleteBlockage(string channel)
     {
         if (!_blockages.Remove(channel, out var fault) || fault.Refreshed is null) return;

@@ -333,6 +333,7 @@ internal sealed partial class HuntController(AccountAutomationSettings settings,
             ClearLoot();
             ResetBagExpansion();
             _bagExpansionPending = bagExpansion is not null && settings.Maintenance.BagFilter.Discard.Count != 0;
+            _initialBagCheck = _bagExpansionPending;
             ResetMaintenance();
             _pointTaxi = null;
             _nextAutoEquip = default;
@@ -986,7 +987,9 @@ internal sealed partial class HuntController(AccountAutomationSettings settings,
             return true;
         }
         if (await TryStartMeleeAsync(combat, token).ConfigureAwait(false)) return true;
-        var outOfArrows = await HunterHasNoArrowsAsync(frame, token).ConfigureAwait(false);
+        var outOfArrows = sight is not (AttackSight.Blocked or AttackSight.Unavailable) &&
+            !EnteredHunterMeleeRange(combat) &&
+            await HunterHasNoArrowsAsync(frame, token).ConfigureAwait(false);
         if ((!inRange && !outOfArrows && combat.HunterRange != HunterRange.TooClose) ||
             (!outOfArrows && combat.HunterRange == HunterRange.TooFar) || sight is AttackSight.Blocked or AttackSight.Unavailable)
         {

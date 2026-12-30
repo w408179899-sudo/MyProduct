@@ -14,7 +14,7 @@ internal static class StormwindTravelTests
     {
         var navigation = new HuntTests.FakeHuntNavigation
         {
-            MaintenanceLeg = (_, _, _) => throw new InvalidOperationException("商人返程不应接回拍卖行路线")
+            MaintenanceLeg = (_, _, _) => null
         };
         foreach (var city in new[] { StormwindMaintenance.Route, IronforgeMaintenance.GunRoute,
             IronforgeMaintenance.BowRoute, OrgrimmarMaintenance.Route })
@@ -36,7 +36,7 @@ internal static class StormwindTravelTests
             { FixedCity = "Ironforge", CleanupNpc = manual, UseCityHearthstone = true }).Normalize().ApplyTo(new());
         var nav = new HuntTests.FakeHuntNavigation
         {
-            MaintenanceLeg = (_, _, _) => throw new InvalidOperationException("固定整备路段不应重新规划。")
+            MaintenanceLeg = (_, _, _) => null
         };
         foreach (var (subclass, entry) in new[] { (3u, 5123u), (2u, 5122u), (18u, 5122u) })
         {
@@ -50,7 +50,7 @@ internal static class StormwindTravelTests
             var start = new RoutePosition(0, city.Flight, DateTimeOffset.UnixEpoch);
             var inn = start with { Point = new(-4840.232m, -860.3801m, 501.9138m) };
             var fromInn = city.Plan(inn, city.Merchant.Position!.Value, nav, null, default, fromInn: true);
-            if (!city.DirectFromHearthstone(true, inn) || fromInn is null ||
+            if (!city.DirectFromHearthstone(true, inn) || fromInn is not { BuiltInCityRoute: true } ||
                 fromInn.Waypoints[^1] != city.Legs[0].Approach[^1] || fromInn.Waypoints[0].Y != -870.666m)
                 throw new InvalidOperationException("铁炉堡旅店路线必须先出门，再接入正确楼层。");
             var holidayObstacle = HuntMonsterObstacles.Empty.WithForecasts([new(new(-4924m, -984.4m, 501.45m), 4, 2, false)]);
@@ -106,7 +106,7 @@ internal static class StormwindTravelTests
         if (Trip(field, city.Flight, "city_in")?.To.EntryId != 3310 ||
             Trip(city.Flight, field, "city_out")?.From.EntryId != 3310)
             throw new InvalidOperationException("奥格瑞玛往返选站错误。");
-        nav.MaintenanceLeg = (_, _, _) => throw new InvalidOperationException("固定路线不应重新规划。");
+        nav.MaintenanceLeg = (_, _, _) => null;
         var start = new RoutePosition(1, city.Flight, DateTimeOffset.UnixEpoch);
         foreach (var (goal, arrival) in new[]
         {
@@ -159,7 +159,7 @@ internal static class StormwindTravelTests
     {
         var navigation = new HuntTests.FakeHuntNavigation
         {
-            MaintenanceLeg = (_, _, _) => throw new InvalidOperationException("已在录制路线上，不应重新规划。")
+            MaintenanceLeg = (_, _, _) => null
         };
         var start = new RoutePosition(0, StormwindMaintenance.Flight, DateTimeOffset.UnixEpoch);
         var landing = start with { Point = new(-8867.79m, 673.673m, 97.98177m) };

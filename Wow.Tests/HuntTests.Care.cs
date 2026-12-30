@@ -15,6 +15,24 @@ internal static partial class HuntTests
     private static readonly CareAction CarePotion = new(CareMethod.Potion, 118, "D5");
     private static readonly CareAction MendPet = new(CareMethod.Skill, 3661, "D4");
 
+    [System.Runtime.CompilerServices.UnsafeAccessor(System.Runtime.CompilerServices.UnsafeAccessorKind.Method,
+        Name = "ShouldPauseMovementForCareAsync")]
+    private static extern Task<bool> PauseForCare(HuntController bot, HuntWorld frame, CancellationToken token,
+        bool resourcesOnly, bool onlyMendPet);
+
+    internal static async Task SkipIneligibleCareAsync()
+    {
+        var game = new Fake { Care = CareFrame(false) };
+        var aura = new CareRule(CareSubject.PlayerAura, CareTiming.AfterCombat, CareSkill, AuraId: 13163);
+        var bot = NewBot(game, new Clock(), Settings with { Care = new() { Rules = [aura] } });
+        foreach (var resourcesOnly in new[] { true, false })
+            Check(!await PauseForCare(bot, FrameWorld(), default, resourcesOnly, false) && game.CareReads == 0,
+                "战后增益不参与资源检查和战斗移动检查。");
+        var active = NewBot(game, new Clock(), Settings with { Care = new() { Rules = [aura with { Timing = CareTiming.Always }] } });
+        await PauseForCare(active, FrameWorld(), default, false, false);
+        Check(game.CareReads == 1, "移动中仍需读取适用规则。");
+    }
+
     internal static async Task PetLevelLimitAsync()
     {
         var heal = new CareRule(CareSubject.PetHealth, CareTiming.Always, MendPet, BelowPercent: 75);

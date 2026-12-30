@@ -8,6 +8,29 @@ namespace Wow.Tests;
 
 internal static partial class HuntTests
 {
+    internal static async Task StartupBagRetryAsync()
+    {
+        foreach (var delay in new[] { 100, 8000 })
+        {
+            var clock = new Clock();
+            var game = FreeGame(FreeMonster("目标", 15, 2));
+            var expansion = new BagExpansionFake();
+            expansion.Run = () =>
+            {
+                clock.Advance(delay);
+                return expansion.Checks == 1 ? BagExpansionResult.Deferred : BagExpansionResult.Finished;
+            };
+            var settings = Settings with { Maintenance = new() { BagFilter = new() { Discard = ["破损"] } } };
+            var bot = new HuntController(settings, game, NoOpAppLogger.Instance, [], [], clock,
+                new FakeHuntNavigation(), bagExpansion: expansion);
+            await bot.TickAsync(default);
+            Check(expansion.Checks == 1, "启动先检查背包");
+            clock.Advance(300);
+            await bot.TickAsync(default);
+            Check(expansion.Checks == (delay == 100 ? 2 : 1), "短暂延迟保留重试，超时后停止本轮检查");
+        }
+    }
+
     internal static async Task ExpandsAfterLootBeforeFullBagMaintenanceAsync()
     {
         var clock = new Clock();

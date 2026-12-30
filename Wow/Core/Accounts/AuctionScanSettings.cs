@@ -17,6 +17,8 @@ internal sealed record AuctionScanSettings(string Item = "魔纹布", long MaxCo
     int TimeoutSeconds = 2, int Quantity = 1, bool RetryUncharged = false, int ItemId = 0)
 {
     internal const int MaxQuantity = 20000;
+    public bool OneKeyPurchase { get; init; }
+    public string PurchaseKey { get; init; } = "";
     public bool HourlyService { get; init; } = true;
     public long ReserveCopper { get; init; } = 2000;
     public AuctionMailboxBinding? Mailbox { get; init; }

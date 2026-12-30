@@ -88,10 +88,9 @@ internal sealed class WowSkillRanges(WowSkillMemory memory)
         var last = ReadUInt32LittleEndian(storage.AsSpan(0x44));
         Require(id >= first && id <= last, "技能射程编号超出表范围。");
         var count = BoundedCount(ReadUInt64LittleEndian(storage.AsSpan(0xB8)), 16384);
-        var index = memory.Read(Pointer(storage.AsSpan(0xB0)), count * 4);
-        var row = -1;
-        for (var p = 0; p < index.Length; p += 4)
-            if (ReadUInt16LittleEndian(index.AsSpan(p)) == id - first) { row = index[p + 2]; break; }
+        var index = TablePages.First(memory, Pointer(storage.AsSpan(0xB0)), count, 4, 4,
+            entry => ReadUInt16LittleEndian(entry) == id - first);
+        var row = index is null ? -1 : index[2];
         Require(row >= 0 && row < storage[0x48], "技能射程记录不在已验证的压缩存储中。");
         var stride = ReadUInt32LittleEndian(storage.AsSpan(0x38));
         Require(stride is >= 12 and <= 128, "技能射程记录长度无效。");

@@ -34,6 +34,28 @@ internal static partial class ClientGroundNavigation
         return route with { SmoothGround = ground };
     }
 
+    internal static SmoothGround? PrepareFixedGround(IWowNavigationArchive archive, CoordinateRoute route,
+        NavigationMeshCache? cache, Func<HuntRoutePoint, HuntRoutePoint, bool> passage,
+        HuntMonsterObstacles? obstacles, CancellationToken token)
+    {
+        var targets = route.Waypoints.Select(p => (RcVec3f?)ToMesh(p)).ToArray();
+        var mesh = LoadLocalMesh(archive, route.MapId, ToMesh(route.Start), targets, 4, null, cache, token,
+            detailed: true, sequential: true);
+        var trace = OpenTrace(mesh, passage);
+        var precise = route.JumpWaypoints.ToHashSet();
+        var from = route.Start;
+        for (var i = 0; i < route.Waypoints.Count; i++)
+        {
+            token.ThrowIfCancellationRequested();
+            var to = route.Waypoints[i];
+            if (trace(from, to) is not { } hit || Math.Abs(hit.End.Z - to.Z) > 1) precise.Add(i);
+            from = to;
+        }
+        if (precise.Count == route.Waypoints.Count) return null;
+        return new SmoothGround(() => OpenTrace(mesh, passage), obstacles?.ForSteering ?? HuntMonsterObstacles.Empty,
+            AllowReplan: false) { PreciseLegs = precise };
+    }
+
     internal static GroundTrace? OpenPursuitTrace(IWowNavigationArchive archive, RoutePosition start,
         HuntRoutePoint target, NavigationMeshCache? cache, Func<HuntRoutePoint, HuntRoutePoint, bool> passage,
         CancellationToken token)

@@ -28,7 +28,7 @@ internal sealed partial class WowSkillReader : IWowMailboxObservationSource
 
     public SkillObservation<MailboxTarget> ObserveMailboxTarget(SkillGameSession session, CancellationToken token)
     {
-        var hunt = (_hunt ??= WowHuntLayout.Resolve(_memory.Relative));
+        var hunt = HuntLayout(session);
         return new(_units.ReadMailboxTarget(session, hunt, token), true);
     }
 

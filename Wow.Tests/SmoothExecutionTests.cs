@@ -17,6 +17,32 @@ internal static class SmoothExecutionTests
         if (!condition) throw new InvalidOperationException(message);
     }
 
+    internal static async Task FixedLegsAsync()
+    {
+        HuntRoutePoint[] points = [new(8, 0, 0), new(16, 0, 0), new(24, 0, 0)];
+        var plan = new CoordinateRoute(0, default, points, 24)
+        {
+            DetailedGround = true, PreciseCorners = points, PlannedLegs = new HashSet<int>(), FinalReach = .35m,
+            SmoothGround = OpenFloor with { AllowReplan = false, PreciseLegs = new HashSet<int> { 1 } }
+        };
+        var input = new SimulatedInput(0, 10);
+        var log = new InMemoryAppLogger();
+        var x = 0m;
+        var stamp = DateTimeOffset.UnixEpoch;
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        await new RouteFollower(_ =>
+        {
+            if (input.Walking) x += .3m;
+            stamp = stamp.AddMilliseconds(60);
+            return Task.FromResult(new RouteFollowPose(new(0, new(x, 0, 0), stamp), new(input.Yaw, 10, stamp), false));
+        }, input, dragOptions: new RouteDragOptions(PathPollMs: 0) { PrecisionTurning = true }, logger: log)
+            .ExecuteAsync(plan.ToWalkRequest(3), deadline.Token);
+        var probes = log.Entries.Where(e => e.EventName == "route.smooth.probe")
+            .Select(e => Convert.ToInt32(e.Fields["waypoint"])).Distinct();
+        Check(probes.SequenceEqual([1, 3]) && Math.Abs(x - 24) <= .35m && !input.Walking,
+            "固定路线仅在无法验证的路段停用探照，之后恢复并按商人精度到达。");
+    }
+
     internal static async Task BendFeedbackAsync()
     {
         // Integrate the actual yaw sent by the follower over each 60 ms step, including turns across 0°.

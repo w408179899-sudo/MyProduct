@@ -45,8 +45,10 @@ internal sealed class StatusSkillRotation(AccountSkillSettings settings, IAppLog
             else _pending = null;
         }
 
+        if (frame.Casting) return false;
         foreach (var skill in settings.Status)
         {
+            if (!skill.Allows(frame.InCombat) || skill.AuraId != 0 && frame.Auras.Contains(skill.AuraId)) continue;
             if (!frame.Bindings.ContainsKey(skill.SpellId))
             {
                 if (_reportedUnbound.Add(skill.SpellId))

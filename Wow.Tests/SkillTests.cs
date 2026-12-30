@@ -1506,6 +1506,26 @@ internal static class SkillTests
             WriteUInt32LittleEndian(row.AsSpan(8), address == firstAddress ? firstSpell : secondSpell);
             return row;
         }));
+        var pages = new byte[8192];
+        var pageHeader = (byte[])header.Clone();
+        WriteUInt64LittleEndian(pageHeader.AsSpan(0x58), 1024);
+        WriteUInt64LittleEndian(pageHeader.AsSpan(0x68), 1);
+        var bucket = (int)(WowSkillMemory.Mix(firstSpell) & 1023);
+        WriteUInt64LittleEndian(pages.AsSpan(bucket * 8), 0x40000);
+        var partialBook = new WowSkillBook(new WowSkillMemory(0, null!, (address, size) =>
+        {
+            if (address == 0x40000)
+            {
+                var row = new byte[12];
+                WriteUInt32LittleEndian(row.AsSpan(8), firstSpell);
+                return row;
+            }
+            if (size > 4096 || (int)(address - bucketsAddress) / 4096 != bucket / 512)
+                throw new IOException("unrelated bucket page");
+            return pages.AsSpan((int)(address - bucketsAddress), size).ToArray();
+        }));
+        var partial = partialBook.ReadPlayerBook(pageHeader, default);
+        Check(!partial.Complete && partial.Skills.SetEquals([firstSpell]));
         var incomplete = book.ReadPlayerBook(header, default);
         Check(!incomplete.Complete && incomplete.Skills.SetEquals([firstSpell]));
         failed = false;

@@ -159,6 +159,7 @@ internal sealed partial class HuntController
                 if (cleanupResult == BagExpansionResult.Sent)
                 {
                     _bagExpansionPending = true;
+                    _initialBagCheck = false;
                     _nextSupplyCheck = default;
                     return true;
                 }
@@ -203,7 +204,8 @@ internal sealed partial class HuntController
             var lowDurability = stock.NeedsRepair;
             if (!bagsFull && !lowDurability && training is null) return false;
 
-            if (effective.FixedCity == "Ironforge")
+            var lessonOnly = training is { HasKnife: true, Learned: false } && !bagsFull && !lowDurability;
+            if (!lessonOnly && effective.FixedCity == "Ironforge")
             {
                 var weapon = await ReadMaintenanceAsync(maintenance.ReadRangedWeaponAsync, token).ConfigureAwait(false);
                 if (weapon is null || weapon.Session != frame.Session) return true;
@@ -216,7 +218,6 @@ internal sealed partial class HuntController
 
             QuiverArrowStock? quiver = null;
             var refillArrows = false;
-            var lessonOnly = training is { HasKnife: true, Learned: false } && !bagsFull && !lowDurability;
             if (!repairOnly && !lessonOnly && arrow is not null)
             {
                 try
@@ -720,9 +721,9 @@ internal sealed partial class HuntController
         trip.Progress = null;
         SetState(HuntState.WaitingForCityBuff);
         progressMonitor?.Waiting();
-        var status = game is IStatusSkillSession source
-            ? await source.ReadStatusAsync(token).ConfigureAwait(false) : null;
-        if (status is not { Life: HuntLife.Alive, InCombat: false } || status.Session != frame.Session ||
+        var status = game is ICityBuffSession source
+            ? await source.ReadCityBuffsAsync(token).ConfigureAwait(false) : null;
+        if (status is not { Life: HuntLife.Alive, InCombat: false, Auras: not null } || status.Session != frame.Session ||
             !status.Auras.Contains(460939) || !status.Auras.Contains(22888))
         {
             trip.RetryAt = _clock.GetUtcNow().AddSeconds(1);
@@ -1017,7 +1018,8 @@ internal sealed partial class HuntController
         var checkTaxi = !(returning && trip.ReturnTaxi) && (cityIn || cityOut || trip.City is null);
         if (returning && checkTaxi)
             TraceReturn(trip, frame, destination, "taxi", cityOut ? "city_departure" : "checking");
-        var ground = new Lazy<CoordinateRoute?>(() => trip.UsedTaxi ? PlanTaxiWalk(() => Plan(monsterObstacles)) : Plan(monsterObstacles));
+        var ground = new Lazy<CoordinateRoute?>(() => trip.UsedTaxi || fixedLeg
+            ? PlanTaxiWalk(() => Plan(monsterObstacles)) : Plan(monsterObstacles));
         if (checkTaxi &&
             await TryTravelByTaxiAsync(cityIn ? "city_in" : cityOut ? "city_out" : "maintenance", frame, destination, reach, ground, monsterObstacles, keepMoving, token,
                 onFlight: () =>
@@ -1034,7 +1036,7 @@ internal sealed partial class HuntController
         if (checkTaxi && (cityIn || cityOut) && taxi is null) return HuntMove.Blocked;
         var observedAt = _clock.GetTimestamp();
         if (returning) TraceReturn(trip, frame, destination, "ground",
-            trip.ReturnTaxi ? "landing_walk" : fixedLeg ? "fixed_leg" : "planning");
+            trip.ReturnTaxi ? "landing_walk" : fixedLeg ? "city_leg" : "planning");
         var route = ground.Value;
         var planningTicks = _clock.GetTimestamp() - observedAt;
         if (returning) TraceReturn(trip, frame, destination, "ground", route is null ? "no_route" : "planned",

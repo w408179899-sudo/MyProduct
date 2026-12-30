@@ -2,6 +2,41 @@ using static System.Buffers.Binary.BinaryPrimitives;
 
 namespace Wow.Infrastructure.Vmm;
 
+internal interface IWowSkillLayout
+{
+    IUnitLayout World { get; }
+    uint Book { get; }
+    uint ActionSlots { get; }
+    uint MainPage { get; }
+    uint PetSlots { get; }
+    uint ActivePets { get; }
+    uint BonusPage { get; }
+    uint PageFlags { get; }
+    uint KeyByCommand { get; }
+    uint CommandByKey { get; }
+    uint SpellNames { get; }
+    uint SelectedTarget { get; }
+    uint History { get; }
+    uint GameClock { get; }
+    uint CastSpellOffset { get; }
+    uint ChannelSpellOffset { get; }
+    uint ActionRequirements { get; }
+    uint ActionResources { get; }
+    uint SpellMisc { get; }
+    uint SpellRange { get; }
+    uint MiscCache { get; }
+    uint CacheDifficulty { get; }
+    uint WorldDifficulty { get; }
+    uint KeyCommandCount { get; }
+    uint KeyCommandRows { get; }
+    uint OverrideKeyCount { get; }
+    uint OverrideKeyRows { get; }
+    uint AlternateKeys { get; }
+    uint AlternateKeyFlag1 { get; }
+    uint AlternateKeyFlag2 { get; }
+    uint AlternateKeyFlag3 { get; }
+}
+
 internal sealed record WowSkillLayout(
     WowMonsterLayout World, uint Book, uint ActionSlots, uint MainPage, uint PetSlots, uint ActivePets,
     uint BonusPage, uint PageFlags,
@@ -9,7 +44,10 @@ internal sealed record WowSkillLayout(
     uint CastSpellOffset, uint ChannelSpellOffset, uint ActionRequirements, uint ActionResources,
     uint SpellMisc, uint SpellRange, uint MiscCache, uint CacheDifficulty, uint WorldDifficulty, uint KeyCommandCount, uint KeyCommandRows,
     uint OverrideKeyCount, uint OverrideKeyRows, uint AlternateKeys, uint AlternateKeyFlag1,
-    uint AlternateKeyFlag2, uint AlternateKeyFlag3);
+    uint AlternateKeyFlag2, uint AlternateKeyFlag3) : IWowSkillLayout
+{
+    IUnitLayout IWowSkillLayout.World => World;
+}
 
 internal static class WowSkillSignatures
 {
@@ -56,43 +94,61 @@ internal static class WowSkillSignatures
     private static readonly Anchor Difficulty = new(0x26173D1,
         "44 8B E1 85 C9 74 ?? 0F B7 15 ?? ?? ?? ?? E8 ?? ?? ?? ?? 48 85 C0 74 ?? F7 00 04 04 00 00");
 
-    internal static WowSkillLayout Resolve(ulong module, Func<ulong, int, byte[]> read)
+    internal static IWowSkillLayout Resolve(ulong module, Func<ulong, int, byte[]> read) =>
+        new Fields(module, read, WowMonsterLayout.Bind(module, read));
+
+    // One instance per session. Cache only successfully matched instructions, never a failed read.
+    private sealed class Fields(ulong module, Func<ulong, int, byte[]> read, IUnitLayout world) : IWowSkillLayout
     {
-        var world = WowMonsterLayout.Resolve(module, read);
-        var bookCall = Resolve(BookCall);
-        var book = Match(bookCall.Relative(1) + 0x20, "48 8D 05 ?? ?? ?? ?? 48 83 C4 28 C3").Relative(3);
-        var clockCall = Resolve(ClockCall);
-        var clock = Match(clockCall.Relative(1), "8B 05 ?? ?? ?? ?? C3").Relative(2);
-        var pet = Resolve(PetBar);
-        var petBar = (long)pet.Relative(12, allowModuleStart: true) + pet.Int32(19);
-        var availability = Resolve(Availability);
-        var range = Resolve(Range);
-        var misc = Resolve(Misc);
-        var commands = Resolve(Commands);
-        var (keyCommandCount, keyCommandRows) = KeyIndex(commands.Relative(9));
-        var (overrideCount, overrideRows) = KeyIndex(Resolve(OverrideKeys).Relative(17));
-        var alternate = Resolve(AlternateKeys);
-        return new(world, book, Resolve(Actions).Relative(18), Resolve(Page).Relative(8), Address(petBar),
-            Resolve(PetGuid).Relative(12), Resolve(Bonus).Relative(7), Resolve(SpecialPage).Relative(2),
-            commands.Relative(32), Resolve(Keys).Relative(6),
-            Resolve(Names).Relative(3), Resolve(Target).Relative(3), Resolve(History).Relative(15),
-            clock, Address(Resolve(CastSpell).Int32(3), allowModuleStart: true),
-            Address(Resolve(ChannelSpell).Int32(3), allowModuleStart: true),
-            Address(availability.Int32(16)), Address(availability.Int32(5)), range.Relative(12), range.Relative(51),
-            misc.Relative(17), misc.Relative(3), Resolve(Difficulty).Relative(10), keyCommandCount, keyCommandRows,
-            overrideCount, overrideRows, alternate.Relative(38), alternate.Relative(2) + 1,
-            alternate.Relative(11) + 1, alternate.Relative(25) + 1);
-
-        (uint Count, uint Rows) KeyIndex(uint function) =>
-            (Match(function + 0x1A, "83 3D ?? ?? ?? ?? FF").Relative(2) + 1,
-             Match(function + 0x2E, "48 8B 0D ?? ?? ?? ??").Relative(3));
-
-        MatchResult Resolve(Anchor anchor) => Match(anchor.Hint, anchor.Pattern);
-        MatchResult Match(uint rva, string pattern)
+        private readonly Dictionary<(uint, string), MatchResult> _matches = [];
+        public IUnitLayout World => world;
+        public uint Book => Match(Resolve(BookCall).Relative(1) + 0x20, "48 8D 05 ?? ?? ?? ?? 48 83 C4 28 C3").Relative(3);
+        public uint ActionSlots => Resolve(Actions).Relative(18);
+        public uint MainPage => Resolve(Page).Relative(8);
+        public uint PetSlots
         {
+            get
+            {
+                var pet = Resolve(PetBar);
+                return Address((long)pet.Relative(12, allowModuleStart: true) + pet.Int32(19));
+            }
+        }
+        public uint ActivePets => Resolve(PetGuid).Relative(12);
+        public uint BonusPage => Resolve(Bonus).Relative(7);
+        public uint PageFlags => Resolve(SpecialPage).Relative(2);
+        public uint KeyByCommand => Resolve(Commands).Relative(32);
+        public uint CommandByKey => Resolve(Keys).Relative(6);
+        public uint SpellNames => Resolve(Names).Relative(3);
+        public uint SelectedTarget => Resolve(Target).Relative(3);
+        public uint History => Resolve(WowSkillSignatures.History).Relative(15);
+        public uint GameClock => Match(Resolve(ClockCall).Relative(1), "8B 05 ?? ?? ?? ?? C3").Relative(2);
+        public uint CastSpellOffset => Address(Resolve(CastSpell).Int32(3), allowModuleStart: true);
+        public uint ChannelSpellOffset => Address(Resolve(ChannelSpell).Int32(3), allowModuleStart: true);
+        public uint ActionRequirements => Address(Resolve(Availability).Int32(16));
+        public uint ActionResources => Address(Resolve(Availability).Int32(5));
+        public uint SpellMisc => Resolve(Range).Relative(12);
+        public uint SpellRange => Resolve(Range).Relative(51);
+        public uint MiscCache => Resolve(Misc).Relative(17);
+        public uint CacheDifficulty => Resolve(Misc).Relative(3);
+        public uint WorldDifficulty => Resolve(Difficulty).Relative(10);
+        public uint KeyCommandCount => KeyCount(Resolve(Commands).Relative(9));
+        public uint KeyCommandRows => KeyRows(Resolve(Commands).Relative(9));
+        public uint OverrideKeyCount => KeyCount(Resolve(OverrideKeys).Relative(17));
+        public uint OverrideKeyRows => KeyRows(Resolve(OverrideKeys).Relative(17));
+        public uint AlternateKeys => Resolve(WowSkillSignatures.AlternateKeys).Relative(38);
+        public uint AlternateKeyFlag1 => Resolve(WowSkillSignatures.AlternateKeys).Relative(2) + 1;
+        public uint AlternateKeyFlag2 => Resolve(WowSkillSignatures.AlternateKeys).Relative(11) + 1;
+        public uint AlternateKeyFlag3 => Resolve(WowSkillSignatures.AlternateKeys).Relative(25) + 1;
+
+        private uint KeyCount(uint function) => Match(function + 0x1A, "83 3D ?? ?? ?? ?? FF").Relative(2) + 1;
+        private uint KeyRows(uint function) => Match(function + 0x2E, "48 8B 0D ?? ?? ?? ??").Relative(3);
+        private MatchResult Resolve(Anchor anchor) => Match(anchor.Hint, anchor.Pattern);
+        private MatchResult Match(uint rva, string pattern)
+        {
+            if (_matches.TryGetValue((rva, pattern), out var known)) return known;
             var bytes = read(module + rva, pattern.Split(' ').Length);
             if (!Matches(bytes, pattern)) throw new InvalidDataException($"技能读取特征码不匹配 · 0x{rva:X}。");
-            return new(rva, bytes);
+            return _matches[(rva, pattern)] = new(rva, bytes);
         }
     }
 

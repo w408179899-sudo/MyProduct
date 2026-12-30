@@ -1,8 +1,11 @@
 ﻿using static Wow.Infrastructure.Vmm.WowSkillMemory;
 using System.Drawing;
 using Wow.Core.Skills;
+using Wow.Core.Accounts;
 
 namespace Wow.Infrastructure.Vmm;
+
+internal sealed record PluginReport(SkillGameSession Session, bool Installed, PluginPurchaseStats? Stats);
 
 internal enum BrowseMode { Controls, Ids, Names, Catalog }
 internal sealed record AuctionScrollUi(AuctionWindowUi View, Rectangle List, ulong Results, int First) : IAuctionUi;
@@ -12,6 +15,35 @@ internal sealed record AuctionBrowseUi(AuctionWindowUi View, ScanRow[] Categorie
 
 internal sealed partial class WowRecoveryUi
 {
+    internal PluginReport ReadPluginReport(SkillGameSession session)
+    {
+        var script = ReadFrameScript();
+        var value = Get(script.Globals, "LeatherWatchStats");
+        var result = Read();
+        Require(ReadFrameScript() == script && Get(script.Globals, "LeatherWatchStats") == value,
+            "插件正在更新成交统计。");
+        return result;
+
+        PluginReport Read()
+        {
+            if (value.Kind == Nil) return new(session, false, null);
+            var table = Table(value);
+            int Count(string key) => Integer(Get(table, key), 0, int.MaxValue)
+                ?? throw new InvalidDataException("插件统计字段无效。");
+            var id = Count("item");
+            if (id == 0) return new(session, true, null);
+            var spent = NumberField(table, "spent");
+            Require(spent is >= 0 and <= 9007199254740991 && Math.Truncate(spent.Value) == spent.Value, "插件成交金额无效。");
+            var stats = new PluginPurchaseStats(id, Text(Get(table, "name")), Count("requests"), Count("orders"),
+                Count("quantity"), (long)spent.GetValueOrDefault(), Count("failed"), Count("skipped"), Count("unknown"), Count("pending"));
+            Require(!string.IsNullOrWhiteSpace(stats.Name) && stats.Pending <= 1 &&
+                (long)stats.Orders + stats.Skipped + stats.Failed + stats.Unknown + stats.Pending <= stats.Requests &&
+                stats.Orders <= stats.Quantity && (stats.Quantity == 0 ? stats.Spent == 0 : stats.Spent >= stats.Quantity),
+                "插件成交统计不一致。");
+            return new(session, true, stats);
+        }
+    }
+
     internal AuctionScrollUi ReadAuctionScroll(SkillGameSession session)
     {
         var (window, scroll) = ReadAuction(session, context =>
@@ -111,12 +143,16 @@ internal sealed partial class WowRecoveryUi
 
 internal interface IAuctionBrowseSource
 {
+    SkillObservation<PluginReport> ObservePluginReport(SkillGameSession session);
     SkillObservation<AuctionScrollUi> ObserveAuctionScroll(SkillGameSession session);
     SkillObservation<AuctionBrowseUi> ObserveBrowse(SkillGameSession session, BrowseMode mode);
 }
 
 internal sealed partial class WowSkillReader : IAuctionBrowseSource
 {
+    public SkillObservation<PluginReport> ObservePluginReport(SkillGameSession session) =>
+        new((_recoveryUi ??= new(_memory)).ReadPluginReport(session), true);
+
     public SkillObservation<AuctionScrollUi> ObserveAuctionScroll(SkillGameSession session) =>
         new((_recoveryUi ??= new(_memory)).ReadAuctionScroll(session), true);
 
@@ -126,6 +162,11 @@ internal sealed partial class WowSkillReader : IAuctionBrowseSource
 
 internal sealed partial class WowSkillSnapshotProvider
 {
+    private static readonly Channel<PluginReport> PluginSales = new("auction.plugin_sales",
+        (source, session, _, _) => ((IAuctionBrowseSource)source).ObservePluginReport(session));
+
+    internal Task<PluginReport> ReadPluginReportAsync(CancellationToken token) => ReadAsync(PluginSales, token);
+
     private static readonly Channel<AuctionScrollUi> BrowseScroll = new("auction.scroll",
         (source, session, _, _) => ((IAuctionBrowseSource)source).ObserveAuctionScroll(session));
     private static readonly Channel<AuctionBrowseUi> Browse = new("auction.browse",

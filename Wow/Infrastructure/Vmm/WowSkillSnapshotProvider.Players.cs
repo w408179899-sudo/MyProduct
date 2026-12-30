@@ -63,30 +63,44 @@ internal sealed partial class WowSkillReader : IWowPlayerSource
         Func<Func<byte[]>, byte[]> access)
     {
         var memory = _memory;
+        // Resolve the instruction while the provider still holds the device lease.
+        var managerRva = memory.Layout.World.ObjectManagerRva;
         var units = new WowSkillUnits(new WowSkillMemory(session.Module, memory.Layout,
             (address, length) => access(() => memory.Read(address, length)),
             (address, length) => access(() => memory.ReadUncached(address, length))));
-        return () => units.ReadPlayers(session, token);
+        return () => units.ReadPlayers(session, token, managerRva);
     }
 }
 
 internal sealed partial class WowSkillUnits
 {
-    internal SkillObservation<NearbyPlayers> ReadPlayers(SkillGameSession session, CancellationToken token)
+    internal SkillObservation<NearbyPlayers> ReadPlayers(SkillGameSession session, CancellationToken token, uint? managerRva = null)
     {
-        var manager = Pointer(memory.Relative(memory.Layout.World.ObjectManagerRva, 8));
+        var manager = Pointer(memory.Relative(managerRva ?? memory.Layout.World.ObjectManagerRva, 8));
         var header = memory.ReadUncached(manager + 0x60, 16);
         var count = BoundedCount(ReadUInt64LittleEndian(header), 524288);
         var address = Pointer(header.AsSpan(8));
-        const int batch = 64 * 1024;
         var rows = new byte[count * 32];
         var local = -1;
-        for (var offset = 0; offset < rows.Length; offset += batch)
+        Exception? failure = null;
+        MonsterSlotReadIssue? issue = null;
+        for (var index = 0; index < count;)
         {
             token.ThrowIfCancellationRequested();
-            var length = Math.Min(batch, rows.Length - offset);
-            memory.ReadUncached(address + (uint)offset, length).CopyTo(rows, offset);
-            // Resolve() on a fresh units reader would fetch this entire table again in one device read.
+            var offset = index * 32;
+            var start = address + (uint)offset;
+            var batch = TablePages.Batch(start, count - index, 32);
+            index += batch;
+            var length = batch * 32;
+            try { memory.ReadUncached(start, length).CopyTo(rows, offset); }
+            catch (Exception error) when (IsReadIssue(error))
+            {
+                failure ??= error;
+                var dma = error as WowDmaShortReadException;
+                issue = issue == null ? new("player_table_rows", 1, offset, length,
+                    dma?.FreshBytes ?? dma?.CachedBytes, start) : issue with { IncompleteBlocks = issue.IncompleteBlocks + 1 };
+                continue;
+            }
             for (var slot = offset; slot < offset + length; slot += 32)
             {
                 if (new Guid(rows.AsSpan(slot, 16)) != session.Player) continue;
@@ -94,6 +108,7 @@ internal sealed partial class WowSkillUnits
                 local = slot;
             }
         }
+        if (local < 0 && failure != null) System.Runtime.ExceptionServices.ExceptionDispatchInfo.Throw(failure);
         Require(local >= 0, "玩家表未包含本地角色。");
         var player = ResolveEntity(manager, session.Player, rows.AsSpan(local, 32));
         Require(Valid(player), "本地角色身份已变化。");
@@ -101,7 +116,7 @@ internal sealed partial class WowSkillUnits
         var result = ImmutableDictionary.CreateBuilder<Guid, float>();
         var positions = ImmutableDictionary.CreateBuilder<Guid, HuntRoutePoint>();
         var seen = new HashSet<Guid>();
-        var complete = true;
+        var complete = issue == null;
         var inactive = Entities.RequireObserved("EntityInactiveOffset").Value;
         for (var i = 0; i < rows.Length; i += 32)
         {
@@ -128,7 +143,8 @@ internal sealed partial class WowSkillUnits
         Require(seen.Contains(session.Player) && Valid(player) &&
             rows.AsSpan(local, 32).SequenceEqual(memory.ReadUncached(address + (uint)local, 32)) &&
             memory.ReadUncached(manager + 0x60, 16).AsSpan().SequenceEqual(header), "玩家表已变化。");
-        return new(new(session, result.ToImmutable()) { Positions = positions.ToImmutable() }, complete);
+        return new(new(session, result.ToImmutable()) { Positions = positions.ToImmutable() }, complete)
+        { Issue = failure?.Message, SlotReadIssue = issue };
     }
 }
 

@@ -25,10 +25,12 @@ internal sealed partial class RouteFollower(
     private static readonly TimeSpan StuckTime = TimeSpan.FromMilliseconds(2500);
     private readonly TimeProvider _clock = clock ?? TimeProvider.System;
     private volatile bool _forward;
+    private int _movingDragX;
     internal bool HasForwardInput => _forward && (_cameraInput.UseMiddleMouse || _cameraInput.RightDown);
 
     public async Task ExecuteAsync(RouteExecutionRequest request, CancellationToken token)
     {
+        var recoveryFailed = false;
         var points = request.Route.Points.ToArray();
         if (points.Length == 0 || request.ReachDistance <= 0)
             throw new ArgumentException("请先录制路径点并设置有效的到点距离。", nameof(request));
@@ -43,8 +45,9 @@ internal sealed partial class RouteFollower(
         // chase angle. Keep locked combat, facing, loot and ordinary navigation separate.
         var approach = pursuit && refreshRoute is not null && request.ChaseStartAngle is not null && _drag.PrecisionTurning;
         SmoothSteering? Steering(RouteExecutionRequest walk) =>
-            walk is { PreciseNavigation: true, FromStart: true, Route.Loop: false, SmoothGround: { } ground,
-                JumpWaypoints.Count: 0 } && (pursuit || request is { MovingTarget: null, RefreshRoute: null, ChaseStartAngle: null })
+            walk is { PreciseNavigation: true, FromStart: true, Route.Loop: false, SmoothGround: { } ground } &&
+                (walk.JumpWaypoints.Count == 0 || ground.PreciseLegs is { } preciseLegs && walk.JumpWaypoints.All(preciseLegs.Contains)) &&
+                (pursuit || request is { MovingTarget: null, RefreshRoute: null, ChaseStartAngle: null })
                 ? new SmoothSteering(ground, logger, pursuit) : null;
         var groundSteering = Steering(request);
         using var brake = new ForwardBrake(this);
@@ -88,7 +91,8 @@ internal sealed partial class RouteFollower(
                 var entrance = groundSteering is not null && activeWalk.DoorExits.Contains(index + 1);
                 var resumeGround = crossing && !entrance && index + 1 < points.Length &&
                     index + 1 >= activeWalk.SmoothGround?.FirstSmoothLeg;
-                var steering = crossing || index < activeWalk.SmoothGround?.FirstSmoothLeg ? null : groundSteering;
+                var steering = crossing || index < activeWalk.SmoothGround?.FirstSmoothLeg ||
+                    activeWalk.SmoothGround?.PreciseLegs?.Contains(index) == true ? null : groundSteering;
                 var cornerReach = index == points.Length - 1 ? null : activeWalk.CornerReachOverride?.Invoke(index);
                 var checkHeight = precise && (steering is not null || cornerReach.HasValue || activeWalk.IsOrdinaryPlannedCorner?.Invoke(index) != true);
                 var reach = (double)(index == points.Length - 1 ? activeWalk.ReachDistance :
@@ -111,6 +115,10 @@ internal sealed partial class RouteFollower(
                 var jumpsWithoutProgress = 0;
                 var checkedStop = false;
                 var turnBatches = 0;
+                var turnResets = 0;
+                var movingRetry = false;
+                RouteCamera? movingBaseline = null;
+                var pendingX = 0;
                 var pausesWithoutProgress = 0;
                 HuntRoutePoint? previousForwardPoint = null;
                 var crossedDuringAdjustment = false;
@@ -369,151 +377,210 @@ internal sealed partial class RouteFollower(
                         await StopForwardAsync(token, steering is not null ? "precision_turn" : refreshRoute is null ? null : "turn").ConfigureAwait(false);
                         previousForwardPoint = null;
                     }
-                    if (!_forward)
+                    var wasMoving = _forward;
+                    try
                     {
-                        var quickTurn = (approachStart || escapeStart && request.UpdateFlight!=null) && motion is { Mode: "turn_start" or "rolling_start" } &&
-                            chaseAngle != 0 && Math.Abs(errors.Yaw) > Math.Max(1, startAngle);
-                        var turnInPlace = quickTurn || retreating && Math.Abs(errors.Yaw) > 2.5;
-                        var align = !retreating && (startAngle > 0 ? Math.Abs(errors.Yaw) > startAngle : restart || Math.Abs(errors.Yaw) > _drag.PathYawTolerance);
-                        var capture = !_cameraInput.RightDown;
-                        if (!_cameraInput.UseMiddleMouse || turnInPlace || align)
-                            await EnsureRightMouseDownAsync(token).ConfigureAwait(false);
-                        if (quickTurn && capture)
+                        if (!_forward)
                         {
-                            // Let the game acquire the drag and recheck the target before
-                            // sending a large turn on a newly pressed right button.
-                            await DelayMs(combatTurn ? 50 : 95, token).ConfigureAwait(false);
-                            pose = await ReadTurnStartAsync(map, token).ConfigureAwait(false);
-                            continue;
-                        }
-                        if (turnInPlace)
-                        {
-                            // A precision turn can take longer than a moving pack takes
-                            // to close the gap. Recheck the published pose after each batch.
-                            if (++turnBatches > 8) throw new RouteHazardException();
-                            var turnStarted = _clock.GetTimestamp();
-                            var before = pose.Camera;
-                            var pitch = quickTurn && Math.Abs(errors.Pitch) > _drag.PitchTolerance
-                                ? Math.Clamp(errors.Pitch, -30, 30) : 0;
-                            await SteerAsync(Math.Clamp(errors.Yaw, -75, 75), token, pitch).ConfigureAwait(false);
-                            await DelayMs(42, token).ConfigureAwait(false);
-                            double observed;
-                            try { pose = await ReadQuickTurnFeedbackAsync(before, map, token).ConfigureAwait(false); }
-                            finally
+                            var quickTurn = (approachStart || escapeStart && request.UpdateFlight!=null) && motion is { Mode: "turn_start" or "rolling_start" } &&
+                                chaseAngle != 0 && Math.Abs(errors.Yaw) > Math.Max(1, startAngle);
+                            var turnInPlace = quickTurn || retreating && Math.Abs(errors.Yaw) > 2.5;
+                            var align = !retreating && (startAngle > 0 ? Math.Abs(errors.Yaw) > startAngle : restart || Math.Abs(errors.Yaw) > _drag.PathYawTolerance);
+                            var capture = !_cameraInput.RightDown;
+                            if (!_cameraInput.UseMiddleMouse || turnInPlace || align)
+                                await EnsureRightMouseDownAsync(token).ConfigureAwait(false);
+                            if (quickTurn && capture)
                             {
-                                // Count a dispatched batch exactly once even if confirmation failed.
-                                var fresh = pose.Camera.CapturedAt > before.CapturedAt;
-                                observed = ShortestYaw(pose.Camera.Yaw - before.Yaw);
-                                logger?.Info(quickTurn ? "route.smooth.approach_turn" : "route.smooth.escape_turn", new Dictionary<string, object?>
+                                // Let the game acquire the drag and recheck the target before
+                                // sending a large turn on a newly pressed right button.
+                                await DelayMs(combatTurn ? 50 : 95, token).ConfigureAwait(false);
+                                pose = await ReadTurnStartAsync(map, token).ConfigureAwait(false);
+                                continue;
+                            }
+                            if (turnInPlace)
+                            {
+                                // A precision turn can take longer than a moving pack takes
+                                // to close the gap. Recheck the published pose after each batch.
+                                if (turnBatches >= 8)
                                 {
-                                    ["pass"] = turnBatches, ["requestedYaw"] = errors.Yaw, ["observedYaw"] = fresh ? observed : null,
-                                    ["requestedPitch"] = pitch, ["observedPitch"] = fresh ? pose.Camera.PitchDown - before.PitchDown : null,
-                                    ["elapsedMs"] = _clock.GetElapsedTime(turnStarted).TotalMilliseconds, ["fresh"] = fresh
-                                });
-                            }
-                            if (Math.Abs(observed) < .2 || observed * errors.Yaw < 0) throw new RouteHazardException();
-                            onRouteTurn?.Invoke();
-                            continue;
-                        }
-                        if (align)
-                        {
-                            var tolerance = Math.Min(_drag.TurnYawTolerance, _drag.PathYawTolerance);
-                            var turnStarted = _clock.GetTimestamp();
-                            var turn = await TraceTurnAsync("route", target,
-                                () => AlignAsync(target, map, tolerance, fixedMove: restart, token, startAngle: startAngle,
-                                    pace: combatTurn ? TurnPace.Combat : activeWalk.EscapeTurn ? TurnPace.Escape : TurnPace.Normal,
-                                    capture: capture,
-                                    currentAim: combatTurn ? request.MovingTarget : null), result => result.Aligned)
-                                .ConfigureAwait(false);
-                            pose = turn.Pose;
-                            if (!turn.Aligned && (activeWalk.EscapeTurn && _drag.PrecisionTurning || combatTurn))
-                                throw new RouteHazardException();
-                            if (!turn.Aligned)
-                            {
-                                await Delay(PollInterval, token).ConfigureAwait(false);
-                                pose = await read(token).ConfigureAwait(false);
-                            }
-                            // The waypoint deadline measures walking, excluding stationary mouse recovery.
-                            lastAdvance += _clock.GetTimestamp() - turnStarted;
-                            // Stationary alignment can receive a new hazard or replacement path.
-                            // Revalidate that pose before committing to a forward step.
-                            if (!turn.Aligned || steering is not null ||
-                                combatTurn && (refreshRoute != null || request.MovingTarget?.Invoke() is { } updated && updated != target))
+                                    await ResetWalkTurnAsync("batch_limit", 1).ConfigureAwait(false);
+                                    continue;
+                                }
+                                turnBatches++;
+                                var turnStarted = _clock.GetTimestamp();
+                                var before = pose.Camera;
+                                var pitch = quickTurn && Math.Abs(errors.Pitch) > _drag.PitchTolerance
+                                    ? Math.Clamp(errors.Pitch, -30, 30) : 0;
+                                await SteerAsync(Math.Clamp(errors.Yaw, -75, 75), token, pitch).ConfigureAwait(false);
+                                await DelayMs(42, token).ConfigureAwait(false);
+                                double observed;
+                                try { pose = await ReadQuickTurnFeedbackAsync(before, map, token).ConfigureAwait(false); }
+                                finally
+                                {
+                                    // Count a dispatched batch exactly once even if confirmation failed.
+                                    var fresh = pose.Camera.CapturedAt > before.CapturedAt;
+                                    observed = ShortestYaw(pose.Camera.Yaw - before.Yaw);
+                                    logger?.Info(quickTurn ? "route.smooth.approach_turn" : "route.smooth.escape_turn", new Dictionary<string, object?>
+                                    {
+                                        ["pass"] = turnBatches, ["requestedYaw"] = errors.Yaw, ["observedYaw"] = fresh ? observed : null,
+                                        ["requestedPitch"] = pitch, ["observedPitch"] = fresh ? pose.Camera.PitchDown - before.PitchDown : null,
+                                        ["elapsedMs"] = _clock.GetElapsedTime(turnStarted).TotalMilliseconds, ["fresh"] = fresh
+                                    });
+                                }
+                                lastAdvance += _clock.GetTimestamp() - turnStarted;
+                                if (Math.Abs(observed) < .2 || observed * errors.Yaw < 0)
+                                {
+                                    await ResetWalkTurnAsync(quickTurn && approachStart ? "approach_no_response" : "escape_turn", 1)
+                                        .ConfigureAwait(false);
+                                    continue;
+                                }
+                                onRouteTurn?.Invoke();
                                 continue;
-                        }
-                        var remaining = Distance(pose.Position.Point, target);
-                        if (remaining <= reach)
-                            continue;
-                        if (_cameraInput.UseMiddleMouse && _cameraInput.RightDown)
-                            await ReleaseRightAsync(token).ConfigureAwait(false);
-                        await CheckSafetyAsync(token).ConfigureAwait(false);
-                        _forward = true;
-                        lastReadStarted = null;
-                        if (_cameraInput.UseMiddleMouse)
-                            Check(await input.MouseDownAsync(InputMouseButton.Middle, token).ConfigureAwait(false), "按下鼠标中键");
-                        else
-                            Check(await input.KeyDownAsync("W", token).ConfigureAwait(false), "按下 W");
-                        if (jumpPending)
-                        {
-                            Check(await input.PressKeyAsync("Space", InputTiming.Jump(), token).ConfigureAwait(false), "按下空格");
-                            jumpPending = false;
-                        }
-                        if (refreshRoute is not null || steering is not null || crossing) logger?.Info("route.forward.down");
-                        progressPoint = pose.Position.Point;
-                        lastJump = lastProgress = _clock.GetTimestamp();
-                        jumpsWithoutProgress = 0;
-                    }
-                    else
-                    {
-                        if (pursuit && steering is null && finalPoint && points.Length == 1 &&
-                            activeWalk.JumpWaypoints.Count == 0 && (request.ChaseStartAngle is null || chaseAngle.HasValue || request.MovingTarget is not null))
-                        {
-                            // Keep the real attack/interaction point as the only arrival reference.
-                            var yaw = request.PursuitHeading?.Invoke(pose.Position.CapturedAt) is { } lead && distance > 5
-                                ? AngleErrors(pose, lead).Yaw : errors.Yaw;
-                            if (Math.Abs(yaw) > Math.Min(1, request.CombatYawTolerance) && distance > reach)
-                                await SteerAsync(Math.Clamp(yaw * .82, -21, 21), token).ConfigureAwait(false);
-                            await AdjustMovingPitchAsync(errors.Pitch, token).ConfigureAwait(false);
-                        }
-                        else if (steering is not null && motion is { } control)
-                        {
-                            // Issue one bounded relative step, then recompute on the next published pose.
-                            // Never wait for a full stationary alignment while W is held.
-                            if (Math.Abs(control.Turn) > .75 && distance > Math.Min(1.1, reach + .25))
-                            {
-                                var step = Math.Clamp(control.Turn * .82, -21, 21);
-                                await SteerAsync(step, token).ConfigureAwait(false);
-                                steering.Corrected();
                             }
-                            await AdjustMovingPitchAsync(errors.Pitch, token).ConfigureAwait(false);
-                        }
-                        else if (chaseAngle.HasValue || distance > _drag.DisableMovingAdjustmentDistance)
-                        {
-                            var movingTolerance = chaseAngle.HasValue ? request.CombatYawTolerance : _drag.MovingYawTolerance;
-                            if (combatTurn) movingTolerance = Math.Min(movingTolerance, 4);
-                            var adjusting = _clock.GetTimestamp();
-                            try
+                            if (align)
                             {
-                                (pose, crossedDuringAdjustment) = await TraceTurnAsync("moving", target,
-                                    () => AdjustWhileMovingAsync(pose, target, reach, map, precise, checkHeight, restartAngle,
-                                        movingTolerance, token, combatTurn ? request.MovingTarget : null), _ => true, pose)
+                                var tolerance = Math.Min(_drag.TurnYawTolerance, _drag.PathYawTolerance);
+                                var turnStarted = _clock.GetTimestamp();
+                                var turn = await TraceTurnAsync("route", target,
+                                    () => AlignAsync(target, map, tolerance, fixedMove: restart, token, startAngle: startAngle,
+                                        pace: combatTurn ? TurnPace.Combat : activeWalk.EscapeTurn ? TurnPace.Escape : TurnPace.Normal,
+                                        capture: capture,
+                                        currentAim: combatTurn ? request.MovingTarget : null), result => result.Aligned)
                                     .ConfigureAwait(false);
+                                // Stationary turns are not time spent walking, even when the turn fails.
+                                lastAdvance += _clock.GetTimestamp() - turnStarted;
+                                pose = turn.Pose;
+                                if (!turn.Aligned)
+                                {
+                                    await ResetWalkTurnAsync("outside_tolerance", combatTurn || activeWalk.EscapeTurn ? 1 : 2)
+                                        .ConfigureAwait(false);
+                                    continue;
+                                }
+                                // Stationary alignment can receive a new hazard or replacement path.
+                                // Revalidate that pose before committing to a forward step.
+                                if (steering is not null ||
+                                    combatTurn && (refreshRoute != null || request.MovingTarget?.Invoke() is { } updated && updated != target))
+                                    continue;
                             }
-                            catch (CameraFeedbackTimeoutException) when (CanRetryFeedback)
-                            {
-                                await PauseForFeedbackAsync(adjusting).ConfigureAwait(false);
+                            var remaining = Distance(pose.Position.Point, target);
+                            if (remaining <= reach)
                                 continue;
+                            if (_cameraInput.UseMiddleMouse && _cameraInput.RightDown)
+                                await ReleaseRightAsync(token).ConfigureAwait(false);
+                            await CheckSafetyAsync(token).ConfigureAwait(false);
+                            movingBaseline = null;
+                            turnBatches = 0;
+                            if (!movingRetry) turnResets = 0;
+                            _forward = true;
+                            lastReadStarted = null;
+                            if (_cameraInput.UseMiddleMouse)
+                                Check(await input.MouseDownAsync(InputMouseButton.Middle, token).ConfigureAwait(false), "按下鼠标中键");
+                            else
+                                Check(await input.KeyDownAsync("W", token).ConfigureAwait(false), "按下 W");
+                            if (jumpPending)
+                            {
+                                Check(await input.PressKeyAsync("Space", InputTiming.Jump(), token).ConfigureAwait(false), "按下空格");
+                                jumpPending = false;
                             }
-                            if (combatTurn && request.MovingTarget?.Invoke() is { } movedAim && movedAim != target) continue;
-                            current = pose.Position.Point;
-                            var remaining = Distance(current, target);
-                            if (crossedDuringAdjustment || remaining <= reach ||
-                                Math.Abs(AngleErrors(pose, target).Yaw) > restartAngle) continue;
+                            if (refreshRoute is not null || steering is not null || crossing) logger?.Info("route.forward.down");
+                            progressPoint = pose.Position.Point;
+                            lastJump = lastProgress = _clock.GetTimestamp();
+                            jumpsWithoutProgress = 0;
                         }
                         else
                         {
-                            await AdjustMovingPitchAsync(errors.Pitch, token).ConfigureAwait(false);
+                            if (movingBaseline is not null && pose.Camera.CapturedAt > movingBaseline.CapturedAt)
+                            {
+                                var delta = ShortestYaw(pose.Camera.Yaw - movingBaseline.Yaw);
+                                // A single published frame can precede the mouse report.
+                                if (Math.Abs(delta) >= .2 && delta * pendingX < 0)
+                                {
+                                    movingBaseline = null;
+                                    movingRetry = false;
+                                    turnResets = 0;
+                                }
+                                else if (Math.Abs(pendingX) > 8 &&
+                                    (pose.Camera.CapturedAt - movingBaseline.CapturedAt).TotalMilliseconds >= 80)
+                                {
+                                    await ResetWalkTurnAsync("moving_no_response", 1).ConfigureAwait(false);
+                                    continue;
+                                }
+                            }
+                            var beforeAdjustment = pose.Camera;
+                            _movingDragX = 0;
+                            if (pursuit && steering is null && finalPoint && points.Length == 1 &&
+                                activeWalk.JumpWaypoints.Count == 0 && (request.ChaseStartAngle is null || chaseAngle.HasValue || request.MovingTarget is not null))
+                            {
+                                // Keep the real attack/interaction point as the only arrival reference.
+                                var yaw = request.PursuitHeading?.Invoke(pose.Position.CapturedAt) is { } lead && distance > 5
+                                    ? AngleErrors(pose, lead).Yaw : errors.Yaw;
+                                if (Math.Abs(yaw) > Math.Min(1, request.CombatYawTolerance) && distance > reach)
+                                    await SteerAsync(Math.Clamp(yaw * .82, -21, 21), token).ConfigureAwait(false);
+                                await AdjustMovingPitchAsync(errors.Pitch, token).ConfigureAwait(false);
+                            }
+                            else if (steering is not null && motion is { } control)
+                            {
+                                // Issue one bounded relative step, then recompute on the next published pose.
+                                // Never wait for a full stationary alignment while W is held.
+                                if (Math.Abs(control.Turn) > .75 && distance > Math.Min(1.1, reach + .25))
+                                {
+                                    var step = Math.Clamp(control.Turn * .82, -21, 21);
+                                    await SteerAsync(step, token).ConfigureAwait(false);
+                                    steering.Corrected();
+                                }
+                                await AdjustMovingPitchAsync(errors.Pitch, token).ConfigureAwait(false);
+                            }
+                            else if (chaseAngle.HasValue || distance > _drag.DisableMovingAdjustmentDistance)
+                            {
+                                var movingTolerance = chaseAngle.HasValue ? request.CombatYawTolerance : _drag.MovingYawTolerance;
+                                if (combatTurn) movingTolerance = Math.Min(movingTolerance, 4);
+                                var adjusting = _clock.GetTimestamp();
+                                try
+                                {
+                                    (pose, crossedDuringAdjustment) = await TraceTurnAsync("moving", target,
+                                        () => AdjustWhileMovingAsync(pose, target, reach, map, precise, checkHeight, restartAngle,
+                                            movingTolerance, token, combatTurn ? request.MovingTarget : null), _ => true, pose)
+                                        .ConfigureAwait(false);
+                                }
+                                catch (CameraFeedbackTimeoutException) when (CanRetryFeedback)
+                                {
+                                    await PauseForFeedbackAsync(adjusting).ConfigureAwait(false);
+                                    continue;
+                                }
+                                if (combatTurn && request.MovingTarget?.Invoke() is { } movedAim && movedAim != target) continue;
+                                current = pose.Position.Point;
+                                var remaining = Distance(current, target);
+                                if (crossedDuringAdjustment || remaining <= reach ||
+                                    Math.Abs(AngleErrors(pose, target).Yaw) > restartAngle) continue;
+                            }
+                            else
+                            {
+                                await AdjustMovingPitchAsync(errors.Pitch, token).ConfigureAwait(false);
+                            }
+                            if (_movingDragX != 0)
+                            {
+                                if (movingBaseline is null || Math.Sign(_movingDragX) != Math.Sign(pendingX))
+                                {
+                                    movingBaseline = beforeAdjustment;
+                                    pendingX = 0;
+                                }
+                                pendingX += _movingDragX;
+                            }
+                            else
+                            {
+                                movingBaseline = null;
+                                movingRetry = false;
+                                turnResets = 0;
+                            }
                         }
+                    }
+                    catch (CameraMoveFailedException) when (turnResets == 0)
+                    {
+                        await ResetWalkTurnAsync("move_failed", 1).ConfigureAwait(false);
+                        continue;
+                    }
+                    if (wasMoving && _forward)
+                    {
                         var now = _clock.GetTimestamp();
                         if (Distance(current, progressPoint) >= 0.5)
                         {
@@ -595,6 +662,25 @@ internal sealed partial class RouteFollower(
                             await PauseForFeedbackAsync(beforeRead).ConfigureAwait(false);
                         }
                     }
+                }
+
+                async Task ResetWalkTurnAsync(string reason, int limit)
+                {
+                    recoveryFailed = true;
+                    if (++turnResets > limit) throw new RouteHazardException();
+                    var started = _clock.GetTimestamp();
+                    movingRetry |= _forward;
+                    await StopForwardAsync(token, "camera_reset").ConfigureAwait(false);
+                    steering?.Stopped();
+                    detour?.Invalidate();
+                    previousForwardPoint = null;
+                    crossedDuringAdjustment = false;
+                    movingBaseline = null;
+                    turnBatches = 0;
+                    await RecoverRightMouseAsync(reason, token).ConfigureAwait(false);
+                    pose = await ReadTurnStartAsync(map, token).ConfigureAwait(false);
+                    recoveryFailed = false;
+                    lastAdvance += _clock.GetTimestamp() - started;
                 }
 
                 async Task PauseForFeedbackAsync(long started)
@@ -697,7 +783,7 @@ internal sealed partial class RouteFollower(
             try
             {
                 await ReleaseAsync(refreshRoute is null && groundSteering is null ? null : "route_exit",
-                    forceRightUp: failure is CameraFeedbackTimeoutException).ConfigureAwait(false);
+                    forceRightUp: failure is CameraFeedbackTimeoutException or CameraMoveFailedException || recoveryFailed).ConfigureAwait(false);
             }
             catch (Exception releaseError) when (failure is not null)
             {

@@ -35,6 +35,11 @@ internal sealed partial class WowSkillSnapshotProvider
         });
     }
 
+    internal Task<MailboxSurvey> ReadMailboxSurveyAsync(CancellationToken token) => ReadAsync(MailboxObjects, token);
+
+    internal Task<RoutePosition?> ReadPositionInSessionAsync(SkillGameSession session, CancellationToken token) =>
+        ReadInSessionAsync(Position, session, token);
+
     internal Task<MailboxSurvey?> ReadMailboxesAsync(SkillGameSession session, CancellationToken token) =>
         ReadInSessionAsync(MailboxObjects, session, token);
 

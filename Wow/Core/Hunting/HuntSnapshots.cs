@@ -183,6 +183,9 @@ internal interface IHuntNavigation
     bool HasClearShot(RoutePosition origin, CameraProjection? camera, HuntRoutePoint target, decimal height,
         CancellationToken token) => false;
     bool AllowsFixedRoute(CoordinateRoute route) => true;
+    CoordinateRoute? PlanCityArrival(RoutePosition start, HuntRoutePoint destination, RouteArrival arrival,
+        HuntMonsterObstacles? obstacles, CancellationToken token) => PlanArrival(start, destination, arrival, token, obstacles);
+    SmoothGround? PrepareFixedGround(CoordinateRoute route, HuntMonsterObstacles? obstacles, CancellationToken token) => null;
     ITaxiDirectory? Taxis => null;
     CoordinateRoute? PlanStart(RoutePosition start, HuntRoutePoint destination, CancellationToken token, HuntMonsterObstacles? monsterObstacles = null);
     CoordinateRoute? PlanNear(RoutePosition start, HuntRoutePoint destination, double reach, CancellationToken token, HuntMonsterObstacles? monsterObstacles = null);

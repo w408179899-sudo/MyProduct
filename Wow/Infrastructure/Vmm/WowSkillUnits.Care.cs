@@ -14,7 +14,8 @@ internal sealed partial class WowSkillUnits
 
     internal HuntCareSnapshot ReadCare(SkillGameSession session, WowHuntLayout hunt, WowPetCombatLayout petLayout,
         IReadOnlyList<CareRule> rules, CareRestSettings? rest, uint clock, CancellationToken token,
-        out Guid? selectedLivingTarget, bool readStatusBuffs = false, bool readSelectedLivingTarget = true)
+        out Guid? selectedLivingTarget, bool readStatusBuffs = false, bool readSelectedLivingTarget = true,
+        bool recipientOnly = false)
     {
         selectedLivingTarget = Guid.Empty;
         var manager = Pointer(memory.Relative(memory.Layout.World.ObjectManagerRva, 8));
@@ -25,9 +26,12 @@ internal sealed partial class WowSkillUnits
         if (life != HuntLife.Alive)
             return new(session, life, false, false, carePlayer, null, ImmutableDictionary<CareAction, string?>.Empty);
 
-        var pets = ReadLocalPets(session, manager, petLayout, token, out _);
-        var inCombat = (ReadUInt32LittleEndian(memory.Read(player.Object + petLayout.CombatFlagsOffset, 4)) &
-            petLayout.InCombatMask) != 0 || pets.Any(pet => pet.InCombat);
+        var readPetVitals = rest is { IsConfigured: true, BelowPetHealth: > 0 } || rules.Any(rule => rule.TargetsPet);
+        var playerInCombat = (ReadUInt32LittleEndian(memory.Read(player.Object + petLayout.CombatFlagsOffset, 4)) &
+            petLayout.InCombatMask) != 0;
+        var pets = readPetVitals || !playerInCombat
+            ? ReadLocalPets(session, manager, petLayout, token, out _, readTarget: false) : [];
+        var inCombat = playerInCombat || pets.Any(pet => pet.InCombat);
         if (!inCombat)
             selectedLivingTarget = readSelectedLivingTarget ? Observe<Guid?>(() => ReadLivingSelectedTarget(), null) : null;
         var observeMendPet = rules.Any(rule => rule.IsMendPet);
@@ -39,14 +43,13 @@ internal sealed partial class WowSkillUnits
 
         carePlayer = carePlayer with
         {
-            Mana = rest is { IsConfigured: true, BelowMana: > 0 } || rules.Any(rule => rule.Subject == CareSubject.PlayerMana)
+            Mana = recipientOnly ? null : rest is { IsConfigured: true, BelowMana: > 0 } || rules.Any(rule => rule.Subject == CareSubject.PlayerMana)
                 ? ObservePlayerMana(player.Object)
                 : default(CareResource),
-            Auras = readStatusBuffs || rules.Any(rule => rule.Subject == CareSubject.PlayerAura)
+            Auras = recipientOnly ? null : readStatusBuffs || rules.Any(rule => rule.Subject == CareSubject.PlayerAura)
                 ? Observe<ImmutableHashSet<uint>?>(() => ReadCareAuras(player.Object, clock, readStatusBuffs), null) : []
         };
         CareUnit? carePet = null;
-        var readPetVitals = rest is { IsConfigured: true, BelowPetHealth: > 0 } || rules.Any(rule => rule.TargetsPet);
         if (readPetVitals && !pets.IsEmpty && _petUnits.TryGetValue(pets[0].Pet, out var pet))
         {
             carePet = new(pet.Guid, Observe<CareResource?>(() =>
@@ -54,9 +57,9 @@ internal sealed partial class WowSkillUnits
                 var health = Health(pet.Object);
                 Require(health.Alive, "宠物生命状态在维护快照读取期间变化。");
                 return new(health.Current, health.Maximum);
-            }, null), rules.Any(rule => rule.Subject == CareSubject.PetMana)
+            }, null), recipientOnly ? null : rules.Any(rule => rule.Subject == CareSubject.PetMana)
                 ? Observe<CareResource?>(() => ManaLayout.ReadPetMana(pet.Object, memory), null)
-                : default(CareResource), rules.Any(rule => rule.Subject == CareSubject.PetAura)
+                : default(CareResource), recipientOnly ? null : rules.Any(rule => rule.Subject == CareSubject.PetAura)
                 ? Observe<ImmutableHashSet<uint>?>(() => ReadCareAuras(pet.Object, clock), null) : []);
             Require(Valid(pet), "维护快照中的宠物对象已变化。");
         }

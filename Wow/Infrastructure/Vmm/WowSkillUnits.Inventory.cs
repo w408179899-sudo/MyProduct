@@ -41,16 +41,6 @@ internal sealed partial class WowSkillUnits
     private EquippedRangedWeapon? _rangedKind;
     private sealed record QuiverContainers(SkillGameSession Session, ulong Manager, byte[] EquippedBags, bool ForGun, int Mask);
 
-    private MonsterObjectSlots ReadItemObjectSlots(ulong address, int count, CancellationToken token) =>
-        MonsterObjectSlots.Read(count * ItemObjectRowSize, ItemObjectRowSize,
-            (offset, size) => memory.Read(address + (uint)offset, size), token, address);
-
-    private static void CheckMissingItemRow(MonsterObjectSlots entries, ulong address)
-    {
-        if (entries.ReadIssue("item_object_table_rows", address) is { } issue)
-            throw new MonsterSlotReadException("物品对象表读取不完整，未能定位所需物品。", issue);
-    }
-
     internal MerchantWallet ReadWallet(SkillGameSession session, uint offset, Func<ulong, int, byte[]> readCurrent,
         CancellationToken token)
     {
@@ -104,7 +94,7 @@ internal sealed partial class WowSkillUnits
         var life = Life(player, hunt);
         var inCombat = life == HuntLife.Alive &&
             ((ReadUInt32LittleEndian(memory.Read(player.Object + combat.CombatFlagsOffset, 4)) & combat.InCombatMask) != 0 ||
-                ReadLocalPets(session, manager, combat, token, out _).Any(pet => pet.InCombat));
+                ReadLocalPets(session, manager, combat, token, out _, readTarget: false).Any(pet => pet.InCombat));
         var casting = ReadUInt32LittleEndian(memory.Read(player.Object + memory.Layout.CastSpellOffset, 4)) != 0 ||
             ReadUInt32LittleEndian(memory.Read(player.Object + memory.Layout.ChannelSpellOffset, 4)) != 0;
         var target = new Guid(memory.Relative(memory.Layout.SelectedTarget, 16));
@@ -231,37 +221,13 @@ internal sealed partial class WowSkillUnits
         var lootCount = kindOfRead == InventoryRead.LootCount;
         var readCurrent = arrowsOnly || transactionRead || lootCount;
         var equipped = equippedOnly ? [] : Capture(session.Module + layout.EquippedBags, carriedBagSlots * guidSize, "equipped_bag_guids");
-        HashSet<Guid>? neededRows = null;
-        if (transactionRead)
-        {
-            neededRows = damaged is null ? [transactionItem] : new(damaged);
-            for (var offset = 0; offset < equipped.Length; offset += guidSize)
-            {
-                var id = new Guid(equipped.AsSpan(offset, guidSize));
-                if (id != Guid.Empty) neededRows.Add(id);
-            }
-        }
         // Reuse the classification of unchanged containers while reading the quiver contents every time.
         var knownQuivers = arrowsOnly && _quiverContainers is { } known && known.Session == session && known.Manager == manager && known.ForGun == forGun &&
             equipped.AsSpan().SequenceEqual(known.EquippedBags) ? known.Mask : (int?)null;
         var quiverMask = 0;
-        var rows = new Dictionary<Guid, int>();
+        ObjectRowLookup? objects = null;
         var resolved = new List<UnitRef>();
         var listed = new HashSet<Guid>();
-        var itemTable = Capture(manager + ItemObjectTableOffset, 16, "item_object_table_header");
-        var count = BoundedCount(ReadUInt64LittleEndian(itemTable), 524288);
-        var address = count == 0 ? 0 : Pointer(itemTable.AsSpan(8));
-        // Bag and equipment slots supply the required GUIDs. This table only locates their objects.
-        var entries = ReadItemObjectSlots(address, count, token);
-        for (var i = 0; i < count * ItemObjectRowSize; i += ItemObjectRowSize)
-        {
-            if ((i & 0xFFF) == 0) token.ThrowIfCancellationRequested();
-            var entry = entries.At(i);
-            if (entry.IsEmpty || ReadUInt64LittleEndian(entry[8..]) >> 58 != 3) continue;
-            var id = new Guid(entry[..guidSize]);
-            if (neededRows is null || neededRows.Contains(id)) Require(rows.TryAdd(id, i), "物品对象表出现重复 GUID。");
-        }
-
         var catalog = new WowInventoryCatalog(memory, layout);
         List<BagItem> items = [];
         List<ItemDurability> durability = [];
@@ -374,18 +340,22 @@ internal sealed partial class WowSkillUnits
 
         UnitRef ReadObject(Guid id, uint mask, int bagNumber)
         {
-            if (!rows.TryGetValue(id, out var offset))
+            if (objects is null)
             {
-                CheckMissingItemRow(entries, address);
-                throw new InvalidDataException("背包槽内的对象还未发布到物品表。");
+                var header = Capture(manager + ItemObjectTableOffset, 16, "item_object_table_header");
+                var count = BoundedCount(ReadUInt64LittleEndian(header), 524288);
+                objects = new(memory, count == 0 ? 0 : Pointer(header.AsSpan(8)), count, true, token);
             }
-            var raw = entries.At(offset);
-            Require(Capture(address + (uint)offset, ItemObjectRowSize, mask == 0x04 ? "container_object_row" : "quiver_object_row").AsSpan().SequenceEqual(raw), "背包物品表条目已变化。");
+            var match = objects.Find(id, retainOthers: true)
+                ?? throw new InvalidDataException("背包槽内的对象还未发布到物品表。");
+            var raw = match.Row.Span;
+            Require(Capture(match.Address, ItemObjectRowSize, mask == 0x04 ? "container_object_row" : "quiver_object_row").AsSpan().SequenceEqual(raw), "背包物品表条目已变化。");
             var item = ResolveEntity(manager, id, raw);
             var type = Read(item.Object + 0x24, 1, mask == 0x04 ? "container_object_type" : arrowsOnly ? "arrow_object_type" : "item_object_type")[0];
             var flags = type < 14 ? ReadUInt32LittleEndian(memory.Relative(memory.Layout.World.TypeTableRva + type * 4U, 4)) : 0;
             if ((flags & mask) == 0)
-                throw new InvalidDataException($"背包物品对象类型不匹配。bag={bagNumber} type={type} flags=0x{flags:X} expected=0x{mask:X}");
+                throw new InvalidDataException($"背包物品对象类型不匹配。bag={bagNumber} type={type} flags=0x{flags:X} expected=0x{mask:X}")
+                    { Data = { ["inventoryObjectTypeAddress"] = item.Object + 0x24 } };
             resolved.Add(item);
             return item;
         }

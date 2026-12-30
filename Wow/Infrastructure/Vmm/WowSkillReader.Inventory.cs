@@ -176,7 +176,7 @@ internal sealed partial class WowSkillReader : IWowTransactionObservationSource
         bool readFriendlyKey)
     {
         var hunt = HuntLayout(session);
-        var soft = (_loot ??= WowLootLayout.Resolve(_memory.Relative)).SoftInteract;
+        var soft = SoftInteract;
         return _units.ReadMerchantInteraction(session, hunt, soft, _bindings, token, readFriendlyKey);
     }
 

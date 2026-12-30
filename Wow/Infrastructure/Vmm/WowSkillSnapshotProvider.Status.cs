@@ -4,8 +4,21 @@ using Wow.Infrastructure.Input;
 
 namespace Wow.Infrastructure.Vmm;
 
+// Compile the two possible sets of action slots from configuration before sampling.
+internal sealed class StatusReadPlan(IReadOnlyList<StatusSkill>? configured)
+{
+    internal readonly StatusSkill[] InCombat = configured?.Where(skill => skill.Allows(true)).ToArray() ?? [];
+    internal readonly StatusSkill[] OutOfCombat = configured?.Where(skill => skill.Allows(false)).ToArray() ?? [];
+}
+
 internal sealed partial class WowSkillSnapshotProvider : IStatusSkillSession
 {
+    private static readonly Channel<CityBuffState> CityBuffs = new("hunt.city_buffs",
+        (source, session, _, token) => ((IWowCityBuffSource)source).ObserveCityBuffs(session, token));
+
+    internal Task<CityBuffState?> ReadCityBuffsAsync(CancellationToken token) =>
+        ReadHuntSampleAsync(CityBuffs, ct => CapturePublication(CityBuffs, ct)?.Value, token);
+
     private static readonly Channel<StatusSkillFrame> Status = new("skill.status",
         (source, session, _, token) => ((IWowStatusObservationSource)source).ObserveStatus(session, token));
 

@@ -28,6 +28,13 @@ internal sealed record StatusSkillFrame(SkillGameSession Session, HuntLife Life,
         Bindings.GetValueOrDefault(skill.SpellId) is { Ready: true } action && !Auras.Contains(action.AuraId) ? action : null;
 }
 
+internal sealed record CityBuffState(SkillGameSession Session, HuntLife Life, bool InCombat, ImmutableHashSet<uint>? Auras);
+
+internal interface ICityBuffSession
+{
+    Task<CityBuffState?> ReadCityBuffsAsync(CancellationToken token);
+}
+
 internal interface IStatusSkillSession
 {
     Task<StatusSkillFrame?> ReadStatusAsync(CancellationToken token);

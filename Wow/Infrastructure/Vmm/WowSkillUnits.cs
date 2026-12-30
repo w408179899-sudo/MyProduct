@@ -10,6 +10,7 @@ namespace Wow.Infrastructure.Vmm;
 internal sealed partial class WowSkillUnits(WowSkillMemory memory)
 {
     private static readonly WowOffsetSection Entities = WowClientOffsets.Current.FindSection("entities")!;
+    private readonly LocalPlayerSlot _localSlot = new();
     private UnitRef? _player;
     // 71542, docs/game-data/client-71542.md. Only the full observed zero permits a start.
     internal uint ReadAttackMode(SkillGameSession session)
@@ -146,14 +147,14 @@ internal sealed partial class WowSkillUnits(WowSkillMemory memory)
         var busy = readPetRecovery &&
             (ReadUInt32LittleEndian(memory.Read(player.Object + memory.Layout.CastSpellOffset, 4)) != 0 ||
              ReadUInt32LittleEndian(memory.Read(player.Object + memory.Layout.ChannelSpellOffset, 4)) != 0);
-        var selector = memory.Relative(memory.Layout.SelectedTarget, 20);
+        var selector = life == HuntLife.Alive ? memory.Relative(memory.Layout.SelectedTarget, 20) : null;
         var target = new HuntTarget(Guid.Empty, 0, false, false);
         var targetReadings = TargetReadings.Empty(contest);
         var nameObserved = true;
-        var id = new Guid(selector.AsSpan(0, 16));
-        var guidHigh = ReadUInt64LittleEndian(selector.AsSpan(8));
+        var id = selector is null ? Guid.Empty : new Guid(selector.AsSpan(0, 16));
+        var guidHigh = selector is null ? 0UL : ReadUInt64LittleEndian(selector.AsSpan(8));
         var type = guidHigh >> 58;
-        if (life == HuntLife.Alive && type is (8 or 10) && ReadUInt32LittleEndian(selector.AsSpan(16)) != 4 &&
+        if (selector is not null && type is (8 or 10) && ReadUInt32LittleEndian(selector.AsSpan(16)) != 4 &&
             Find(ref _target, manager, 0x88, id, token) is { } unit)
         {
             var hp = Health(unit.Object);
@@ -201,7 +202,7 @@ internal sealed partial class WowSkillUnits(WowSkillMemory memory)
             PlayerMana = readPetRecovery && !busy ? ObservePlayerMana(player.Object) : null,
             OnTaxi = ReadTaxiFlag(player, taxi), PlayerInCombat = inCombat
         };
-        Require(Valid(player) && memory.Relative(memory.Layout.SelectedTarget, selector.Length).AsSpan().SequenceEqual(selector)
+        Require(Valid(player) && (selector is null || memory.Relative(memory.Layout.SelectedTarget, selector.Length).AsSpan().SequenceEqual(selector))
             && Pointer(memory.Relative(memory.Layout.World.ObjectManagerRva, 8)) == manager, "挂机角色或锁定目标发生变化。");
         var combatObserved = !needCombat || inCombat.HasValue;
         return new(result, nameObserved && combatObserved)
@@ -338,6 +339,25 @@ internal sealed partial class WowSkillUnits(WowSkillMemory memory)
 
     private UnitRef? Find(ref UnitRef? cached, ulong manager, uint tableOffset, Guid guid, CancellationToken token)
     {
+        if (tableOffset == 0x60)
+        {
+            var playerTable = manager + tableOffset;
+            var playerHeader = memory.ReadUncached(playerTable, 16);
+            var capacity = BoundedCount(ReadUInt64LittleEndian(playerHeader), 524288);
+            var playerRows = Pointer(playerHeader.AsSpan(8));
+            var local = _localSlot.Locate(playerTable, playerRows, capacity, guid, memory.ReadUncached, token);
+            var entity = Pointer(local.Row.AsSpan(24));
+            var player = cached is { } known && known.Manager == manager && known.Guid == guid &&
+                known.Entity == entity && Valid(known) ? known : null;
+            if (player == null)
+            {
+                player = ResolveEntity(manager, guid, entity);
+                Require(Valid(player), "角色对象身份已变化。");
+            }
+            Require(memory.ReadUncached(playerTable, 16).AsSpan().SequenceEqual(playerHeader) &&
+                memory.ReadUncached(local.Address, 32).AsSpan().SequenceEqual(local.Row), "角色槽位已变化。");
+            return cached = player;
+        }
         if (cached is { } previous && previous.Manager == manager && previous.Guid == guid && Valid(previous))
             return previous;
         cached = null;
@@ -346,29 +366,15 @@ internal sealed partial class WowSkillUnits(WowSkillMemory memory)
         var count = BoundedCount(ReadUInt64LittleEndian(header), 524288);
         Require(count > 0, "场景对象表尚未初始化。");
         var rows = Pointer(header.AsSpan(8));
-        var entries = tableOffset == ItemObjectTableOffset
-            ? ReadItemObjectSlots(rows, count, token)
-            : new MonsterObjectSlots(memory.Read(rows, count * 32), 32, 4096);
-        Span<byte> identifier = stackalloc byte[16];
-        guid.TryWriteBytes(identifier);
-        var slot = -1;
-        for (var index = 0; index < count * 32; index += 32)
-        {
-            if ((index & 0xFFF) == 0) token.ThrowIfCancellationRequested();
-            var row = entries.At(index);
-            if (row.IsEmpty || !row[..16].SequenceEqual(identifier)) continue;
-            Require(slot == -1, "场景对象表出现重复的目标。");
-            slot = index;
-        }
-        if (slot < 0)
+        var match = new ObjectRowLookup(memory, rows, count, tableOffset == ItemObjectTableOffset, token).Find(guid);
+        if (match is not { } found)
         {
             Require(memory.Read(table, 16).AsSpan().SequenceEqual(header), "场景对象表在读取期间变化。");
-            if (tableOffset == ItemObjectTableOffset) CheckMissingItemRow(entries, rows);
             return null;
         }
-        var unit = ResolveEntity(manager, guid, entries.At(slot));
+        var unit = ResolveEntity(manager, guid, found.Row.Span);
         Require(Valid(unit) && memory.Read(table, 16).AsSpan().SequenceEqual(header) &&
-            memory.Read(rows + (uint)slot, 32).AsSpan().SequenceEqual(entries.At(slot)),
+            memory.Read(found.Address, 32).AsSpan().SequenceEqual(found.Row.Span),
             "锁定单位对象身份已变化。");
         cached = unit;
         return unit;

@@ -366,16 +366,19 @@ internal static partial class ClientGroundNavigation
 
     private static DtNavMesh LoadLocalMesh(IWowNavigationArchive archive, uint map, RcVec3f start, IReadOnlyList<RcVec3f?> targets,
         float margin, IReadOnlyList<RadarDoor>? doors, NavigationMeshCache? cache, CancellationToken token,
-        bool detailed = false)
+        bool detailed = false, bool sequential = false)
     {
         var source = new WowMapGeometry(archive, map, cache);
         var tiles = new NavigationTiles(archive, source, map, cache, token, detailed);
         var mesh = NewMesh();
         var links = new DoorLinks(source, doors, token);
         var covered = new HashSet<(int X, int Z)>();
-        foreach (var end in targets.OfType<RcVec3f>().OrderBy(point => HorizontalDistance(start, point)))
+        var endpoints = targets.OfType<RcVec3f>();
+        if (!sequential) endpoints = endpoints.OrderBy(point => HorizontalDistance(start, point));
+        var from = start;
+        foreach (var end in endpoints)
         {
-            foreach (var tile in Corridor(start, end, margin))
+            foreach (var tile in Corridor(from, end, margin))
             {
                 token.ThrowIfCancellationRequested();
                 if (covered.Count >= TileBudget) break;
@@ -384,6 +387,7 @@ internal static partial class ClientGroundNavigation
                 if (data is not null && !mesh.AddTile(data, 0, 0, out _).Succeeded())
                     throw new InvalidOperationException("无法拼接地面导航网格。");
             }
+            if (sequential) from = end;
         }
         links.EnableConnected(mesh);
         return mesh;

@@ -9,6 +9,8 @@ namespace Wow.Infrastructure.Input;
 
 public sealed class KmBoxNetKeyboardInput : IKeyboardInput, ITimedMouseCurveInput, IInputStateReset, ITextInput, IDisposable, IMouseMotionSource
 {
+    // For dedicated repeat input, serialize modifier down/up without the normal typing pauses.
+    internal bool RepeatChord { get; init; }
     internal MouseMotionSettings Motion { get; set; } = MouseMotionSettings.Default;
     MouseMotionSettings IMouseMotionSource.Motion => Motion;
     private readonly SemaphoreSlim _connectionLock = new(1, 1);
@@ -51,16 +53,16 @@ public sealed class KmBoxNetKeyboardInput : IKeyboardInput, ITimedMouseCurveInpu
                 try
                 {
                     await device.KeyDownAsync(modifier, cancellationToken).ConfigureAwait(false);
-                    await Task.Delay(InputTiming.ModifierLead(), cancellationToken).ConfigureAwait(false);
+                    if (!RepeatChord) await Task.Delay(InputTiming.ModifierLead(), cancellationToken).ConfigureAwait(false);
                     await device.KeyDownAsync(primary, cancellationToken).ConfigureAwait(false);
-                    await Task.Delay(InputTiming.Chord(), cancellationToken).ConfigureAwait(false);
+                    await Task.Delay(RepeatChord ? holdDuration : InputTiming.Chord(), cancellationToken).ConfigureAwait(false);
                 }
                 finally
                 {
                     try
                     {
                         await device.KeyUpAsync(primary, CancellationToken.None).ConfigureAwait(false);
-                        if (!cancellationToken.IsCancellationRequested)
+                        if (!RepeatChord && !cancellationToken.IsCancellationRequested)
                             await Task.Delay(InputTiming.ModifierTail(), cancellationToken).ConfigureAwait(false);
                     }
                     finally { await device.KeyUpAsync(modifier, CancellationToken.None).ConfigureAwait(false); }

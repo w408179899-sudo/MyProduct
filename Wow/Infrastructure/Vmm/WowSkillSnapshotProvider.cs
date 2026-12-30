@@ -425,6 +425,9 @@ internal sealed partial class WowSkillSnapshotProvider(IWowSkillObservationSourc
         }
     }
 
+    internal Task<CharacterIdentity?> ReadCharacterNameInSessionAsync(SkillGameSession session, CancellationToken token) =>
+        ReadInSessionAsync(DeviceCharacterName, session, token);
+
     internal Task<CharacterIdentity?> ReadCharacterInSessionAsync(SkillGameSession session, CancellationToken token) =>
         ReadInSessionAsync(Character, session, token);
     public Task<SkillCombatFrame> ReadAsync(CancellationToken token) => ReadAsync(Combat, token);
@@ -1336,10 +1339,12 @@ internal sealed partial class WowSkillSnapshotProvider(IWowSkillObservationSourc
             {
                 LogReadIssue(channel.Name, stage, error.Message, error,
                     transactionPartition: ReferenceEquals(channel, TransactionItem) || ReferenceEquals(channel, RepairResult) ? partition : null);
+                var stageBeforeVerification = stage;
                 stage = "verify_session";
                 token.ThrowIfCancellationRequested();
                 if (ObserveSession(channel.Name, stage, token) == scope)
                 {
+                    TrackCacheRecovery(channel, stageBeforeVerification, error);
                     TrackUiReadFailure(channel, error);
                     if (!ReferenceEquals(channel, Panels) || input?.PanelAction != null)
                         TrackBlockage(channel, error, scope, input?.PanelAction ?? channel.Name);
@@ -1537,6 +1542,7 @@ internal sealed partial class WowSkillSnapshotProvider(IWowSkillObservationSourc
                 });
                 _startupCatalogBlocked = false;
             }
+            if (_cacheFailures.Count != 0) _cacheFailures.Remove(channel.Name);
             if (observed.Complete && _blockages.Count != 0) CompleteBlockage(channel.Name);
             if (radarSurvey && publication is PublishedWowSnapshot<HuntMonsters> surveyPublication)
             {
@@ -1614,6 +1620,7 @@ internal sealed partial class WowSkillSnapshotProvider(IWowSkillObservationSourc
         CharacterIdentity character => character.Session == session && !string.IsNullOrWhiteSpace(character.Name),
         InventoryAccess access => access.Session == session,
         SkillCombatFrame combat => combat.Session == session,
+        CityBuffState buffs => buffs.Session == session,
         StatusSkillFrame status => status.Session == session,
         NearbyPlayers players => players.Session == session,
         HuntWorld world => world.Session == session && world.Position.MapId == session.Map,
@@ -1865,6 +1872,8 @@ internal sealed partial class WowSkillSnapshotProvider(IWowSkillObservationSourc
         _startupStealth = null;
         _huntWaits.Clear();
         _blockages.Clear();
+        _cacheFailures.Clear();
+        _lastCacheRefresh = null;
         _lastRemedy.Clear();
         _lastAccountLevelAttempt = null;
         _lastAccountWalletAttempt = null;

@@ -1200,7 +1200,10 @@ internal static partial class HuntTests
         const uint aimed = 20900;
         var settings = new AccountSkillSettings { Enabled = true, Priority = [new(arcane, "奥术射击"), new(aimed, "瞄准射击")] };
         var memory = new PetMemory(new(0x820D988, 0x1D88, 0x1DB8, 0x1E58, 0x80000));
-        var reader = memory.CombatReader(settings);
+        memory.RejectUnusedSlots = true;
+        var reader = memory.CombatReader(settings with { OpeningEnabled = false, Opening = [new(12345, "未启用")] });
+        Check(reader.ObserveCombat(Scope, default).CombatActions?.Spells.Select(spell => spell.SpellId)
+            .SequenceEqual([arcane, aimed]) == true, "关闭起手技能时不应采集其可用性。");
         var source = new FakeReader { CombatRead = () => reader.ObserveCombat(Scope, default) };
         var input = new RecordingInput();
         using var provider = new WowSkillSnapshotProvider(source, NoOpAppLogger.Instance, input);
@@ -1940,6 +1943,32 @@ internal static partial class HuntTests
             WriteInt32LittleEndian(At(PlayerObject + 0x20F0 + 2 * sizeof(int), sizeof(int)), maximum);
         }
 
+        internal void SplitTargets(bool missing)
+        {
+            WriteUInt64LittleEndian(At(Manager + 0x88, 8), 1024);
+            WriteUInt64LittleEndian(At(Manager + 0x90, 8), 0x50240);
+            At(0x21020, 32).CopyTo(At(0x50240, 32));
+            At(0x21040, 32).CopyTo(At(missing ? 0x53080UL : 0x55080UL, 32));
+            _splitTable = true;
+            _targetPages = !missing;
+        }
+        private bool _targetPages;
+        internal bool FailPetTarget;
+        internal bool RejectPetList;
+        internal bool RejectUnusedSlots;
+        internal CityBuffState? CityBuffsDuringCombat()
+        {
+            _source.CityBuffRead = () => new(_units.ReadCityBuffs(Scope, Hunt, _petLayout, default), true);
+            using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(1));
+            return _published.ReadCityBuffsAsync(deadline.Token).GetAwaiter().GetResult();
+        }
+        internal void DieWithoutSelection()
+        {
+            WriteInt64LittleEndian(At(PlayerObject + 0x1E28, 8), 0);
+            _noSelection = true;
+        }
+        private bool _noSelection;
+
         internal void SplitPlayerTable(bool missingPlayer = false, bool duplicate = false)
         {
             WriteUInt64LittleEndian(At(Manager + 0x60, 8), 1024);
@@ -1952,6 +1981,17 @@ internal static partial class HuntTests
         private bool _splitTable;
         private byte[] Capture(ulong address, int count)
         {
+            if (_noSelection && address == Module + _layout.SelectedTarget)
+                throw new InvalidOperationException("死亡路径不需要当前选怪。");
+            if (RejectUnusedSlots && address >= Module + 0x1100 && address < Module + 0x1500 &&
+                (count != 1 || (address - Module) is not (0x1101 or 0x1105 or 0x1301 or 0x1305)))
+                throw new InvalidOperationException("战斗只需要第 2 和第 6 格的可用性。");
+            if (RejectPetList && address == Module + ActivePets)
+                throw new InvalidOperationException("角色已经进战，无宠物规则时无需读取宠物列表。");
+            if (FailPetTarget && address == PetObject + _petLayout.TargetOffset)
+                throw new InvalidOperationException("不应读取宠物目标。");
+            if (_targetPages && address >= 0x56000 && address < 0x58240 && count > 32)
+                throw new InvalidOperationException("不应访问未用的目标表尾页。");
             if (_splitTable && address < 0x54000 && address + (uint)count > 0x52000)
                 throw new WowDmaShortReadException("short", address, count, 0, 0);
             if (ShortChannelTiming && address == PlayerObject + 0x430) return [];

@@ -108,6 +108,39 @@ internal static class KmBoxColdResetTests
         Require(tabs.Remaining == TimeSpan.Zero, "no extra delay after a slow snapshot");
     }
 
+#if WOW_LOCAL_AUCTION
+    public static async Task AuctionKeyRepeatAsync()
+    {
+        var rng = new Random(43);
+        var periods = Enumerable.Range(0, 10000).Select(_ => Wow.Infrastructure.Vmm.DmaMerchantSale.PurchasePeriodMs(rng)).ToArray();
+        Require(periods.All(x => x is >= 16 and <= 30) && periods.Average() is > 22.8 and < 23.2 &&
+            periods.Distinct().Count() >= 12, "bounded normal key repeat");
+        foreach (var key in new[] { "D2", "Ctrl+D1" })
+        {
+            await using var peer = new LoopbackPeer();
+            using var input = CreateInput(peer, repeat: true);
+            using var stop = new CancellationTokenSource(TimeSpan.FromSeconds(3));
+            var releases = 0;
+            peer.ShouldReply = command =>
+            {
+                if (command == KeyboardAll && !peer.KeyboardHeld && ++releases == 20) stop.Cancel();
+                return true;
+            };
+            var clock = System.Diagnostics.Stopwatch.StartNew();
+            var progress = new Wow.Core.Accounts.AuctionScanProgress(new Progress<string>());
+            try
+            {
+                await Wow.Infrastructure.Vmm.DmaMerchantSale.RepeatPurchaseKeyAsync(input, key, progress, stop.Token);
+                throw new InvalidOperationException("repeat did not cancel");
+            }
+            catch (OperationCanceledException) when (stop.IsCancellationRequested) { }
+            Require(progress.KeyCount is 19 or 20, "count only completed sends, including sub-second runs");
+            Require(releases == 20 && !peer.KeyboardHeld && peer.Packets.All(p => Command(p) != MouseButton), "stop releases purchase hotkey");
+            Console.WriteLine($"Auction key {key} loopback mean {clock.Elapsed.TotalMilliseconds / 20:F1} ms");
+        }
+    }
+#endif
+
     public static async Task ChordReleaseAndCancellationAsync()
     {
         await using var peer = new LoopbackPeer();
@@ -220,11 +253,11 @@ internal static class KmBoxColdResetTests
         Require((await input.PressKeyAsync("Tab", TimeSpan.Zero)).Success, "a subsequent acknowledged tap succeeds");
     }
 
-    private static KmBoxNetKeyboardInput CreateInput(LoopbackPeer peer, int receiveTimeoutMs = 1000) => new(new KmBoxNetKeyboardInputOptions
+    private static KmBoxNetKeyboardInput CreateInput(LoopbackPeer peer, int receiveTimeoutMs = 1000, bool repeat = false) => new(new KmBoxNetKeyboardInputOptions
     {
         IpAddress = IPAddress.Loopback.ToString(), Port = peer.Port, Mac = "12345678",
         SendTimeoutMs = 1000, ReceiveTimeoutMs = receiveTimeoutMs, CommandTimeoutMs = 1000
-    });
+    }) { RepeatChord = repeat };
 
     private static void AssertReset(byte[][] packets)
     {

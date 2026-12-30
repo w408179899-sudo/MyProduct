@@ -31,7 +31,6 @@ internal sealed partial class RouteFollower
         var parts = Math.Abs(errors.Yaw) > 100 ? 2 : 1;
         var coarseYaw = errors.Yaw / parts;
         var coarseGain = _drag.YawPixelsPerDegree;
-        var responded = false;
         for (var pass = 0; pass < parts + 5; pass++)
         {
             var coarse = pass < parts;
@@ -63,7 +62,6 @@ internal sealed partial class RouteFollower
             var after = AngleErrors(pose, currentAim?.Invoke() ?? target, routeMovement);
             var changed = !SamePrecisionAngles(previous, pose.Camera);
             if (routeMovement && changed) onRouteTurn?.Invoke();
-            responded |= changed;
             logger?.Info("route.camera.turn", new Dictionary<string, object?>
             {
                 ["turnId"] = _turn?.Id, ["correction"] = !coarse, ["precision"] = true, ["pass"] = pass + 1, ["dx"] = dx, ["dy"] = dy,
@@ -75,21 +73,13 @@ internal sealed partial class RouteFollower
             errors = after;
             if (stopYaw > 0 && Math.Abs(errors.Yaw) <= stopYaw)
             {
-                _cameraInput.TurnsWithoutChange = 0;
                 return (pose, true);
             }
             if (WithinTurnTolerance(errors, FineYawTolerance, yawOnly: routeMovement)) break;
-            if (urgent && Math.Abs(dx) > 8)
+            if (Math.Abs(dx) > 8)
             {
                 var observed = ShortestYaw(pose.Camera.Yaw - previous.Yaw);
-                // A pitch change alone does not prove that horizontal dragging worked.
-                // Abort the walk as well as this batch on reversed input.
-                if (Math.Abs(observed) >= .2 && observed * yaw < 0) throw new RouteHazardException();
-                if (Math.Abs(observed) < .2)
-                {
-                    responded = false;
-                    break;
-                }
+                if (Math.Abs(observed) < .2 || observed * yaw < 0) return (pose, false);
                 // Only the second half of this combat turn may use its own observed gain.
                 // Measure the camera, never the target's displacement. Do not persist it.
                 if (pass == 0 && parts == 2 && combat && Math.Abs(observed) >= 30)
@@ -100,12 +90,6 @@ internal sealed partial class RouteFollower
         }
 
         var aligned = WithinTurnTolerance(errors, PrecisionYawTolerance, yawOnly: routeMovement);
-        if (aligned || responded) _cameraInput.TurnsWithoutChange = 0;
-        else if (++_cameraInput.TurnsWithoutChange >= 2)
-        {
-            await RecoverRightMouseAsync(token).ConfigureAwait(false);
-            _cameraInput.TurnsWithoutChange = 0;
-        }
         return (pose, aligned);
     }
 

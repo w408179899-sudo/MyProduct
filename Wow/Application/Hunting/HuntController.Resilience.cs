@@ -147,7 +147,14 @@ internal sealed partial class HuntController
                     });
             }
             if (read is not null) progressMonitor?.ObserveReadTimeout(read.Channel);
-            reportActivity?.Invoke(read is null ? "尝试恢复" : "等待数据");
+            reportActivity?.Invoke(read?.Channel switch
+            {
+                null => "尝试恢复",
+                "hunt.world" => "读取世界",
+                "hunt.monsters" => "读取周围怪物",
+                "inventory.discard_prices" or "inventory.discard_candidates" => "检查背包",
+                _ => "等待数据"
+            });
             if (read is { MissingInitialWorldObjects: true } && workflows is not null &&
                 _maintenanceTrip is null && _pointTaxi?.Snapshot is null && _hearthstoneAttempt is null)
             {

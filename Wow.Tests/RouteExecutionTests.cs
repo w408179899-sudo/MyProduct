@@ -874,7 +874,7 @@ internal static class RouteExecutionTests
         var target = new HuntRoutePoint(5, 0, 0);
         foreach (var alwaysDrifts in new[] { false, true })
         {
-            var input = new SimulatedInput(19, 22) { YawDegreesPerCount = 1d / 5.8, PitchDegreesPerCount = 1d / 8.4 };
+            var input = new SimulatedInput(19, 22) { AllowCursorReset = true, YawDegreesPerCount = 1d / 5.8, PitchDegreesPerCount = 1d / 8.4 };
             var camera = new RouteCameraInputState { KeepRightDown = true };
             var releases = 0;
             var options = new RouteDragOptions(StepDelayMs: 0, SettleMs: 0, AngleChangeSettleMs: 0, AngleStableMs: 0,
@@ -890,7 +890,7 @@ internal static class RouteExecutionTests
             }, input, dragOptions: options, cameraInput: camera);
             using var limit = new CancellationTokenSource(TimeSpan.FromSeconds(5));
             var faced = await follower.FaceAsync(target, limit.Token, precise: true);
-            Check(faced == !alwaysDrifts && releases == 2 && !input.Right && !camera.RightDown && input.Starts == 0,
+            Check(faced == !alwaysDrifts && input.CursorMoves.Count == 3 && releases == 2 && !input.Right && !camera.RightDown && input.Starts == 0,
                 "松开右键后的偏角必须触发一次复核转向，持续偏离最终判为失败，过程中不前进。");
             if (faced)
                 Check(Math.Abs(RouteFollower.ShortestYaw(input.Yaw)) <= 3 && Math.Abs(input.Pitch - 10) <= 5,
@@ -955,8 +955,8 @@ internal static class RouteExecutionTests
             "Right-button recovery resets the cursor to (10, 10) before pressing again");
         Check(input.Events.Where(e => e != "move").SequenceEqual(
                 new[] { "right-down", "right-up", "cursor-move", "cursor-move", "cursor-move", "right-down", "w-down", "w-up", "right-up" }) &&
-            input.UnchangedCameraMoves == 26,
-            "Two unconfirmed turns recover the held button before any attempt to walk");
+            input.UnchangedCameraMoves == 13,
+            "One unconfirmed turn recovers the held button before any attempt to walk");
     }
 
     public static async Task MatchesRoadhogPreLockStepsAsync()
@@ -1152,14 +1152,14 @@ internal static class RouteExecutionTests
     public static async Task RetriesOvershotTurnAsync()
     {
         var movesBeforeWalking = 0;
-        var input = new SimulatedInput(0, 10) { YawDegreesPerCount = .14 };
+        var input = new SimulatedInput(0, 10) { AllowCursorReset = true, YawDegreesPerCount = .14 };
         input.Walked += () => movesBeforeWalking = input.Moves.Count;
         using var stop = new CancellationTokenSource(TimeSpan.FromSeconds(5));
         var follower = new RouteFollower(_ => Task.FromResult(Pose(input.Walking ? Points[1] : Points[0], input)),
             input, clock: new FastClock(), dragOptions: new(StepDelayMs: 0));
         var request = Request() with { Route = new() { MapId = 1, Points = [Points[1]] } };
         await follower.ExecuteAsync(request, stop.Token);
-        Check(movesBeforeWalking > 26 && input.Events.Count(e => e == "w-down") == 1 &&
+        Check(input.CursorMoves.Count >= 3 && movesBeforeWalking > 26 && input.Events.Count(e => e == "w-down") == 1 &&
             input.Moves.Take(13).Sum(move => move.X) == -990 && input.Moves.Skip(13).Take(13).Sum(move => move.X) == 535,
             "After measurable overshoot the second batch corrects the remaining error before walking");
     }
@@ -1167,7 +1167,7 @@ internal static class RouteExecutionTests
     public static async Task WowCameraFeedbackConvergesWithoutRockingAsync()
     {
         var goal = new HuntRoutePoint(30, 0, 0);
-        var input = new SimulatedInput(180, 10) { YawDegreesPerCount = .151, PitchDegreesPerCount = .114 };
+        var input = new SimulatedInput(180, 10) { AllowCursorReset = true, YawDegreesPerCount = .151, PitchDegreesPerCount = .114 };
         var options = new RouteDragOptions(StepDelayMs: 0, AngleStableMs: 0, YawPixelsPerDegree: 5.8,
             PitchPixelsPerDegree: 8.4, UseWowCameraFeedback: true);
         using var stop = new CancellationTokenSource(TimeSpan.FromSeconds(5));
@@ -1295,7 +1295,7 @@ internal static class RouteExecutionTests
     private static async Task CheckFixedDragAsync(RouteDragOptions calibration)
     {
         var goal = new HuntRoutePoint(30, 0, 0);
-        var input = new SimulatedInput(180, -20) { YawDegreesPerCount = .115, PitchDegreesPerCount = .08 };
+        var input = new SimulatedInput(180, -20) { AllowCursorReset = true, YawDegreesPerCount = .115, PitchDegreesPerCount = .08 };
         var options = calibration with
         {
             Prime = 3, Tail = 0, Gradient = false, StepDelayMs = 0, AngleStableMs = 0, MaxPasses = 2,
@@ -1508,6 +1508,8 @@ internal static class RouteExecutionTests
         public double PitchDegreesPerCount { get; init; } = 1.0 / 13;
         public event Action? Walked;
         public bool RejectWalk { get; init; }
+        public bool RejectFirstDrag { get; init; }
+        public bool AllowCursorReset { get; init; }
         public bool CameraNeedsRecovery { get; init; }
         public List<(int X, int Y)> CursorMoves { get; } = [];
         public int UnchangedCameraMoves { get; private set; }
@@ -1561,13 +1563,14 @@ internal static class RouteExecutionTests
 
         public Task<OperationResult> MoveMouseRelativeAsync(int x, int y, CancellationToken token)
         {
-            if (!Right && CameraNeedsRecovery)
+            if (!Right && !_middle && (CameraNeedsRecovery || AllowCursorReset || RejectFirstDrag))
             {
                 CursorMoves.Add((x, y));
                 return Add("cursor-move");
             }
             Check(Right || _middle, "Camera input requires a held mouse button");
             Moves.Add((x, y));
+            if (RejectFirstDrag && Moves.Count == 1) return Task.FromResult(OperationResult.Fail("No ACK"));
             if (CameraNeedsRecovery && CursorMoves.Count == 0)
             {
                 UnchangedCameraMoves++;

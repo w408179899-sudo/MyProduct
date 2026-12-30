@@ -4,12 +4,12 @@ using static System.Buffers.Binary.BinaryPrimitives;
 
 namespace Wow.Infrastructure.Vmm;
 
-internal sealed class WowSkillMemory(ulong module, WowSkillLayout layout, Func<ulong, int, byte[]> capture,
+internal sealed class WowSkillMemory(ulong module, IWowSkillLayout layout, Func<ulong, int, byte[]> capture,
     Func<ulong, int, byte[]>? captureUncached = null)
 {
     private static readonly UTF8Encoding Utf8 = new(false, true);
 
-    internal WowSkillLayout Layout { get; } = layout;
+    internal IWowSkillLayout Layout { get; } = layout;
     internal UiFlagDiagnostics? UiDiagnostics { get; init; }
     internal ulong ModuleAddress(uint rva) => module + rva;
     internal byte[] Relative(uint rva, int length) => Read(ModuleAddress(rva), length);

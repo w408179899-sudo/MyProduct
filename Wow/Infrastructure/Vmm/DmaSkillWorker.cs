@@ -218,10 +218,14 @@ internal sealed class DmaSkillWorker(DeviceProbeGuard guard, string installRoot,
                                     useMiddleMouse: automation.UseMiddleMouse,
                                     cameraCalibration: automation.CameraCalibration, pointMouseMovement: pointMouseMovement);
                                 using var restNavigation = automation.AutoHuntEnabled ? createHuntNavigation?.Invoke() : null;
-                                var restSettings = await ResolveCharacterSkillsAsync(ct).ConfigureAwait(false);
-                                await session.ConfigureAutomationAsync(restSettings, ct).ConfigureAwait(false);
-                                var defense = new HuntController(restSettings, game, logger, excludedNames, priorities,
-                                    navigation: restNavigation, reportActivity: reportActivity);
+                                HuntController? defense = null;
+                                if (automation.AutoHuntEnabled)
+                                {
+                                    var restSettings = await ResolveCharacterSkillsAsync(ct).ConfigureAwait(false);
+                                    await session.ConfigureAutomationAsync(restSettings, ct).ConfigureAwait(false);
+                                    defense = new HuntController(restSettings, game, logger, excludedNames, priorities,
+                                        navigation: restNavigation, reportActivity: reportActivity);
+                                }
                                 var rest = new OnlineRest(restUntil: restUntil);
                                 SkillGameSession? arrival = null;
                                 Task RestKeysAsync(SkillGameSession current) =>
@@ -240,7 +244,7 @@ internal sealed class DmaSkillWorker(DeviceProbeGuard guard, string installRoot,
                                     }
                                     var frame = await game.ReadWorldAsync(ct).ConfigureAwait(false);
                                     if (frame.Life == HuntLife.Alive && frame.OnTaxi != true && !frame.PlayerCastingOrChanneling &&
-                                        (!automation.AutoHuntEnabled ||
+                                        (defense is null ||
                                          !await defense.DefendDuringRestAsync(frame, ct).ConfigureAwait(false)))
                                     {
                                         reportActivity?.Invoke("在线休息");
@@ -315,7 +319,7 @@ internal sealed class DmaSkillWorker(DeviceProbeGuard guard, string installRoot,
                                 while (authorized())
                                 {
                                     cancellationToken.ThrowIfCancellationRequested();
-                                    if (automation.CanResolveSkills) reportActivity?.Invoke("准备挂机");
+                                    if (automation.CanResolveSkills) reportActivity?.Invoke("读取角色");
                                     var resolved = await ResolveCharacterSkillsAsync(cancellationToken).ConfigureAwait(false);
                                     if (!resolved.HasSkillWork)
                                     {
@@ -409,7 +413,7 @@ internal sealed class DmaSkillWorker(DeviceProbeGuard guard, string installRoot,
                                     reportActivity?.Invoke("核对交易");
                                     await game.ReconcileTradeOnStartAsync(ReleaseForTransitionAsync, cancellationToken).ConfigureAwait(false);
                                 }
-                                reportActivity?.Invoke("等待数据");
+                                reportActivity?.Invoke("读取世界");
                                 using var huntNavigation = createHuntNavigation?.Invoke();
                                 var controller = new HuntController(runAutomation, game, logger, excludedNames, priorities,
                                         navigation: huntNavigation, actions: actions, maintenance: game, bagExpansion: game,

@@ -11,6 +11,13 @@ using Wow.Infrastructure.Input;
 
 namespace Wow.Infrastructure.Vmm;
 
+internal sealed partial class DmaGameSnapshotReader
+{
+    internal Wow.Core.Hardware.HardwareProfile ScanKeyHardware(AccountProfile account) =>
+        hardware.Load().SingleOrDefault(profile => profile.Id == account.HardwareProfileId)
+        ?? throw new InvalidOperationException("请先为账号绑定键鼠设备。");
+}
+
 internal sealed partial class DmaMerchantSale
 {
     internal async Task<AuctionMailboxBinding> BindMailboxAsync(AccountProfile account, CancellationToken token)
@@ -33,8 +40,133 @@ internal sealed partial class DmaMerchantSale
             (scan, ct) => scan.CollectMailAsync(mailbox, account.CharacterName, ct), token);
 
     internal Task<string> ScanAsync(AccountProfile account, AuctionScanSettings rule, AuctionScanProgress progress,
-        CancellationToken token) => WithAuctionAsync(account, progress,
-            (scan, ct) => scan.RunAsync(rule, ct, account.CharacterName, progress.Update), token);
+        CancellationToken token)
+    {
+        if (!rule.OneKeyPurchase)
+            return WithAuctionAsync(account, progress,
+                (scan, ct) => scan.RunAsync(rule, ct, account.CharacterName, progress.Update), token);
+
+        var hardware = reader.ScanKeyHardware(account);
+        var address = hardware.KmBox;
+        return guard.UseKmBoxExclusiveAsync<string>(address, async ct =>
+        {
+            using var input = new KmBoxNetKeyboardInput(new KmBoxNetKeyboardInputOptions
+            {
+                IpAddress = address.IpAddress, Port = address.Port, Mac = address.Mac
+            }) { RepeatChord = true };
+            using var polling = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            var monitor = Task.Run(() => MonitorPluginAsync(hardware, progress, polling.Token));
+            try { return await RepeatPurchaseKeyAsync(input, rule.PurchaseKey, progress, ct).ConfigureAwait(false); }
+            finally
+            {
+                polling.Cancel();
+                using var release = new CancellationTokenSource(TimeSpan.FromSeconds(2));
+                try { await input.ReleaseAllAsync(release.Token).ConfigureAwait(false); }
+                finally { await monitor.ConfigureAwait(false); }
+            }
+        }, token);
+    }
+
+    private async Task MonitorPluginAsync(Wow.Core.Hardware.HardwareProfile hardware, AuctionScanProgress progress,
+        CancellationToken token)
+    {
+        try
+        {
+            await guard.UseDmaLeaseAsync<bool>(hardware, Path.GetDirectoryName(executable)!, async ct =>
+            {
+                using var vmm = new WowReadOnlyVmm(hardware.DmaReadEndpoint);
+                using var snapshots = WowSkillSnapshotProvider.CreateForScan(vmm, logger);
+                await PollPluginAsync(snapshots.ReadPluginReportAsync, progress, ct).ConfigureAwait(false);
+                return true;
+            }, token).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (token.IsCancellationRequested) { }
+        catch (Exception error)
+        {
+            progress.ReportPlugin("成交统计未连接，连按继续 · " + error.Message);
+        }
+    }
+
+    internal static async Task PollPluginAsync(Func<CancellationToken, Task<PluginReport>> read,
+        AuctionScanProgress progress, CancellationToken token)
+    {
+        PluginReport? last = null;
+        try
+        {
+            while (true)
+            {
+                last = await read(token).ConfigureAwait(false);
+                progress.ReportPlugin(last.Stats?.Summary() ?? (last.Installed
+                    ? "请打开拍卖行并在杂货采购中选择商品" : "未发现成交统计，请更新 LeatherWatch 插件并重载界面"));
+                await Task.Delay(1000, token).ConfigureAwait(false);
+            }
+        }
+        catch (OperationCanceledException) when (token.IsCancellationRequested) { }
+
+        // Keys have stopped. Allow one final publication for the same item, bounded independently of input cleanup.
+        if (last?.Stats is not { } item) return;
+        using var finish = new CancellationTokenSource(TimeSpan.FromMilliseconds(850));
+        try
+        {
+            while (true)
+            {
+                var final = await read(finish.Token).ConfigureAwait(false);
+                if (final.Session != last.Session || final.Stats is not { } stats || stats.ItemId != item.ItemId ||
+                    stats.Requests < item.Requests || stats.Orders < item.Orders) return;
+                progress.ReportPlugin(stats.Summary());
+                if ((long)stats.Orders + stats.Skipped + stats.Failed + stats.Unknown >= stats.Requests) return;
+                await Task.Delay(250, finish.Token).ConfigureAwait(false);
+            }
+        }
+        catch (OperationCanceledException) when (finish.IsCancellationRequested) { }
+    }
+
+    // Scope Windows timer precision to active repeats. Otherwise two short delays
+    // often round to two 15.6 ms scheduler ticks.
+    private sealed class RepeatTimer : IDisposable
+    {
+        [System.Runtime.InteropServices.DllImport("winmm.dll")]
+        private static extern uint timeBeginPeriod(uint period);
+        [System.Runtime.InteropServices.DllImport("winmm.dll")]
+        private static extern uint timeEndPeriod(uint period);
+
+        private readonly bool active = timeBeginPeriod(1) == 0;
+        public void Dispose()
+        {
+            if (active) timeEndPeriod(1);
+        }
+    }
+
+    internal static int PurchasePeriodMs(Random random)
+    {
+        while (true)
+        {
+            var ms = (int)Math.Round(NaturalMotion.SampleNormal(random, 23, 3));
+            if (ms is >= 16 and <= 30) return ms;
+        }
+    }
+
+    internal static async Task<string> RepeatPurchaseKeyAsync(IKeyboardInput input, string key,
+        AuctionScanProgress progress, CancellationToken token)
+    {
+        if (string.IsNullOrWhiteSpace(key) || !KmBoxNetKeyboardInput.SupportsKey(key))
+            throw new InvalidOperationException("请重新选择插件购买热键。");
+
+        using var precision = new RepeatTimer();
+        progress.Report($"正在连按 {key}，点击停止结束");
+        while (true)
+        {
+            token.ThrowIfCancellationRequested();
+            var period = PurchasePeriodMs(Random.Shared);
+            var hold = TimeSpan.FromMilliseconds(Math.Round(period * 0.5));
+            var start = Stopwatch.GetTimestamp();
+            var result = await input.PressKeyAsync(key, hold, token).ConfigureAwait(false);
+            if (!result.Success) throw new InvalidOperationException(result.Error ?? "购买热键发送失败");
+            progress.KeySent();
+            var remaining = period - Stopwatch.GetElapsedTime(start).TotalMilliseconds;
+            await Task.Delay(Math.Max(1, (int)Math.Round(remaining)), token).ConfigureAwait(false);
+        }
+    }
 
     internal Task<AuctionMaterial[]> MaterialsAsync(AccountProfile account, AuctionScanSettings rule, IProgress<string> progress,
         CancellationToken token) => WithAuctionAsync(account, progress,
@@ -105,15 +237,14 @@ internal sealed class DmaAuctionScan(WowSkillSnapshotProvider snapshots, IKeyboa
     internal static async Task<AuctionMailboxBinding> ReadMailboxBindingAsync(WowSkillSnapshotProvider provider,
         string? character, CancellationToken token)
     {
-        var world = await provider.ReadWorldAsync(token);
-        var session = world.Session;
+        var survey = await provider.ReadMailboxSurveyAsync(token);
+        var session = survey.Session;
         if (!string.IsNullOrWhiteSpace(character) &&
-            (await provider.ReadCharacterInSessionAsync(session, token))?.Name != character.Trim())
+            (await provider.ReadCharacterNameInSessionAsync(session, token))?.Name != character.Trim())
             throw new InvalidOperationException("当前角色与账号设置不一致，未绑定邮箱。");
-        var survey = await provider.ReadMailboxesAsync(session, token);
-        if (survey?.Session != session) throw Changed();
-        var box = survey.Objects.MinBy(item => PathRecordingBuffer.Distance(world.Position.Point, item.Position));
-        if (box is null || PathRecordingBuffer.Distance(world.Position.Point, box.Position) > MailboxObject.Reach)
+        var position = await provider.ReadPositionInSessionAsync(session, token) ?? throw Changed();
+        var box = survey.Objects.MinBy(item => PathRecordingBuffer.Distance(position.Point, item.Position));
+        if (box is null || PathRecordingBuffer.Distance(position.Point, box.Position) > MailboxObject.Reach)
             throw new InvalidOperationException("请站到邮箱 4 码内，再点击绑定附近邮箱。");
         return new(session.Map, box.EntryId, box.Position);
     }
@@ -126,7 +257,7 @@ internal sealed class DmaAuctionScan(WowSkillSnapshotProvider snapshots, IKeyboa
         var session = window.Session;
         if (expected is not null && session != expected) throw Changed();
         if (!string.IsNullOrWhiteSpace(character) &&
-            (await snapshots.ReadCharacterInSessionAsync(session, token))?.Name != character.Trim())
+            (await snapshots.ReadCharacterNameInSessionAsync(session, token))?.Name != character.Trim())
             throw new InvalidOperationException("当前角色与账号设置不一致，已停止。");
         if (window.Blocked) throw Changed();
         if (!window.Window.IsEmpty) return window;
@@ -254,16 +385,18 @@ internal sealed class DmaAuctionScan(WowSkillSnapshotProvider snapshots, IKeyboa
     internal async Task<string> CollectMailAsync(AuctionMailboxBinding mailbox, string? character,
         CancellationToken token, SkillGameSession? expected = null)
     {
-        var session = expected ?? (await snapshots.ReadWorldAsync(token)).Session;
+        var initial = expected is null ? await snapshots.ReadScanWindowAsync(token) : null;
+        var session = expected ?? initial!.Session;
         if (mailbox.MapId != session.Map) return "绑定的邮箱不在当前地图。";
         if (collect is null) throw new InvalidOperationException("收件功能不可用。");
         if (!string.IsNullOrWhiteSpace(character) &&
-            (await snapshots.ReadCharacterInSessionAsync(session, token))?.Name != character.Trim()) throw Changed();
+            (await snapshots.ReadCharacterNameInSessionAsync(session, token))?.Name != character.Trim()) throw Changed();
         progress.Report("准备前往绑定邮箱收件");
         while (true)
         {
             token.ThrowIfCancellationRequested();
-            var view = await snapshots.ReadAuctionWindowAsync(session, token) ?? throw Changed();
+            var view = initial ?? await snapshots.ReadAuctionWindowAsync(session, token) ?? throw Changed();
+            initial = null;
             if (view.Blocked)
             {
                 progress.Report("等待处理拍卖弹窗后继续收件");

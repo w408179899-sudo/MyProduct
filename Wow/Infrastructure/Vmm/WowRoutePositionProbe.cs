@@ -25,7 +25,7 @@ internal static class WowRoutePositionProbe
             var capture = new PositionCapture(vmm);
             if (stream)
             {
-                var channel = new RouteFollowSnapshotProvider(capture.ObservePose);
+                var channel = new RouteFollowSnapshotProvider(() => capture.ObservePose(default));
                 using var radar = WowSkillSnapshotProvider.Create(vmm, Wow.Core.Diagnostics.NoOpAppLogger.Instance);
                 while (Console.ReadLine() is { } command && command is "pose" or "position")
                 {
@@ -63,7 +63,11 @@ internal static class WowRoutePositionProbe
             .Fields.Single(field => field.Name == "WorldPositionDirtyMask").Value;
         private bool _reportedReadFailure;
 
-        public RoutePositionObservation Observe()
+        private readonly LocalPlayerSlot _localSlot = new();
+
+        public RoutePositionObservation Observe() => Observe(default, false);
+
+        internal RoutePositionObservation Observe(CancellationToken token, bool propagateErrors)
         {
             var process = vmm.Process(ImageName);
             if (process is null) return default;
@@ -74,13 +78,14 @@ internal static class WowRoutePositionProbe
             RouteActor? actor = null;
             try
             {
-                var capture = Capture(process, identity, out actor);
+                var capture = Capture(process, identity, out actor, token);
                 _reportedReadFailure = false;
                 return new(identity, capture.Position, actor);
             }
             catch (RouteWorldUnavailableException) { return new(identity, null, Invalidated: true); }
             catch (Exception error) when (error is IOException or InvalidDataException or VmmException)
             {
+                if (propagateErrors) throw;
                 if (!_reportedReadFailure) Console.Error.WriteLine(error.Message);
                 _reportedReadFailure = true;
                 return new(identity, null, actor);
@@ -105,7 +110,7 @@ internal static class WowRoutePositionProbe
             catch (RouteWorldUnavailableException ex) { throw new IOException("镜头所属世界不可用", ex); }
         }
 
-        public RouteFollowObservation ObservePose()
+        public RouteFollowObservation ObservePose(CancellationToken token)
         {
             var process = vmm.Process(ImageName);
             if (process is null) return default;
@@ -116,7 +121,7 @@ internal static class WowRoutePositionProbe
             RouteActor? observedActor = null;
             try
             {
-                var capture = Capture(process, identity, out observedActor);
+                var capture = Capture(process, identity, out observedActor, token);
                 var dead = TryReadDeath(process, capture);
                 var camera = TryReadCamera(process, module, capture.Guid);
                 var latest = ReadActor(process, identity, out _);
@@ -127,11 +132,6 @@ internal static class WowRoutePositionProbe
                 return new(identity, observedActor, new(capture.Position, camera, dead));
             }
             catch (RouteWorldUnavailableException) { return new(identity, null, null, SessionChanged: true); }
-            catch (Exception error) when (error is IOException or InvalidDataException or VmmException)
-            {
-                ReportReadIssue(error.Message);
-                return new(identity, observedActor, null);
-            }
         }
 
         private bool? TryReadDeath(VmmProcess process, CapturedPosition capture)
@@ -200,7 +200,7 @@ internal static class WowRoutePositionProbe
         private sealed record CapturedPosition(RoutePosition Position, byte[] Guid, ulong ActorObject);
         private sealed class RouteWorldUnavailableException : Exception { }
 
-        private CapturedPosition Capture(VmmProcess process, RouteProcess processIdentity, out RouteActor? actor)
+        private CapturedPosition Capture(VmmProcess process, RouteProcess processIdentity, out RouteActor? actor, CancellationToken token)
         {
             actor = null;
             ulong World(string name) => Offset("world", name);
@@ -219,16 +219,9 @@ internal static class WowRoutePositionProbe
             var stride = (int)World("ObjectTableSlotStride");
             var guidOffset = (int)World("ObjectTableSlotGuidOffset");
             var entityOffset = (int)World("ObjectTableSlotEntityPointerOffset");
-            var slots = Read(process, entries, (uint)(capacity * (uint)stride));
-            var slot = -1;
-            for (var index = 0; index < slots.Length; index += stride)
-            {
-                if (!slots.AsSpan(index + guidOffset, 16).SequenceEqual(actorGuid)) continue;
-                Require(slot < 0, "角色表含重复的角色标识。");
-                slot = index;
-            }
-            Require(slot >= 0, "角色表暂未包含当前角色。");
-            var entity = Pointer(ReadUInt64(slots.AsSpan(slot + entityOffset)));
+            var local = _localSlot.Locate(table, entries, (int)capacity, new Guid(actorGuid),
+                (address, length) => Read(process, address, (uint)length), token, stride, guidOffset);
+            var entity = Pointer(ReadUInt64(local.Row.AsSpan(entityOffset)));
             var typePointer = entity + World("TypeTablePointerOffset");
             var type = ReadPointer(process, typePointer);
             var positionOffset = ReadInt32(Read(process, type + World("PositionComponentLayoutOffset"), 4));
@@ -253,7 +246,7 @@ internal static class WowRoutePositionProbe
             actor = ReadActor(process, processIdentity, out _);
             Require(actor == initial && ReadPointer(process, managerRoot) == manager
                 && Read(process, table, 16).AsSpan().SequenceEqual(header)
-                && Read(process, entries + (uint)slot, (uint)stride).AsSpan().SequenceEqual(slots.AsSpan(slot, stride))
+                && Read(process, local.Address, (uint)stride).AsSpan().SequenceEqual(local.Row)
                 && ReadPointer(process, typePointer) == type && ReadPointer(process, objectPointer) == actorObject
                 && (ReadUInt64(Read(process, backLink, 8)) & ~World("ObjectEntityPointerTagMask")) == entity
                 && Read(process, objectGuid, 16).AsSpan().SequenceEqual(actorGuid)
@@ -298,7 +291,8 @@ internal static class WowRoutePositionProbe
         private static byte[] Read(VmmProcess process, ulong address, uint size)
         {
             var data = process.MemRead(address, size, NativeVmm.FLAG_NOCACHE);
-            return data is not null && data.Length == size ? data : throw new IOException("DMA 读取未返回完整数据。");
+            return data is not null && data.Length == size ? data : throw new WowDmaShortReadException(
+                "DMA 读取未返回完整数据。", address, (int)size, data?.Length, null, "WowRoutePositionProbe", process.PID);
         }
 
         private static ulong ReadPointer(VmmProcess process, ulong address) => Pointer(ReadUInt64(Read(process, address, 8)));

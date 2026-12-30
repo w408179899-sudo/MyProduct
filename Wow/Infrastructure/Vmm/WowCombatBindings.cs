@@ -74,8 +74,12 @@ internal sealed class WowCombatBindings
     internal SkillReadiness? PageBlock(int page, bool special) => special ? SkillReadiness.SpecialActionBar :
         Page is { } startupPage && page != startupPage ? SkillReadiness.ActionBarPageChanged : null;
 
-    internal void Configure(uint[] spells)
+    private bool _attackToggle;
+    internal ImmutableArray<(int Offset, int Length)> AvailabilityRanges { get; private set; } = [];
+
+    internal void Configure(uint[] spells, bool attackToggle = false)
     {
+        _attackToggle = attackToggle;
         _spells = spells;
         if (_catalog is { } catalog) Accept(catalog);
     }
@@ -90,6 +94,20 @@ internal sealed class WowCombatBindings
             if (!catalog.Unresolved.Contains(id))
                 _confirmed.TryAdd(id, catalog.Confirmed.GetValueOrDefault(id, []));
         }
+
+        // Rebuild only on catalog/configuration changes. Resolve also diagnoses unbound slots.
+        var entries = _spells.Where(id => !_attackToggle || id != MeleeStart.Spell)
+            .SelectMany(id => _confirmed.GetValueOrDefault(id, []))
+            .Select(slot => slot.Slot - 1).Distinct().Order();
+        var ranges = ImmutableArray.CreateBuilder<(int Offset, int Length)>();
+        foreach (var entry in entries)
+        {
+            if (ranges.Count > 0 && ranges[^1] is var last && last.Offset + last.Length == entry)
+                ranges[^1] = (last.Offset, last.Length + 1);
+            else
+                ranges.Add((entry, 1));
+        }
+        AvailabilityRanges = ranges.ToImmutable();
     }
 
     internal ImmutableArray<SkillBarEntry>? Slots(uint id) =>

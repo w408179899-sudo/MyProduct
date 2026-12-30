@@ -2117,7 +2117,7 @@ internal static class MerchantSaleTests
         });
         source.FailWallet = true;
         Check((await scan.CollectMailAsync(mailbox, null, timeout.Token)).Contains("已清空") &&
-            visits == 1 && walks == 0 && opens == 0, "手动收件无需读余额或打开拍卖行");
+            visits == 1 && walks == 0 && opens == 0 && source.WorldReads == 1, "手动收件仅在出发时读一次世界，不读余额或打开拍卖行");
         source.FailWallet = false;
         visits = 0;
         var rule = new AuctionScanSettings("魔纹布", 324) { AuctionNpc = npc };
@@ -2158,6 +2158,25 @@ internal static class MerchantSaleTests
             searched = true;
         };
         input.Wheel = delta => { Check(delta < 0, "滚动方向"); page++; };
+        var attempts = 0;
+        source.PluginRead = session => ++attempts == 1 ? throw new IOException("模拟统计短读") :
+            new(session, true, new(8170, "硬甲皮", 5, 2, 3, 2400, 1, 1, 0, 1));
+        var report = await provider.ReadPluginReportAsync(timeout.Token);
+        Check(attempts == 2 && report.Stats?.Summary().Contains("均价 8 银 0 铜") == true && source.WorldReads == 0,
+            "插件统计短读后重试，成交均价按件数计算且不读取挂机世界");
+        using var stopStats = new CancellationTokenSource();
+        var tracking = new AuctionScanProgress(new Progress<string>());
+        var polls = 0;
+        await DmaMerchantSale.PollPluginAsync(ct =>
+        {
+            if (++polls == 1) stopStats.Cancel();
+            return Task.FromResult(polls == 1 ? report : report with
+            {
+                Stats = report.Stats! with { Orders = 3, Quantity = 4, Spent = 3200, Pending = 0 }
+            });
+        }, tracking, stopStats.Token);
+        Check(polls == 2 && tracking.PluginSummary.Contains("成交 3 单 / 4 件") &&
+            tracking.PluginSummary.Contains("待核实 0"), "停止后补读最后一笔成交");
         var items = await new DmaAuctionScan(provider, input, input, new Progress<string>()).MaterialsAsync(new(), timeout.Token);
         Check(searched && page == 2 && items.Select(x => x.Id).SequenceEqual([1, 2, 3, 4]) && input.Clicks == 1,
             "须完整收集跨页材料且不进入购买流程");
@@ -3052,6 +3071,8 @@ internal static class MerchantSaleTests
         public SkillObservation<ScanListingUi> ObserveScanListing(SkillGameSession session) =>
             new(Listing!() with { View = Window(session) }, true);
 #if WOW_LOCAL_AUCTION
+        internal Func<SkillGameSession, PluginReport>? PluginRead;
+        public SkillObservation<PluginReport> ObservePluginReport(SkillGameSession session) => new(PluginRead!(session), true);
         internal Func<AuctionBrowseUi>? Results;
         internal bool Category, Cloth;
         internal Func<CommodityQuote>? Commodity;

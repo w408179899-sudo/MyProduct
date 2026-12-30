@@ -55,12 +55,37 @@ internal sealed record CityRoute(string Key, HuntRoutePoint Flight, CleanupNpcBi
     {
         token.ThrowIfCancellationRequested();
         if (start.MapId != MapId) return null;
+        if (!Legs.Any(leg => leg.Destination == destination)) return null;
+        var arrival = destination == Flight ? RouteArrival.FlightMaster :
+            destination == Auction.Position ? RouteArrival.Auctioneer :
+            RouteArrival.Ground(destination == Mail ? 3 : (double)RouteArrival.MerchantInteractionReach);
+        var planned = navigation.PlanCityArrival(start, destination, arrival, obstacles, token);
+        token.ThrowIfCancellationRequested();
+        if (planned is { Waypoints.Count: > 0 } && planned.MapId == MapId && planned.Start == start.Point &&
+            arrival.Contains(planned.Waypoints[^1], destination) && obstacles?.Blocks(planned) != true)
+            return planned;
+        return PlanFixed(start, destination, navigation, obstacles, token, fromInn, fromMerchant);
+    }
+
+    internal CoordinateRoute? PlanFixed(RoutePosition start, HuntRoutePoint destination, IHuntNavigation navigation,
+        HuntMonsterObstacles? obstacles, CancellationToken token, bool fromInn = false, bool fromMerchant = false)
+    {
+        var route = BuildRoute(start, destination, navigation, obstacles, token, fromInn, fromMerchant);
+        if (route is null) return null;
+        return route with { BuiltInCityRoute = true, SmoothGround = navigation.PrepareFixedGround(route, obstacles, token) };
+    }
+
+    private CoordinateRoute? BuildRoute(RoutePosition start, HuntRoutePoint destination, IHuntNavigation navigation,
+        HuntMonsterObstacles? obstacles, CancellationToken token, bool fromInn = false, bool fromMerchant = false)
+    {
+        token.ThrowIfCancellationRequested();
+        if (start.MapId != MapId) return null;
         if (Key == "Stormwind" && destination == Auction.Position &&
             PathRecordingBuffer.Distance(start.Point, Flight) <= 30 && Math.Abs(start.Point.Z - Flight.Z) <= 2)
         {
-            var toMail = Plan(start, Mail, navigation, obstacles, token);
+            var toMail = BuildRoute(start, Mail, navigation, obstacles, token);
             if (toMail is null) return null;
-            var toAuction = Plan(start with { Point = toMail.Waypoints[^1] }, destination, navigation, obstacles, token);
+            var toAuction = BuildRoute(start with { Point = toMail.Waypoints[^1] }, destination, navigation, obstacles, token);
             if (toAuction is null) return null;
             var offset = toMail.Waypoints.Count;
             var combined = toMail with

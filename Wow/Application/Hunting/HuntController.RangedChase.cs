@@ -76,12 +76,12 @@ internal sealed partial class HuntController
         if (combat.Busy) return "combat_changed";
         var sight = AttackLine(frame, token);
         if (sight != AttackSight.Clear) return sight == AttackSight.Unavailable ? "geometry_unavailable" : null;
+        if (EnteredHunterMeleeRange(combat))
+            return frame.TargetDistance > settings.MeleeReach ? null : "cast_distance";
         if (await HunterHasNoArrowsAsync(frame, token).ConfigureAwait(false))
             return frame.TargetDistance > settings.MeleeReach ? null : "melee_distance";
         if (combat.HunterRange == HunterRange.TooFar) return null;
         if (combat.HunterRange == HunterRange.Pending) return "range_pending";
-        if (EnteredHunterMeleeRange(combat))
-            return frame.TargetDistance > settings.MeleeReach ? null : "cast_distance";
         if (_skills.OpeningApproachRange(combat) is > 0) return null;
         if (_skills.OpeningThrowPending) return "cast_distance";
         var ranged = RangedCombatFrame(combat);

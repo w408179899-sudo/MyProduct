@@ -876,9 +876,9 @@ internal static partial class HuntTests
                 "MerchantFriendlyTarget", "MerchantInteractionTarget", "MerchantJunk", "MerchantRepair", "MerchantShop", "MovementPanels", "Nearby", "Panels", "Players", "Pose", "Position", "PricedDiscardList", "QuiverArrows", "RadarMarkers", "RangedWeapon", "RecoveryCharacter", "RecoveryEquipment",
                 "RecoveryUi", "ReloadSafety", "RepairItems", "RepairResult", "RevivalSurvey", "SelectionTracking", "SkillNames", "Skinning", "SpiritHealer", "SpiritHealerFacts", "SpiritHealerUi", "StartupBindings", "StartupCatalog", "Status", "StatusFacts", "TargetFacts", "TaxiClickTarget", "TaxiMap", "Trainer", "TransactionItem", "UiReload", "WakeBags", "WakeCharacter", "WakeMap", "WakeSpells", "Wallet", "World" };
 #if WOW_LOCAL_AUCTION
-        expectedChannels.AddRange(["Browse", "BrowseIds", "BrowseNames", "BrowseItems", "BrowseScroll", "Commodity", "ScanListing"]);
+        expectedChannels.AddRange(["Browse", "BrowseIds", "BrowseNames", "BrowseItems", "BrowseScroll", "Commodity", "PluginSales", "ScanListing"]);
 #endif
-        expectedChannels.AddRange(["Candidate", "DeviceCharacterName", "QualityListing", "TurnCamera"]);
+        expectedChannels.AddRange(["Candidate", "CityBuffs", "DeviceCharacterName", "QualityListing", "TurnCamera"]);
         Check(channels.Select(field => field.Name).SequenceEqual(expectedChannels.Order(StringComparer.Ordinal)),
             "挂机、技能、拾取、路径、整备和复活频道全注册在固定类型目录");
         var names = new HashSet<string>(StringComparer.Ordinal);
@@ -940,6 +940,9 @@ internal static partial class HuntTests
             var content = File.ReadAllText(file);
             var name = Path.GetFileName(file);
             var providerDirectory = path.StartsWith("Wow/Infrastructure/Vmm/", StringComparison.Ordinal);
+            if (!providerDirectory || name.StartsWith("Dma", StringComparison.Ordinal))
+                Check(!new[] { "ObjectRowLookup", "LocalPlayerSlot", "TablePages.", "WowSkillSignatures.Resolve(" }
+                    .Any(term => content.Contains(term, StringComparison.Ordinal)), $"按需读取只能留在采集层 · {path}");
             if (!providerDirectory || name is not ("WowSkillReader.UiRecovery.cs" or "WowSkillSnapshotProvider.UiRecovery.cs"))
                 Check(!content.Contains("ObserveHuntReloadSafety(", StringComparison.Ordinal) &&
                     !content.Contains("ReadReloadSafety(", StringComparison.Ordinal),
@@ -968,6 +971,7 @@ internal static partial class HuntTests
                 content = content.Replace("((IWowSelectionTrackingSource)source).ObserveSelectionTracking(session, candidate, token)", "", StringComparison.Ordinal);
             if (providerDirectory && name == "WowRecoveryUi.AuctionBrowse.cs")
                 content = content
+                    .Replace("(source, session, _, _) => ((IAuctionBrowseSource)source).ObservePluginReport(session)", "", StringComparison.Ordinal)
                     .Replace("(source, session, _, _) => ((IAuctionBrowseSource)source).ObserveAuctionScroll(session)", "", StringComparison.Ordinal)
                     .Replace("(source, session, _, _) => ((IAuctionBrowseSource)source).ObserveBrowse(session, BrowseMode.Controls)", "", StringComparison.Ordinal)
                     .Replace("(source, session, _, _) => ((IAuctionBrowseSource)source).ObserveBrowse(session, BrowseMode.Ids)", "", StringComparison.Ordinal)
@@ -1031,6 +1035,9 @@ internal static partial class HuntTests
             [0x10F4C53] = "488D0D06A1D504F30F7F45E7E81C377F01F30F106D97",
             [0x28E8686] = "F20F104340F20F11078B4348894708E9"
         };
+        var life = WowHuntLayout.Resolve((rva, _) => rva == 0x1E3D364
+            ? Convert.FromHexString(code[rva]) : throw new InvalidOperationException("判断鬼魂不需要尸体坐标或拾取标志。"));
+        Check(life.GhostOffset == 0x26D8, "鬼魂字段独立解析");
         var layout = WowHuntLayout.Resolve((rva, _) => Convert.FromHexString(code[rva]));
         Check(layout is { GhostOffset: 0x26D8, GhostMask: 0x10, CorpseRva: 0x5E4ED60, CorpseX: 0x40, CorpseZ: 0x48 },
             "相对寻址解析出鬼魂与尸体记录");
@@ -1210,7 +1217,12 @@ internal static partial class HuntTests
         internal readonly List<CareRule> CareActions = [];
         internal bool CareAccepted=true;
 
-        public Task<HuntCareSnapshot> ReadCareAsync(CancellationToken token) => Task.FromResult(Care);
+        internal int CareReads;
+        public Task<HuntCareSnapshot> ReadCareAsync(CancellationToken token)
+        {
+            CareReads++;
+            return Task.FromResult(Care);
+        }
         public Task<bool> TryCarePostureAsync(HuntCareSnapshot expected, CareRestSettings rest, bool sit, CancellationToken token)
         {
             CarePosture.Add(sit);

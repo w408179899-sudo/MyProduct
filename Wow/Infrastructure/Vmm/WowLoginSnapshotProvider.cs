@@ -75,7 +75,7 @@ internal sealed class WowLoginSnapshotProvider : IDisposable
         if (scope.Actor is { } actor)
         {
             CharacterIdentity? identity;
-            try { identity = await _snapshots.ReadCharacterInSessionAsync(actor, token).ConfigureAwait(false); }
+            try { identity = await _snapshots.ReadCharacterNameInSessionAsync(actor, token).ConfigureAwait(false); }
             catch (OperationCanceledException) when (token.IsCancellationRequested)
             {
                 throw new LoginCharacterReadCanceledException(token);
@@ -98,7 +98,7 @@ internal sealed class WowLoginSnapshotProvider : IDisposable
         if (scope.GameCount != 1) return State(LoginStage.Blocked);
         if (scope.Actor is { } actor)
         {
-            var identity = await _snapshots.ReadCharacterInSessionAsync(actor, token).ConfigureAwait(false);
+            var identity = await _snapshots.ReadCharacterNameInSessionAsync(actor, token).ConfigureAwait(false);
             if (identity?.Session != actor) throw new IOException("尚未发布当前角色身份。");
             return State(LoginStage.InWorld, identity.Name);
         }

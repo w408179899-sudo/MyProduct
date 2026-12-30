@@ -9,5 +9,6 @@ internal delegate GroundSample? GroundTrace(HuntRoutePoint from, HuntRoutePoint 
 internal sealed record SmoothGround(Func<GroundTrace> Open, HuntMonsterObstacles Obstacles, bool AllowReplan = true)
 {
     internal int FirstSmoothLeg { get; init; }
+    internal IReadOnlySet<int>? PreciseLegs { get; init; }
     internal IReadOnlyCollection<HuntRoutePoint> CenteredCorners { get; init; } = [];
 }

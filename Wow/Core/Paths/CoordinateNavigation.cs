@@ -69,6 +69,7 @@ internal sealed record CoordinateRoute(uint MapId, HuntRoutePoint Start, IReadOn
     internal HuntRoutePoint? ProjectedGoal { get; init; }
     internal HuntRoutePoint? StartCorrection { get; init; }
     internal SmoothGround? SmoothGround { get; init; }
+    internal bool BuiltInCityRoute { get; init; }
     internal bool TemporaryRetreat { get; init; }
     internal bool AtFootOfSlope { get; init; }
     internal bool DetailedGround { get; init; }
@@ -77,7 +78,8 @@ internal sealed record CoordinateRoute(uint MapId, HuntRoutePoint Start, IReadOn
     internal IReadOnlyCollection<HuntRoutePoint> PreciseCorners { get; init; } = [];
     // Only explicitly paired off-mesh endpoints can bypass the continuous ground trace.
     internal IReadOnlyList<int> DoorExits { get; init; } = [];
-    internal bool SupportsSmoothGround => RecordedPassages == 0 && JumpWaypoints.Count == 0 &&
+    internal bool SupportsSmoothGround => RecordedPassages == 0 &&
+        (JumpWaypoints.Count == 0 || SmoothGround?.PreciseLegs is { } precise && JumpWaypoints.All(precise.Contains)) &&
         (!ThroughDoor || DoorExits.Count > 0 && DoorExits.All(i => i > 0 && i < Waypoints.Count &&
             PreciseCorners.Contains(Waypoints[i - 1]) && PreciseCorners.Contains(Waypoints[i])));
     internal int RecordedPassages { get; init; }

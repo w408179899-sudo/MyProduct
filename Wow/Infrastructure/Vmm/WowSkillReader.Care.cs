@@ -32,7 +32,7 @@ internal sealed partial class WowSkillReader
         var hunt = HuntLayout(session);
         var now = ReadUInt32LittleEndian(_memory.Relative(_memory.Layout.GameClock, 4));
         var recovering = rest is not null || rule?.Action.Method == CareMethod.Food;
-        var snapshot = _units.ReadCare(session, hunt, _petCombat!, rule is null ? [] : [rule], rest, now, token,
+        var snapshot = _units.ReadCare(session, hunt, PetCombat(), rule is null ? [] : [rule], rest, now, token,
             out var selected, readSelectedLivingTarget: recovering);
         if (recovering && snapshot.Life == HuntLife.Alive && !snapshot.InCombat)
             Require(selected.HasValue, "恢复期间未核实当前战斗目标。");
@@ -50,15 +50,10 @@ internal sealed partial class WowSkillReader
         var now = ReadUInt32LittleEndian(_memory.Relative(layout.GameClock, 4));
         var rules = input is null ? _careRules : _careRules.Where(rule => rule.Action == input).ToArray();
         var requestedActions = input is null ? _careActions : [input];
-        var snapshot = _units.ReadCare(session, hunt, _petCombat!, rules, input is null ? care?.Rest : null, now, token,
-            out var selectedLivingTarget, readSelectedLivingTarget: input is null || rules.Any(rule => rule.Timing != CareTiming.Always));
+        var snapshot = _units.ReadCare(session, hunt, PetCombat(), rules, input is null ? care?.Rest : null, now, token,
+            out var selectedLivingTarget, readSelectedLivingTarget: input is null || rules.Any(rule => rule.Timing != CareTiming.Always),
+            recipientOnly: input is not null);
         if (snapshot.Life != HuntLife.Alive) return new(snapshot, true);
-        if (input is not null)
-            snapshot = snapshot with
-            {
-                Player = snapshot.Player with { Mana = null, Auras = null },
-                Pet = snapshot.Pet is { } pet ? pet with { Mana = null, Auras = null } : null
-            };
 
         CareActionReadings? actions = null;
         string? issue = null;
@@ -86,8 +81,6 @@ internal sealed partial class WowSkillReader
         var layout = _memory.Layout;
         var readSlots = !page.Special && requestedActions.Any(action => !action.UsesBagItem && action.Key.Length == 0);
         var actions = readSlots ? _memory.Relative(layout.ActionSlots, ActionBytes) : [];
-        var requirements = readSlots && !inputOnly ? _memory.Relative(layout.ActionRequirements, SlotCount) : [];
-        var resources = readSlots && !inputOnly ? _memory.Relative(layout.ActionResources, SlotCount) : [];
         var observedSlots = new List<int>();
         var bindings = ImmutableDictionary.CreateBuilder<CareAction, ImmutableArray<CareBindingReadings>>();
         foreach (var action in requestedActions)
@@ -121,8 +114,8 @@ internal sealed partial class WowSkillReader
                 var entry = slot - 1;
                 if (DecodeAction(ReadUInt64LittleEndian(actions.AsSpan(entry * 8))) != (SkillBarActionKind.Spell, id)) continue;
                 if (inputOnly) observedSlots.Add(entry);
-                var requirement = inputOnly ? _memory.Relative(layout.ActionRequirements + (uint)entry, 1)[0] : requirements[entry];
-                var resource = inputOnly ? _memory.Relative(layout.ActionResources + (uint)entry, 1)[0] : resources[entry];
+                var requirement = _memory.Relative(layout.ActionRequirements + (uint)entry, 1)[0];
+                var resource = _memory.Relative(layout.ActionResources + (uint)entry, 1)[0];
                 if (requirement == 0 || resource != 0)
                 {
                     result.Add(new(requirement, resource, null, true));

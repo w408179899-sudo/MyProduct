@@ -26,6 +26,9 @@ internal static partial class HuntTests
             AlternateKeyFlag1: 0x408, AlternateKeyFlag2: 0x409, AlternateKeyFlag3: 0x40A);
         var memory = new WowSkillMemory(module, layout, (address, size) =>
         {
+            if (address == module + layout.ActionRequirements || address == module + layout.ActionResources ||
+                address == module + layout.History)
+                throw new InvalidOperationException("无有效键位时无需读取技能可用性和冷却。");
             if (address == module + layout.KeyByCommand)
                 throw new WowDmaShortReadException("模拟正向键表短读", address, size, 4, 0);
             var bytes = new byte[size];
@@ -34,11 +37,16 @@ internal static partial class HuntTests
             return bytes;
         });
         var statusReader = new WowSkillReader(null!);
+        var noKeys = new WowSkillMemory(module, layout, (_, _) => throw new InvalidOperationException("时机不符无需读取动作栏。"));
+        Check(ReadStatusActions(statusReader, new([Hawk with { Timing = CareTiming.InCombat }]), false, [], 0, noKeys, default) is null,
+            "没有时机匹配的状态技能。");
+        Check(ReadStatusActions(statusReader, new([Hawk with { AuraId = 13165 }]), false, [13165], 0, noKeys, default) is null,
+            "配置的增益已存在，无需读取动作栏。");
         var source = new FakeReader
         {
             StatusRead = () => new(StatusFrame(), true)
             {
-                StatusActions = ReadStatusActions(statusReader, [Hawk], false, 0, memory, default)
+                StatusActions = ReadStatusActions(statusReader, new([Hawk]), false, [], 0, memory, default)
             }
         };
         var logger = new InMemoryAppLogger();
@@ -57,8 +65,8 @@ internal static partial class HuntTests
     }
 
     [UnsafeAccessor(UnsafeAccessorKind.Method, Name = "ReadStatusActions")]
-    private static extern StatusActionReadings? ReadStatusActions(WowSkillReader reader, IReadOnlyList<StatusSkill> skills,
-        bool inCombat, uint now, WowSkillMemory memory, CancellationToken token);
+    private static extern StatusActionReadings? ReadStatusActions(WowSkillReader reader, StatusReadPlan plan,
+        bool inCombat, ImmutableHashSet<uint> auras, uint now, WowSkillMemory memory, CancellationToken token);
 
     internal static void StatusSkillBinding()
     {
@@ -224,14 +232,20 @@ internal static partial class HuntTests
         }
     }
 
-    private sealed partial class FakeReader : IWowStatusObservationSource
+    private sealed partial class FakeReader : IWowStatusObservationSource, IWowCityBuffSource
     {
+        internal Func<SkillObservation<CityBuffState>>? CityBuffRead;
+        public SkillObservation<CityBuffState> ObserveCityBuffs(SkillGameSession session, CancellationToken token) => CityBuffRead!();
         internal Func<SkillObservation<StatusSkillFrame>>? StatusRead;
         public SkillObservation<StatusSkillFrame> ObserveStatus(SkillGameSession session, CancellationToken token) => StatusRead!();
     }
 
-    private sealed partial class Fake : IStatusSkillSession
+    private sealed partial class Fake : IStatusSkillSession, ICityBuffSession
     {
+        public Task<CityBuffState?> ReadCityBuffsAsync(CancellationToken token) =>
+            Task.FromResult<CityBuffState?>(Status is { Unavailable: false, Frame: { } frame }
+                ? new(frame.Session, frame.Life, frame.InCombat, frame.Auras) : null);
+
         internal StatusGame? Status;
         public Task<StatusSkillFrame?> ReadStatusAsync(CancellationToken token) => Status?.ReadStatusAsync(token) ?? Task.FromResult<StatusSkillFrame?>(null);
         public Task<bool> TryStatusSkillAsync(StatusSkillFrame expected, StatusSkill skill, StatusSkillAction action, CancellationToken token) =>

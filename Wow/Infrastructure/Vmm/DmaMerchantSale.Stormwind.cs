@@ -97,7 +97,8 @@ internal sealed partial class DmaMerchantSale
             var current = await game.ReadWorldAsync(token).ConfigureAwait(false);
             if (!Ready(start, current) || PathRecordingBuffer.Distance(current.Position.Point, route.Start) > .75) break;
             log.Info("maintenance.city.walk", new Dictionary<string, object?>
-                { ["fixed"] = fixedLeg, ["points"] = route.Waypoints.Count, ["goal"] = goal, ["attempt"] = attempt });
+                { ["fixed"] = route.BuiltInCityRoute, ["smooth"] = route.SmoothGround is not null,
+                    ["points"] = route.Waypoints.Count, ["goal"] = goal, ["attempt"] = attempt });
             try
             {
                 var moved = await game.MoveAsync(current, route.ToWalkRequest(navigationReach),

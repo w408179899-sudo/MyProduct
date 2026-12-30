@@ -67,7 +67,7 @@ internal sealed partial class WowSkillReader : IWowInventoryAccessSource
         var memory = EquipmentMemory(session);
         var hunt = HuntLayout(session);
         var levels = equipment ? _equipmentLevel ??= WowUnitLevelLayout.Resolve(memory.Relative) : null;
-        return new(_equipmentUnits.ReadInventoryAccess(session, hunt, levels, _petCombat!, token), true);
+        return new(_equipmentUnits.ReadInventoryAccess(session, hunt, levels, PetCombat(), token), true);
     }
 
     public SkillObservation<EquipmentUi> ObserveEquipmentUi(SkillGameSession session, CancellationToken token) =>

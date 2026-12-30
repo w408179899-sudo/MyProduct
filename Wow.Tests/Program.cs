@@ -56,6 +56,7 @@ internal static partial class Program
         }
         if (args is ["--verify-stormwind-services", var data, var source, .. var ids])
             return CityServiceTests.Verify(data, source, ids);
+        if (args is ["--verify-city-navigation", var rootDirectory]) return CityCheck.Run(rootDirectory);
         if (args is ["--verify-stormwind-travel", var stormwindDirectory])
             return StormwindTravelTests.Verify(stormwindDirectory);
         if (args is ["--verify-ironforge-roaming", var cityDirectory])
@@ -127,6 +128,8 @@ internal static partial class Program
             ("按需补齐 移动坐标镜头", () => HuntTests.PoseRoundAsync().GetAwaiter().GetResult()),
             ("移动隔离 后台玩家刷新让行怪物扫描并恢复", () => HuntTests.MovementPlayersYieldToSurveyAsync().GetAwaiter().GetResult()),
             ("移动隔离 玩家扫描不阻塞转向和姿态", () => HuntTests.PlayerScanYieldsToMovementAsync().GetAwaiter().GetResult()),
+            ("按需定位 宠物与目标跨缺页及目标未核实", HuntTests.ObjectPageLookup),
+            ("按需定位 剥皮只读取指定桶", HuntTests.SkinningBuckets),
             ("移动隔离 玩家表分段和身份核验", HuntTests.PlayerScanBoundedReads),
             ("移动隔离 拖动中途危险和死亡立即打断", () => HuntTests.InterruptDragAsync().GetAwaiter().GetResult()),
             ("移动隔离 行进发键前复核新朝向", () => HuntTests.MovingCastRechecksYawAsync().GetAwaiter().GetResult()),
@@ -286,6 +289,7 @@ internal static partial class Program
             ("流畅寻路 窄桥 斜桥沿路撤退并返回", SmoothMovingObstacleTests.SlantedBridgeRetreat),
             ("流畅寻路 窄桥 直角拐弯不出界", () => SmoothNarrowBridgeTests.RightAngleAsync().GetAwaiter().GetResult()),
             ("流畅寻路 窄桥 隔缝必须绕行", () => SmoothNarrowBridgeTests.ReturnAcrossGapAsync().GetAwaiter().GetResult()),
+            ("固定整备 精确路段前后恢复探照", () => SmoothExecutionTests.FixedLegsAsync().GetAwaiter().GetResult()),
             ("流畅寻路 执行反馈 连续弯道按实时朝向积分只起步一次", () => SmoothExecutionTests.BendFeedbackAsync().GetAwaiter().GetResult()),
             ("流畅寻路 执行反馈 保护点与跨楼层禁止切弯", SmoothExecutionTests.ProtectedCorners),
             ("流畅寻路 穿门 前后宽路连续行走", () => SmoothExecutionTests.DoorWalkAsync(false, false).GetAwaiter().GetResult()),
@@ -921,7 +925,7 @@ internal static partial class Program
             ("路径转向 行进中单独调整俯仰，到点才松开 W", () => RouteExecutionTests.AdjustsPitchWithoutReleasingForwardAsync().GetAwaiter().GetResult()),
             ("路径转向 普通、平滑和追怪先按 W 再修正俯仰", () => RouteExecutionTests.StartsBeforePitchCorrectionAsync().GetAwaiter().GetResult()),
             ("路径转向 挂机转向结束或中断松开右键，已对准不按", () => HuntTests.ReleasesRightButtonAfterTurnsAsync().GetAwaiter().GetResult()),
-            ("路径转向连续两次无响应后复位光标并重按右键", () => RouteExecutionTests.RecoversUnchangedCameraAsync().GetAwaiter().GetResult()),
+            ("路径转向首次无响应后复位光标并重按右键", () => RouteExecutionTests.RecoversUnchangedCameraAsync().GetAwaiter().GetResult()),
             ("路径转向 奥格瑞玛拍卖必达 原地复位再转向", () => RouteExecutionTests.RetriesStationaryTurnAfterMouseResetAsync(false).GetAwaiter().GetResult()),
             ("路径转向 奥格瑞玛拍卖必达 原地重试可取消", () => RouteExecutionTests.RetriesStationaryTurnAfterMouseResetAsync(true).GetAwaiter().GetResult()),
             ("路径转向两轮仍偏时继续停步校正", () => RouteExecutionTests.RetriesOvershotTurnAsync().GetAwaiter().GetResult()),
@@ -1100,6 +1104,8 @@ internal static partial class Program
             ("通用恢复 多路同时阻塞", () => HuntTests.TestCommonRecoveryAsync("concurrent").GetAwaiter().GetResult()),
             ("通用恢复 可选开窗不触发", () => HuntTests.TestCommonRecoveryAsync("optional").GetAwaiter().GetResult()),
             ("通用恢复 按键超时升级", () => HuntTests.TestCommonRecoveryAsync("timeout").GetAwaiter().GetResult()),
+            ("切角启动 持续读取异常限频刷新", () => HuntTests.StartupCacheRecoveryAsync().GetAwaiter().GetResult()),
+            ("切角启动 背包检查重试预算", () => HuntTests.StartupBagRetryAsync().GetAwaiter().GetResult()),
             ("通用恢复 商人交互保护", () => HuntTests.MerchantRecoveryGuardAsync().GetAwaiter().GetResult()),
             ("公共等待 按原通道及分区复核后重载", () => HuntTests.CommonWaitReloadAsync().GetAwaiter().GetResult()),
             ("持续停滞 复核故障通道后仅重载一次", () => HuntTests.StaleReloadAsync().GetAwaiter().GetResult()),
@@ -1539,6 +1545,8 @@ internal static partial class Program
             ("猎人弹药 联盟小号起手缺失仍自动射击", () => HuntTests.GunUsesAutoShotWithMissingOpenersAsync().GetAwaiter().GetResult()),
             ("猎人弹药 远程装备独立发布、短读与角色切换", () => MerchantSaleTests.RangedWeaponPublicationAsync().GetAwaiter().GetResult()),
             ("猎人弹药 起手耗尽转近战", () => HuntTests.HunterAmmoStopsRetryingOpeningAsync().GetAwaiter().GetResult()),
+            ("按需判断 移动跳过不适用维护", () => HuntTests.SkipIneligibleCareAsync().GetAwaiter().GetResult()),
+            ("按需判断 近战不依赖弹药", () => HuntTests.SkipMeleeAmmoAsync().GetAwaiter().GetResult()),
             ("猎人弹药 断箭后直走贴近", () => HuntTests.HunterAmmoControlsCombatAsync(0, 0, true, 20).GetAwaiter().GetResult()),
             ("猎人弹药 断箭后按地面路线贴近", () => HuntTests.HunterAmmoControlsCombatAsync(0, 0, false, 40).GetAwaiter().GetResult()),
             ("猎人弹药 箭袋剩一支仍可远程", () => HuntTests.HunterAmmoControlsCombatAsync(1, 0, true, 20).GetAwaiter().GetResult()),

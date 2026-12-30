@@ -21,6 +21,58 @@ internal static partial class HuntTests
             new(WakeRead!(remedy), true);
     }
 
+    internal static async Task StartupCacheRecoveryAsync()
+    {
+        foreach (var mode in new[] { "prepare", "world", "inventory" })
+        {
+            var clock = new Clock();
+            var fake = new FakeReader();
+            using var provider = new WowSkillSnapshotProvider(fake, new InMemoryAppLogger(), clock: clock);
+            using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(4));
+            int reads = 0;
+            void Read()
+            {
+                clock.Advance(1000);
+                if (++reads > 6) return;
+                Check(fake.Refreshes == (reads <= 4 ? 0 : 1), "持续同址异常三秒后限频刷新 " + mode);
+                if (mode == "inventory")
+                    throw new InvalidDataException("type") { Data = { ["inventoryObjectTypeAddress"] = 123UL } };
+                throw new WowDmaShortReadException("short", 123, 4, 0, null);
+            }
+            if (mode == "prepare") fake.PrepareRead = Read;
+            if (mode == "world") fake.WorldRead = () => { Read(); return new(fake.World, true); };
+            if (mode == "inventory")
+            {
+                fake.BagRead = () => { Read(); return new(new([]), true); };
+                Check(await provider.ReadDiscardCandidatesAsync(Scope, timeout.Token, true) is { Length: 0 },
+                    "恢复后只返回通过校验的背包");
+            }
+            else
+            {
+                var world = await provider.ReadWorldAsync(timeout.Token);
+                Check(world.Session == Scope && world.Life == fake.World.Life &&
+                    world.Position == fake.World.Position, "恢复后发布当前角色世界快照 " + mode);
+            }
+            Check(reads == 7 && fake.Refreshes == 1, "缓存刷新不得跳过校验或反复执行 " + mode);
+        }
+
+        var time = new Clock();
+        var reader = new FakeReader();
+        using var snapshots = new WowSkillSnapshotProvider(reader, new InMemoryAppLogger(), clock: time);
+        using var stop = new CancellationTokenSource(TimeSpan.FromSeconds(4));
+        var original = await snapshots.ReadWorldAsync(stop.Token);
+        reader.WorldRead = () => throw new WowDmaShortReadException("old", 123, 4, 0, null);
+        Check(ReferenceEquals(original, await snapshots.ReadWorldAsync(stop.Token)), "短读保留正式快照");
+        time.Advance(3100);
+        reader.Scope = Scope with { Player = Guid.NewGuid() };
+        reader.World = reader.World with { Session = reader.Scope };
+        var attempts = 0;
+        reader.WorldRead = () => ++attempts == 1 ? throw new WowDmaShortReadException("new", 123, 4, 0, null)
+            : new(reader.World, true);
+        Check((await snapshots.ReadWorldAsync(stop.Token)).Session == reader.Scope &&
+            attempts == 2 && reader.Refreshes == 0, "同进程换角不能继承旧角色的快照或失败计时");
+    }
+
     internal static async Task MerchantRecoveryGuardAsync()
     {
         foreach (var mode in new[] { "closed", "changed", "opened", "combat", "popup", "unreadable" })

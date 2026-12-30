@@ -11,11 +11,11 @@ internal sealed partial class WowSkillUnits
     private readonly Dictionary<Guid, UnitRef> _petUnits = [];
 
     private ImmutableArray<HuntPetCombat> ReadLocalPets(SkillGameSession session, ulong manager,
-        WowPetCombatLayout layout, CancellationToken token, out bool hasActivePet)
-        => ReadLocalPets(session,manager,layout,token,out hasActivePet,out _);
+        WowPetCombatLayout layout, CancellationToken token, out bool hasActivePet, bool readTarget = true)
+        => ReadLocalPets(session,manager,layout,token,out hasActivePet,out _,readTarget);
 
     private ImmutableArray<HuntPetCombat> ReadLocalPets(SkillGameSession session, ulong manager,
-        WowPetCombatLayout layout, CancellationToken token, out bool hasActivePet, out PetVitals? observedPets)
+        WowPetCombatLayout layout, CancellationToken token, out bool hasActivePet, out PetVitals? observedPets, bool readTarget = true)
     {
         var unresolved = false;
         var dead = 0;
@@ -43,7 +43,7 @@ internal sealed partial class WowSkillUnits
             }
             _petUnits[id] = pet;
             var owner = new Guid(memory.Read(pet.Object + layout.OwnerOffset, 16));
-            var inCombat = IsInCombat(pet);
+            var inCombat = owner == session.Player && IsInCombat(pet);
             if (owner == session.Player)
             {
                 var hp = Health(pet.Object);
@@ -52,11 +52,11 @@ internal sealed partial class WowSkillUnits
                 {
                     lowest = Math.Min(lowest ?? 100,100d*hp.Current/hp.Maximum);
                     hasActivePet = true;
-                    combat.Add(new(id, inCombat ? layout.ReadTarget(pet.Object, memory.Read) : Guid.Empty, inCombat));
+                    combat.Add(new(id, readTarget && inCombat ? layout.ReadTarget(pet.Object, memory.Read) : Guid.Empty, inCombat));
                 }
             }
             Require(Valid(pet) && new Guid(memory.Read(pet.Object + layout.OwnerOffset, 16)) == owner &&
-                IsInCombat(pet) == inCombat, "宠物身份或战斗状态在读取期间变化。");
+                (owner != session.Player || IsInCombat(pet) == inCombat), "宠物身份或战斗状态在读取期间变化。");
         }
         Require(memory.Relative(layout.ActivePetsRva, 16).AsSpan().SequenceEqual(header) &&
             (count == 0 || memory.Read(address, rows.Length).AsSpan().SequenceEqual(rows)),

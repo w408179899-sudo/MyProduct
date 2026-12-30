@@ -240,6 +240,24 @@ internal static partial class HuntTests
 
     private const uint RaptorStrike = 2973;
 
+    internal static async Task SkipMeleeAmmoAsync()
+    {
+        foreach (var meleeOnly in new[] { false, true })
+        {
+            var game = FreeGame();
+            var service = new MaintenanceFake(game) { RejectAmmo = true };
+            var settings = HunterMeleeSettings(HuntMode.Free);
+            if (meleeOnly) settings = settings with
+            {
+                Skills = settings.Skills with { OpeningEnabled = false, Opening = [], Priority = [] }
+            };
+            SetMeleeTestTarget(game, Guid.NewGuid(), new(2, 0, 0), openingInRange: meleeOnly);
+            var bot = new HuntController(settings, game, NoOpAppLogger.Instance, [], [], new Clock(), new FakeHuntNavigation(), service);
+            await bot.TickAsync(default);
+            Check(game.Spells.SequenceEqual([RaptorStrike]), "贴身近战无需查询箭量。");
+        }
+    }
+
     internal static async Task HunterAmmoControlsCombatAsync(long quiver, long backpack, bool direct, decimal targetDistance)
     {
         var game = FreeGame();

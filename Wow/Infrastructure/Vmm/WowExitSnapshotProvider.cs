@@ -99,7 +99,7 @@ internal sealed class WowExitSnapshotProvider : IDisposable
 
         if (_original is null && _actor is null)
         {
-            var identity = await _snapshots.ReadCharacterInSessionAsync(current, token).ConfigureAwait(false);
+            var identity = await _snapshots.ReadCharacterNameInSessionAsync(current, token).ConfigureAwait(false);
             if (identity?.Session != current) throw new IOException("Current character identity has not been published.");
             frame = frame with { Character = identity.Name };
         }

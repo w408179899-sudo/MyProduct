@@ -586,6 +586,7 @@ internal sealed partial class HuntController
     {
         _nextAutoEquip = default;
         _bagExpansionPending = bagExpansion is not null;
+        _initialBagCheck = false;
     }
 
     private void LogLootEnd(LootAttempt attempt, string reason, string eventName = "hunt.loot.skipped",

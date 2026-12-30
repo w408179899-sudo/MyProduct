@@ -206,10 +206,13 @@ internal sealed partial class HuntController
     private bool CanStartCareRest(HuntCareSnapshot snapshot, DateTimeOffset now) =>
         now >= _nextCareRest && settings.Care.Rest.IsConfigured && snapshot.ShouldRest(settings.Care.Rest);
 
+    private bool CareRuleDue(CareRule rule, HuntWorld frame, DateTimeOffset now, bool resourcesOnly) =>
+        rule.IsConfigured && !rule.IsMendPet && now >= _nextCareAction.GetValueOrDefault(rule.Action) &&
+        (rule.Subject != CareSubject.PetHealth || settings.AllowsPetCare(frame.PlayerLevel)) &&
+        (!resourcesOnly || !rule.UsesAura);
+
     private CareRule? NextCareRule(HuntWorld frame, HuntCareSnapshot snapshot, DateTimeOffset now, bool allowRecovery, bool resourcesOnly) =>
-        settings.Care.Rules.FirstOrDefault(rule => rule.IsConfigured && !rule.IsMendPet && now >= _nextCareAction.GetValueOrDefault(rule.Action) &&
-            (rule.Subject != CareSubject.PetHealth || settings.AllowsPetCare(frame.PlayerLevel)) &&
-            (!resourcesOnly || !rule.UsesAura) &&
+        settings.Care.Rules.FirstOrDefault(rule => CareRuleDue(rule, frame, now, resourcesOnly) &&
             (allowRecovery || snapshot.InCombat || rule.Timing == CareTiming.Always && rule.Action.Method != CareMethod.Food) &&
             snapshot.CanActivate(rule));
 
@@ -218,7 +221,9 @@ internal sealed partial class HuntController
     {
         var now = _clock.GetUtcNow();
         if (now < _nextMovementCare || game is not IHuntCareSession care) return false;
-        var canCheckOrdinary = !onlyMendPet && (_careAttempt is null || resourcesOnly && now >= _careAttempt.Deadline);
+        var canCheckOrdinary = !onlyMendPet && (_careAttempt is null || resourcesOnly && now >= _careAttempt.Deadline) &&
+            (resourcesOnly && settings.Care.Rest.IsConfigured && now >= _nextCareRest ||
+             settings.Care.Rules.Any(rule => CareRuleDue(rule, frame, now, resourcesOnly) && (resourcesOnly || rule.Allows(true))));
         var canCheckMendPet = _mendPetRules.Length != 0 && settings.AllowsPetCare(frame.PlayerLevel) &&
              (_mendPetAttempt is not null || now >= _nextMendPet);
         if (!canCheckOrdinary && !canCheckMendPet) return false;

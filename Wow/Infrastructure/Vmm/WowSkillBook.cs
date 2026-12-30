@@ -13,7 +13,7 @@ internal sealed class WowSkillBook(WowSkillMemory memory)
     internal (ImmutableArray<LearnedSkill> Learned, bool PlayerComplete, ImmutableDictionary<uint, string> Names)
         Read(CancellationToken token, bool includePet = true)
     {
-        var book = memory.Relative(memory.Layout.Book, 0xA8);
+        var book = memory.Relative(memory.Layout.Book, includePet ? 0xA8 : 0x70);
         var (learned, playerComplete) = ReadPlayerBook(book, token);
         var pets = includePet ? ReadPetBook(book) : [];
         var length = includePet ? 0x50 : 0x18;
@@ -29,11 +29,52 @@ internal sealed class WowSkillBook(WowSkillMemory memory)
 
     internal bool HasSkinning(CancellationToken token)
     {
-        var book = memory.Relative(memory.Layout.Book, 0x70);
-        var (spells, complete) = ReadPlayerBook(book, token);
-        var learned = spells.Contains(8613) || spells.Contains(1240952);
-        Require((complete || learned) && memory.Relative(memory.Layout.Book + 0x58, 0x18).AsSpan()
-            .SequenceEqual(book.AsSpan(0x58, 0x18)), "剥皮技能未核实");
+        var offset = memory.Layout.Book + 0x58;
+        var header = memory.Relative(offset, 24);
+        var count = BoundedCount(ReadUInt64LittleEndian(header), 65536);
+        var published = BoundedCount(ReadUInt64LittleEndian(header.AsSpan(16)), 65536);
+        Require(count == 0 ? published == 0 : BitOperations.IsPow2(count), "技能簿哈希表桶数量无效。");
+        Exception? failure = null;
+        var learned = false;
+        if (count > 0)
+        {
+            var buckets = Pointer(header.AsSpan(8));
+            var mask = (uint)count - 1;
+            var first = Mix(8613) & mask;
+            var second = Mix(1240952) & mask;
+            learned = CheckBucket(first) || (second != first && CheckBucket(second));
+
+            bool CheckBucket(ulong bucket)
+            {
+                token.ThrowIfCancellationRequested();
+                try
+                {
+                    var address = buckets + bucket * 8;
+                    var head = memory.UInt64(address);
+                    HashSet<ulong> seen = [];
+                    var found = false;
+                    for (var node = head; node != 0;)
+                    {
+                        token.ThrowIfCancellationRequested();
+                        Require(seen.Add(node) && seen.Count <= published, "已学技能簿链表无效。");
+                        var row = memory.Read(node, 12);
+                        var id = ReadUInt32LittleEndian(row.AsSpan(8));
+                        Require(id is > 0 and <= int.MaxValue && (Mix(id) & mask) == bucket, "技能簿桶与技能不符。");
+                        if (id is 8613 or 1240952) { found = true; break; }
+                        node = ReadUInt64LittleEndian(row);
+                    }
+                    Require(memory.UInt64(address) == head, "技能簿桶指针已变化。");
+                    return found;
+                }
+                catch (Exception error) when (IsReadIssue(error))
+                {
+                    failure ??= error;
+                    return false;
+                }
+            }
+        }
+        if (!learned && failure != null) System.Runtime.ExceptionServices.ExceptionDispatchInfo.Throw(failure);
+        Require(memory.Relative(offset, 24).AsSpan().SequenceEqual(header), "剥皮技能未核实");
         return learned;
     }
 
@@ -58,35 +99,64 @@ internal sealed class WowSkillBook(WowSkillMemory memory)
         }
         Require(BitOperations.IsPow2(count), "技能簿哈希表桶数量无效。");
         var buckets = Pointer(book.AsSpan(0x60));
-        var raw = memory.Read(buckets, count * 8);
         HashSet<uint> result = [];
         HashSet<ulong> seen = [];
         var complete = true;
-        for (var index = 0; index < count; index++)
+        var verifiedPages = 0;
+        Exception? missing = null;
+        for (var start = 0; start < count;)
         {
-            var node = ReadUInt64LittleEndian(raw.AsSpan(index * 8));
-            while (node != 0)
+            token.ThrowIfCancellationRequested();
+            var address = buckets + (uint)(start * 8);
+            var batch = TablePages.Batch(address, count - start, 8);
+            var first = start;
+            start += batch;
+            byte[] raw;
+            try { raw = memory.Read(address, batch * 8); }
+            catch (Exception error) when (IsReadIssue(error))
             {
-                token.ThrowIfCancellationRequested();
-                Require(seen.Add(node) && seen.Count <= publishedCount, "已学技能簿链表无效。");
-                byte[] row;
-                try { row = memory.Read(node, 12); }
-                catch (Exception error) when (IsReadIssue(error))
-                {
-                    complete = false;
-                    break;
-                }
-                var id = ReadUInt32LittleEndian(row.AsSpan(8));
-                var expectedBucket = Mix(id) & ((uint)count - 1);
-                var fault = id is 0 or > int.MaxValue ? "invalid_id" :
-                    expectedBucket != (uint)index ? "bucket_mismatch" : !result.Add(id) ? "duplicate_id" : null;
-                if (fault is not null)
-                    throw new InvalidDataException($"已学技能记录不一致。{fault} id={id} bucket={index} expected={expectedBucket} buckets={count} row={seen.Count}/{publishedCount}");
-                node = ReadUInt64LittleEndian(row);
+                missing ??= error;
+                complete = false;
+                continue;
             }
+            var page = new HashSet<uint>();
+            for (var index = first; index < start; index++)
+            {
+                var node = ReadUInt64LittleEndian(raw.AsSpan((index - first) * 8));
+                while (node != 0)
+                {
+                    token.ThrowIfCancellationRequested();
+                    Require(seen.Add(node) && seen.Count <= publishedCount, "已学技能簿链表无效。");
+                    byte[] row;
+                    try { row = memory.Read(node, 12); }
+                    catch (Exception error) when (IsReadIssue(error))
+                    {
+                        complete = false;
+                        break;
+                    }
+                    var id = ReadUInt32LittleEndian(row.AsSpan(8));
+                    var expectedBucket = Mix(id) & ((uint)count - 1);
+                    var fault = id is 0 or > int.MaxValue ? "invalid_id" :
+                        expectedBucket != (uint)index ? "bucket_mismatch" : !page.Add(id) ? "duplicate_id" : null;
+                    if (fault is not null)
+                        throw new InvalidDataException($"已学技能记录不一致。{fault} id={id} bucket={index} expected={expectedBucket} buckets={count} row={seen.Count}/{publishedCount}");
+                    node = ReadUInt64LittleEndian(row);
+                }
+            }
+            byte[] current;
+            try { current = memory.Read(address, raw.Length); }
+            catch (Exception error) when (IsReadIssue(error))
+            {
+                missing ??= error;
+                complete = false;
+                continue;
+            }
+            Require(current.AsSpan().SequenceEqual(raw), "技能簿桶指针发生变化。");
+            verifiedPages++;
+            result.UnionWith(page);
         }
-        Require((!complete || result.Count == publishedCount) && memory.Read(buckets, raw.Length).AsSpan().SequenceEqual(raw),
-            "技能簿记录数量或桶指针发生变化。");
+        if (verifiedPages == 0 && missing != null) System.Runtime.ExceptionServices.ExceptionDispatchInfo.Throw(missing);
+        Require(!complete || result.Count == publishedCount, "技能簿记录数量发生变化。");
         return (result, complete);
     }
 

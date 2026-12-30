@@ -1,0 +1,5 @@
+## Interface: 16001
+## Title: 杂货采购 · 收藏与限价
+## Notes: 读取当前拍卖分类，按角色保存收藏、限价、数量和背包保留金额
+## SavedVariablesPerCharacter: LeatherWatchLimit, LeatherWatchDiagnostic, LeatherWatchDB
+LeatherWatch.lua

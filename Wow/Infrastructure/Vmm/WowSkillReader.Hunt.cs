@@ -53,9 +53,9 @@ internal sealed partial class WowSkillReader
         if (_huntLevels is null)
         {
             try { _huntLevels = WowUnitLevelLayout.Resolve(_memory.Relative); }
-            catch (Exception error) when (IsReadIssue(error)) { }
+            catch (Exception error) when (!freeHunt && IsReadIssue(error)) { }
         }
-        var observation = _units.ReadHunt(session, layout, contest, token, _huntLevels, _petCombat,
+        var observation = _units.ReadHunt(session, layout, contest, token, _huntLevels, PetCombat(),
             checkPetSummon, readTargetLevel: freeHunt, taxi: TaxiLayout(), readPlayerCombat: ReadPlayerCombat);
         var world = observation.Value;
         var complete = observation.Complete && (!freeHunt || world.Life != HuntLife.Alive ||
@@ -78,13 +78,24 @@ internal sealed partial class WowSkillReader
     {
         if (_huntSession == session) return _hunt!;
         _hunt = WowHuntLayout.Resolve(_memory.Relative);
-        _huntLevels = freeHunt ? WowUnitLevelLayout.Resolve(_memory.Relative) : null;
-        _petCombat = WowPetCombatLayout.Resolve(_memory.Relative);
-        Require(_petCombat.ActivePetsRva == _memory.Layout.ActivePets && _petCombat.CombatFlagsOffset == _hunt.CombatFlagsOffset,
-            "宠物与挂机战斗字段布局不一致。");
+        _huntLevels = null;
+        _petCombat = null;
         _huntSession = session;
         _loot = null;
+        _softInteract = null;
         return _hunt;
+    }
+
+    private uint? _softInteract;
+    private uint SoftInteract => _loot?.SoftInteract ?? (_softInteract ??= WowLootLayout.ResolveSoftInteract(_memory.Relative));
+
+    private WowPetCombatLayout PetCombat()
+    {
+        if (_petCombat != null) return _petCombat;
+        var combat = WowPetCombatLayout.Resolve(_memory.Relative);
+        Require(combat.ActivePetsRva == _memory.Layout.ActivePets && combat.CombatFlagsOffset == _hunt!.CombatFlagsOffset,
+            "宠物与挂机战斗字段布局不一致。");
+        return _petCombat = combat;
     }
 
     public SkillObservation<HuntMonsters> ObserveHuntMonsters(SkillGameSession session, CancellationToken token) =>
@@ -143,7 +154,7 @@ internal sealed partial class WowSkillReader
     public SkillObservation<HuntPoseObservation> ObserveHuntPose(SkillGameSession session, CancellationToken token)
     {
         token.ThrowIfCancellationRequested();
-        var capture = _huntPose.ObservePose();
+        var capture = _huntPose.ObservePose(token);
         Require(!capture.SessionChanged && MatchesActor(capture.Actor, session) &&
             capture.Fields?.Position.MapId == session.Map, "挂机路径快照与当前角色会话不一致。");
         var fields = capture.Fields!;
@@ -153,7 +164,7 @@ internal sealed partial class WowSkillReader
     public SkillObservation<RoutePosition> ObservePosition(SkillGameSession session, CancellationToken token)
     {
         token.ThrowIfCancellationRequested();
-        var capture = _huntPose.Observe();
+        var capture = _huntPose.Observe(token, propagateErrors: true);
         Require(!capture.Invalidated && MatchesActor(capture.Actor, session) && capture.Position?.MapId == session.Map,
             "角色坐标与当前会话不一致。");
         return new(capture.Position!, true);

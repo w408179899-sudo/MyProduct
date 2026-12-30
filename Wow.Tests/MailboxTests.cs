@@ -117,11 +117,14 @@ internal static partial class HuntTests
     internal static async Task ScanMailboxBindingAsync()
     {
         var source = new FakeReader();
+        source.WorldRead = () => throw new InvalidOperationException("绑定邮箱不依赖目标、宠物或战斗状态。");
+        source.CharacterRead = () => throw new InvalidOperationException("只核对姓名时不应读取等级和职业。");
+        source.DeviceNameRead = () => new(new(source.World.Session, "测试角色"), true);
         var here = source.World.Position.Point;
         source.ScanBoxes = [new(Guid.NewGuid(), 1, here with { X = here.X + 3 }), new(Guid.NewGuid(), 179896, here)];
         using var provider = new WowSkillSnapshotProvider(source, NoOpAppLogger.Instance);
         using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(4));
-        var binding = await DmaAuctionScan.ReadMailboxBindingAsync(provider, null, deadline.Token);
+        var binding = await DmaAuctionScan.ReadMailboxBindingAsync(provider, "测试角色", deadline.Token);
         Check(binding == new AuctionMailboxBinding(source.World.Session.Map, 179896, here), "绑定最近的真实邮箱坐标");
         source.World = source.World with { Position = source.World.Position with { Point = here with { X = here.X + 10 } } };
         try

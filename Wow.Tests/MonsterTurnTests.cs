@@ -95,6 +95,18 @@ internal static class MonsterTurnTests
 
     internal static async Task SafetyAsync()
     {
+        foreach (var precise in new[] { false, true })
+        {
+            var input = new SimulatedInput(70, 10) { CameraNeedsRecovery = true, YawDegreesPerCount = 1 / 4.45 };
+            var stamp = DateTimeOffset.UnixEpoch;
+            var follower = new RouteFollower(_ =>
+            {
+                stamp = stamp.AddMilliseconds(32);
+                return Task.FromResult(new RouteFollowPose(new(1, default, stamp), new(input.Yaw, 10, stamp), false));
+            }, input, dragOptions: Drag);
+            var ok = await follower.FaceAsync(Goal(0), CancellationToken.None, precise, precise ? null : 3);
+            Check(ok && !input.Right && input.CursorMoves.Count == 3, $"recover face precise={precise}");
+        }
         foreach (var mode in new[] { "reversed", "stale", "frozen", "corpse", "ordinary" })
             await RunAsync(mode != "ordinary", 1, mode);
     }
@@ -103,7 +115,7 @@ internal static class MonsterTurnTests
     {
         using var stop = new CancellationTokenSource(TimeSpan.FromSeconds(7));
         var input = new SimulatedInput(173, 10) { YawDegreesPerCount = mode == "reversed" ? -1 / 4.45 : 1 / 4.45,
-            CameraNeedsRecovery = mode == "frozen" };
+            AllowCursorReset = mode == "reversed", CameraNeedsRecovery = mode == "frozen" };
         var aim = Goal(0);
         var combat = mode is not ("corpse" or "ordinary");
         var request = new CoordinateRoute(1, default, [aim], 20).ToWalkRequest() with
@@ -131,11 +143,12 @@ internal static class MonsterTurnTests
         try { await follower.ExecuteAsync(request, stop.Token); }
         catch (Exception ex) when (ex is RouteHazardException or CameraFeedbackTimeoutException) { failure = ex; }
         Check(!input.Walking && !input.Right, "release " + mode);
-        if (mode is "reversed" or "stale" or "frozen")
+        if (mode is "reversed" or "stale")
         {
             Check(input.Starts == 0 && failure != null, "unsafe W " + mode);
             return;
         }
+        if (mode == "frozen") Check(input.CursorMoves.Count == 3, "recover combat chase");
         Check(failure == null && input.Starts == 1 && atStart <= (angle == 0 ? .5 : Math.Min(5, angle)),
             $"start bearing {mode} {angle} {atStart} {failure}");
         var passes = log.Entries.Where(e => e.EventName == "route.camera.turn").ToArray();

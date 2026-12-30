@@ -1,5 +1,16 @@
 ﻿namespace Wow.Core.Accounts;
 
+internal sealed record PluginPurchaseStats(int ItemId, string Name, int Requests, int Orders, int Quantity,
+    long Spent, int Failed, int Skipped, int Unknown, int Pending)
+{
+    internal string Summary()
+    {
+        var average = Quantity == 0 ? "—" : AuctionMaterial.Money((long)Math.Round((decimal)Spent / Quantity, MidpointRounding.AwayFromZero));
+        return $"本次开窗 · {Name}   询价 {Requests} 次   成交 {Orders} 单 / {Quantity} 件   花费 {AuctionMaterial.Money(Spent)}   " +
+            $"均价 {average}   未达条件 {Skipped}   失败 {Failed}   待核实 {Pending + Unknown}";
+    }
+}
+
 internal sealed record AuctionScanStats(int Purchased = 0, long Spent = 0, int Refreshes = 0,
     int Misses = 0, int Pending = 0, long UnverifiedDebit = 0)
 {
@@ -11,6 +22,12 @@ internal sealed record AuctionScanStats(int Purchased = 0, long Spent = 0, int R
 internal sealed class AuctionScanProgress(IProgress<string> messages) : IProgress<string>
 {
     private volatile AuctionScanStats _latest = new();
+    private volatile string _pluginSummary = "正在连接插件统计…";
+    internal string PluginSummary => _pluginSummary;
+    internal void ReportPlugin(string message) => _pluginSummary = message;
+    private long _keyCount;
+    internal long KeyCount => Interlocked.Read(ref _keyCount);
+    internal void KeySent() => Interlocked.Increment(ref _keyCount);
     private long _started = System.Diagnostics.Stopwatch.GetTimestamp();
     internal TimeSpan Elapsed => System.Diagnostics.Stopwatch.GetElapsedTime(Volatile.Read(ref _started));
     internal AuctionScanStats Latest => _latest;
