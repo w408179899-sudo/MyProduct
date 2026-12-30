@@ -626,7 +626,12 @@ internal static class MerchantSaleTests
             var wear = new RepairInventory(Gear);
             return new(new(session, new(16, 16 - Bags.Length), Quiver, wear.BelowRepairThreshold, wear.HasBrokenItem), true);
         }
-        public SkillObservation<HuntWorld> ObserveHuntWorld(SkillGameSession session, CancellationToken token) => new(World, true);
+        internal int WorldReads;
+        public SkillObservation<HuntWorld> ObserveHuntWorld(SkillGameSession session, CancellationToken token)
+        {
+            WorldReads++;
+            return new(World, true);
+        }
         public SkillObservation<HuntMonsters> ObserveHuntMonsters(SkillGameSession session, CancellationToken token) =>
             new(new(session, []), true);
         public SkillObservation<RoutePosition> ObservePosition(SkillGameSession session, CancellationToken token) =>
@@ -2422,8 +2427,9 @@ internal static class MerchantSaleTests
             try
             {
                 AuctionScanStats stats = new();
-                var result = await scan.RunAsync(new("魔纹布", 384, ItemId: mode == "switch" ? 4338 : 0),
+                var result = await scan.RunAsync(new("魔纹布", 384, ItemId: mode == "switch" ? 4338 : 0) { AuctionNpc = npc },
                     timeout.Token, update: value => stats = value);
+                Check(source.WorldReads == 0, "拍卖行已打开时不读取挂机世界");
                 Check(stats.Refreshes == refreshes, "只统计实际发出的刷新");
                 if (mode == "differentDebit")
                 {
@@ -3056,11 +3062,14 @@ internal static class MerchantSaleTests
             var page = Results?.Invoke();
             return new(new(Window(session), new(210, 155, 275, 230), page?.Results ?? 0, page?.First ?? 0), true);
         }
-        public SkillObservation<AuctionBrowseUi> ObserveBrowse(SkillGameSession session, bool resultsOnly) =>
-            resultsOnly && Results is not null ? new(Results(), true) :
+        public SkillObservation<AuctionBrowseUi> ObserveBrowse(SkillGameSession session, BrowseMode mode)
+        {
+            var resultsOnly = mode != BrowseMode.Controls;
+            return resultsOnly && Results is not null ? new(Results(), true) :
             new(new(Window(session),
                 resultsOnly ? [] : [new("杂货", new(230, 110, 50, 20), Category), new("布料", new(230, 130, 50, 20), Cloth)],
-                new(270, 150, 50, 20), resultsOnly ? [new("魔纹布", new(260, 200, 80, 20), false, 4338)] : []), true);
+                new(270, 150, 50, 20), resultsOnly ? [new(mode == BrowseMode.Ids ? "" : "魔纹布", new(260, 200, 80, 20), false, 4338)] : []), true);
+        }
 #endif
         internal bool FailAuctionWindow, FailSellTab, FailSellState, ChatOpen;
         internal bool ReloadBlocked;

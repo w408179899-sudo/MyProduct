@@ -628,7 +628,8 @@ internal static class Program
                             return (updated, run);
                         }, logger, token, activity.Settings);
                     activity.Settings(initialStamp, false, false);
-                    var cache = NavigationMeshCache.ForRuntime(paths, AppContext.BaseDirectory);
+                    var cache = NavigationMeshCache.ForRuntime(paths, AppContext.BaseDirectory,
+                        usePreparedMap: new JsonManagerSettingsStore(paths.Settings).ReadPublished().UsePreparedNavigationMap);
                     var clientSettings = new NavigationClientSettings(paths);
                     ClientGroundNavigation.WarmHuntStart(clientSettings.Resolve, automation, cache, logger, token);
                     var worker = new DmaSkillWorker(CreateDeviceGuard(paths, product), AppContext.BaseDirectory, logger, radar, CreateHuntNavigation,

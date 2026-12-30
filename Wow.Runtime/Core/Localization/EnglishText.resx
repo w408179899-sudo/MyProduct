@@ -3031,6 +3031,7 @@
   <data name="死亡次数" xml:space="preserve"><value>Deaths</value></data>
   <data name="软件偏好" xml:space="preserve"><value>App preferences</value></data>
   <data name="诊断日志" xml:space="preserve"><value>Diagnostic logs</value></data>
+  <data name="使用本地大缓存地图（关闭后按需生成，重启软件生效）" xml:space="preserve"><value>Use prebuilt local maps (build on demand when off, restart to apply)</value></data>
   <data name="游戏和设备" xml:space="preserve"><value>Game and devices</value></data>
   <data name="路线选择与录制" xml:space="preserve"><value>Choose or record a route</value></data>
   <data name="编辑路线点与运行选项" xml:space="preserve"><value>Edit route points and run options</value></data>

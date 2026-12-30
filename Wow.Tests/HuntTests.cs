@@ -876,7 +876,7 @@ internal static partial class HuntTests
                 "MerchantFriendlyTarget", "MerchantInteractionTarget", "MerchantJunk", "MerchantRepair", "MerchantShop", "MovementPanels", "Nearby", "Panels", "Players", "Pose", "Position", "PricedDiscardList", "QuiverArrows", "RadarMarkers", "RangedWeapon", "RecoveryCharacter", "RecoveryEquipment",
                 "RecoveryUi", "ReloadSafety", "RepairItems", "RepairResult", "RevivalSurvey", "SelectionTracking", "SkillNames", "Skinning", "SpiritHealer", "SpiritHealerFacts", "SpiritHealerUi", "StartupBindings", "StartupCatalog", "Status", "StatusFacts", "TargetFacts", "TaxiClickTarget", "TaxiMap", "Trainer", "TransactionItem", "UiReload", "WakeBags", "WakeCharacter", "WakeMap", "WakeSpells", "Wallet", "World" };
 #if WOW_LOCAL_AUCTION
-        expectedChannels.AddRange(["Browse", "BrowseItems", "BrowseScroll", "Commodity", "ScanListing"]);
+        expectedChannels.AddRange(["Browse", "BrowseIds", "BrowseNames", "BrowseItems", "BrowseScroll", "Commodity", "ScanListing"]);
 #endif
         expectedChannels.AddRange(["Candidate", "DeviceCharacterName", "QualityListing", "TurnCamera"]);
         Check(channels.Select(field => field.Name).SequenceEqual(expectedChannels.Order(StringComparer.Ordinal)),
@@ -969,8 +969,10 @@ internal static partial class HuntTests
             if (providerDirectory && name == "WowRecoveryUi.AuctionBrowse.cs")
                 content = content
                     .Replace("(source, session, _, _) => ((IAuctionBrowseSource)source).ObserveAuctionScroll(session)", "", StringComparison.Ordinal)
-                    .Replace("(source, session, _, _) => ((IAuctionBrowseSource)source).ObserveBrowse(session, false)", "", StringComparison.Ordinal)
-                    .Replace("(source, session, _, _) => ((IAuctionBrowseSource)source).ObserveBrowse(session, true)", "", StringComparison.Ordinal);
+                    .Replace("(source, session, _, _) => ((IAuctionBrowseSource)source).ObserveBrowse(session, BrowseMode.Controls)", "", StringComparison.Ordinal)
+                    .Replace("(source, session, _, _) => ((IAuctionBrowseSource)source).ObserveBrowse(session, BrowseMode.Ids)", "", StringComparison.Ordinal)
+                    .Replace("(source, session, _, _) => ((IAuctionBrowseSource)source).ObserveBrowse(session, BrowseMode.Names)", "", StringComparison.Ordinal)
+                    .Replace("(source, session, _, _) => ((IAuctionBrowseSource)source).ObserveBrowse(session, BrowseMode.Catalog)", "", StringComparison.Ordinal);
             if (providerDirectory && name == "WowRecoveryUi.Commodity.cs")
                 content = content.Replace("(source, session, _, _) => ((ICommoditySource)source).ObserveCommodity(session)", "", StringComparison.Ordinal);
             if (!providerDirectory || !collectors.Contains(name))

@@ -46,7 +46,7 @@ internal sealed class ConsoleWorkspace : IAsyncDisposable
         try { License = CreateLicense(product, paths, AssemblyVersion, Logger, serviceEnvironment); }
         catch { Logger.Dispose(); throw; }
         CloudPlans = new(paths, serviceEnvironment);
-        NavigationCache = NavigationMeshCache.ForRuntime(paths, InstallRoot);
+        NavigationCache = NavigationMeshCache.ForRuntime(paths, InstallRoot, usePreparedMap: CurrentSettings.UsePreparedNavigationMap);
         RadarViews = new(paths.RadarViewportCache);
         if (product.RequireAuthorization)
             _workerAuthorization = new WorkerAuthorization(paths.Root, License);

@@ -105,6 +105,8 @@ internal sealed partial class WowSkillSnapshotProvider
     internal Task<AuctionQuoteUi?> ReadCommodityAsync(SkillGameSession session, CancellationToken token) =>
         ReadAuctionStepAsync(Commodity, session, token);
 
+    internal Task<MerchantWallet> ReadScanWalletAsync(CancellationToken token) => ReadAsync(Wallet, token);
+
     internal Task<MerchantWallet?> ReadAuctionWalletAsync(SkillGameSession session, CancellationToken token) =>
         ReadAuctionStepAsync(Wallet, session, token);
 

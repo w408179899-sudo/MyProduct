@@ -163,7 +163,7 @@ internal static partial class HuntTests
         Check(await pending is null, "旧角色迟到的结果不能发布给新角色。");
     }
 
-    internal static async Task ParallelTravelSurveyAsync()
+    internal static async Task ParallelTravelSurveyAsync(bool timeoutAtDeparture = false)
     {
         using var stop = new CancellationTokenSource(TimeSpan.FromSeconds(7));
         using var release = new ManualResetEventSlim();
@@ -179,9 +179,11 @@ internal static partial class HuntTests
             World = world,
             MonsterRead = () =>
             {
-                if (Interlocked.Increment(ref scans) == 1) return new(new(Scope, []), true);
+                var attempt = Interlocked.Increment(ref scans);
+                if (attempt == 1 && !timeoutAtDeparture) return new(new(Scope, []), true);
                 entered.TrySetResult();
                 release.Wait(stop.Token);
+                if (timeoutAtDeparture && attempt == 1) return new(new(Scope, []), true);
                 return new(new(Scope, [wolf]), true);
             },
             TurnCameraRead = () => new(0, 10, DateTimeOffset.UtcNow),
@@ -217,13 +219,13 @@ internal static partial class HuntTests
             await entered.Task.WaitAsync(stop.Token);
             var before = (poses, traces);
             var angle = await provider.ReadHuntCameraAsync(Scope, new(baseline.Stamp, Now), 450, stop.Token);
-            await Task.Delay(820, stop.Token);
+            await Task.Delay(timeoutAtDeparture ? 2250 : 820, stop.Token);
             Check(angle.HasValue && poses > before.poses + 2 && traces > before.traces &&
-                input.ForwardUps == 0 && scans == 2 && !walk.IsCompleted,
+                input.ForwardDowns == 1 && input.ForwardUps == 0 && scans == (timeoutAtDeparture ? 1 : 2) && !walk.IsCompleted,
                 $"慢扫怪期间角度和探照仍须前进 poses={poses} traces={traces} ups={input.ForwardUps} scans={scans}");
         }
         finally { release.Set(); }
-        Check(await walk == HuntMove.Interrupted && found && input.ForwardDowns == 1 && input.ForwardUps == 1,
+        Check(await walk == HuntMove.Interrupted && found && scans >= 2 && input.ForwardDowns == 1 && input.ForwardUps == 1,
             "发现可打怪物后应结束同一段连续行走并松键。");
     }
 
@@ -271,6 +273,47 @@ internal static partial class HuntTests
             clock.Advance(3100);
             await bot.TickAsync(default);
             Check(game.World.Position.Point == center.Point, "清空附近目标后应继续前往配置的挂机点。");
+        }
+    }
+
+    internal static async Task MovementPlayersYieldToSurveyAsync()
+    {
+        using var stop = new CancellationTokenSource(TimeSpan.FromSeconds(6));
+        using var release = new ManualResetEventSlim();
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var players = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var reader = new FakeReader
+        {
+            MonsterRead = () =>
+            {
+                entered.TrySetResult();
+                release.Wait(stop.Token);
+                return new(new(Scope, []), true);
+            },
+            PlayerRead = () =>
+            {
+                players.TrySetResult();
+                return new(new NearbyPlayers(Scope, ImmutableDictionary<Guid, float>.Empty), true);
+            }
+        };
+        using var provider = new WowSkillSnapshotProvider(reader, NoOpAppLogger.Instance);
+        await provider.ReadHuntWorldPublicationAsync(stop.Token);
+        var survey = provider.ReadTravelSurveyAsync(Scope, stop.Token);
+        await entered.Task.WaitAsync(stop.Token);
+        var refresh = provider.RefreshMovementPlayersAsync(Scope, stop.Token);
+        try
+        {
+            await Task.Delay(500, stop.Token);
+            Check(!players.Task.IsCompleted, "后台玩家刷新应等待正在执行的怪物扫描。");
+            release.Set();
+            Check(await survey is not null, "怪物扫描应完成发布。");
+            await players.Task.WaitAsync(stop.Token);
+        }
+        finally
+        {
+            release.Set();
+            stop.Cancel();
+            await Task.WhenAll(refresh, survey).ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
         }
     }
 

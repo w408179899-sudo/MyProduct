@@ -122,7 +122,7 @@ internal static class NavigationSharedMapTests
             }
             using var archive = BundledNavigationArchive.Open(args[0]);
             using var cache = args[1] == "--runtime"
-                ? NavigationMeshCache.ForRuntime(Wow.Infrastructure.Config.WowDataPaths.Current, AppContext.BaseDirectory)
+                ? NavigationMeshCache.ForRuntime(Wow.Infrastructure.Config.WowDataPaths.Current, AppContext.BaseDirectory, usePreparedMap: true)
                 : new NavigationMeshCache(args[1], preparedOnly: true);
             var map = uint.Parse(args[2]);
             var x = int.Parse(args[3]);

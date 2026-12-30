@@ -312,7 +312,7 @@ internal static class NavigationMeshCacheTests
                 [NavigationMeshCache.ImageName, "ready.bin", RadarOverview.Packed]), "共享目录只能包含已校验的成品。");
             var primary = new WowDataPaths(Path.Combine(folder, "account1"));
             var secondary = new WowDataPaths(Path.Combine(folder, "account2"));
-            using var first = NavigationMeshCache.ForRuntime(primary, folder, shared);
+            using var first = NavigationMeshCache.ForRuntime(primary, folder, shared, usePreparedMap: true);
             var directory = first.PreparedDirectory(archive, 34);
             var start = new RoutePosition(34, new(-10, -30, 7), DateTimeOffset.UnixEpoch);
             void CheckRoute(NavigationMeshCache cache)
@@ -331,9 +331,17 @@ internal static class NavigationMeshCacheTests
             var fallback = Path.Combine(folder, "navigation-mesh", Path.GetRelativePath(root, directory));
             Directory.CreateDirectory(fallback);
             File.WriteAllBytes(Path.Combine(fallback, "ready.bin"), [1]);
-            using var second = NavigationMeshCache.ForRuntime(secondary, folder, shared);
+            using var second = NavigationMeshCache.ForRuntime(secondary, folder, shared, usePreparedMap: true);
             Check(directory == second.PreparedDirectory(archive, 34), "独立安装目录覆盖了统一地图。");
             CheckRoute(second);
+
+            var store = new JsonManagerSettingsStore(primary.Settings);
+            Check(!store.Load().UsePreparedNavigationMap, "默认应按需生成地图。");
+            store.Save(store.Load() with { UsePreparedNavigationMap = false });
+            using var legacy = NavigationMeshCache.ForRuntime(primary, folder, shared, store.ReadPublished().UsePreparedNavigationMap);
+            Check(!legacy.PreparedOnly && !legacy.IsPrepared(archive, 34), "关闭后应忽略共享地图和损坏的安装目录副本。");
+            var route = ClientGroundNavigation.Plan(archive, start, new(-379, -30, 7), default, cache: legacy);
+            Check(route.Length > 355 && legacy.Statistics.Builds > 0, "关闭后应按需构建网格并完成寻路。");
         });
     }
 
@@ -343,7 +351,7 @@ internal static class NavigationMeshCacheTests
         {
             var shared = Path.Combine(folder, "shared");
             var package = new WowDataPaths(Path.Combine(folder, "profile"));
-            NavigationMeshCache Runtime() => NavigationMeshCache.ForRuntime(package, folder, shared);
+            NavigationMeshCache Runtime() => NavigationMeshCache.ForRuntime(package, folder, shared, usePreparedMap: true);
             using var archive = (BundledNavigationArchive)BundledNavigationArchive.Open(folder);
             var root = Path.Combine(shared, "complete", NavigationMeshCache.Identity(archive));
             var position = new RoutePosition(34, new(-10, -30, 7), DateTimeOffset.UnixEpoch);

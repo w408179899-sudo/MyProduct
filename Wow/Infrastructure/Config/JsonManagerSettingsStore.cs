@@ -10,7 +10,7 @@ internal sealed class JsonManagerSettingsStore(string path)
     private static readonly JsonSerializerOptions LegacyJson = new(JsonSerializerDefaults.Web);
     private static readonly HashSet<string> LegacySettings = new(StringComparer.OrdinalIgnoreCase)
     {
-        "closeToTray", "enableFileLogging", "logRetentionHours", "logDirectoryMiB", "uiLanguage", "readCacheMs"
+        "closeToTray", "enableFileLogging", "logRetentionHours", "logDirectoryMiB", "uiLanguage", "readCacheMs", "usePreparedNavigationMap"
     };
 
     private readonly JsonProfileFile<ManagerSettings> _file = new(path, "ManagerSettings", "全局设置",

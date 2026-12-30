@@ -412,7 +412,6 @@ internal sealed partial class DmaHuntSession(WowSkillSnapshotProvider snapshots,
         Task safety = Task.CompletedTask;
         Task<PublishedWowSnapshot<HuntMonsters>?>? survey = null;
         var previousPoll = _pollTravel;
-        long lastSurveyAt = 0;
         long scanStarted = 0;
         long deliveredAtVersion = -1;
         HuntMonsters? delivered = null;
@@ -489,7 +488,7 @@ internal sealed partial class DmaHuntSession(WowSkillSnapshotProvider snapshots,
             if (deliveredAtVersion == LastWorldVersion) return (false, delivered);
             if (scanStarted == 0 && snapshots.DepartureSurvey(expected.Session, generation, LastWorldVersion) is { } seed)
             {
-                lastSurveyAt = scanStarted = seed.At;
+                scanStarted = seed.At;
                 deliveredAtVersion = LastWorldVersion;
                 delivered = seed.Publication.Value;
                 return (false, delivered);
@@ -501,15 +500,20 @@ internal sealed partial class DmaHuntSession(WowSkillSnapshotProvider snapshots,
                 scanStarted = Stopwatch.GetTimestamp();
                 survey = snapshots.ReadTravelSurveyAsync(expected.Session, monitoring.Token);
             }
-            if (!survey.IsCompleted && lastSurveyAt != 0 &&
-                Stopwatch.GetElapsedTime(lastSurveyAt).TotalMilliseconds < 1500)
-                return (true, null);
-            // Before departure or after the safety horizon we must verify the ground again.
-            var result = await survey.WaitAsync(ct).ConfigureAwait(false);
+            // A planned walk keeps its current obstacles until a new survey is published.
+            // World, pose and session checks still run independently on every movement cycle.
+            if (!survey.IsCompleted) return (true, null);
+            var completed = survey;
             survey = null;
+            PublishedWowSnapshot<HuntMonsters>? result;
+            try { result = await completed.ConfigureAwait(false); }
+            catch (HuntSnapshotTimeoutException error) when (error.Channel == "hunt.monsters" &&
+                !ct.IsCancellationRequested && !monitoring.IsCancellationRequested)
+            {
+                return (true, null);
+            }
             if (result is null || result.Stamp.Generation != generation || result.Value.Session != expected.Session)
                 return (false, null);
-            lastSurveyAt = Stopwatch.GetTimestamp();
             deliveredAtVersion = LastWorldVersion;
             delivered = result.Value;
             stall?.Progress.ObservePublication(true, result.Stamp.Generation, result.Stamp.Version);

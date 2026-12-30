@@ -145,6 +145,7 @@ internal sealed partial class WowSkillSnapshotProvider
 
     private PublishedWowSnapshot<NearbyPlayers>? _lastPlayers;
     private readonly Dictionary<object, TaskCompletionSource> _activeScans = new();
+    private readonly AsyncLocal<bool> _movementPlayerRefresh = new();
     private sealed class ScanInvalidatedException : Exception;
 
     // The channel lease spans the entire scan. Only individual native reads and
@@ -156,6 +157,7 @@ internal sealed partial class WowSkillSnapshotProvider
         var generation = _publicationGeneration;
         var previous = GetPublication(channel);
         var trace = _deviceRead;
+        var deferPlayers = ReferenceEquals(channel, Players) && _movementPlayerRefresh.Value;
         var collect = prepare(new ScanDevice(Access));
         var done = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         _activeScans.Add(channel, done);
@@ -180,6 +182,15 @@ internal sealed partial class WowSkillSnapshotProvider
         void Access(Action read)
         {
             _gate.Wait(token);
+            // Yield once per background roster, outside the device lease. Limit the
+            // delay so repeated surveys cannot starve player updates.
+            if (deferPlayers && _activeScans.TryGetValue(Nearby, out var survey))
+            {
+                deferPlayers = false;
+                _gate.Release();
+                survey.Task.Wait(TimeSpan.FromMilliseconds(500), token);
+                _gate.Wait(token);
+            }
             try
             {
                 _deviceRead = trace;
@@ -199,9 +210,16 @@ internal sealed partial class WowSkillSnapshotProvider
     {
         // Background refreshes must not count against the hunt step's foreground wait budget.
         _waitScope.Value = null;
+        _movementPlayerRefresh.Value = true;
         while (true)
         {
             await Task.Delay(300, token).ConfigureAwait(false);
+            // An already running survey should finish before starting the player read budget.
+            await _gate.WaitAsync(token).ConfigureAwait(false);
+            Task? active;
+            try { active = _activeScans.GetValueOrDefault(Nearby)?.Task; }
+            finally { _gate.Release(); }
+            if (active != null) await active.WaitAsync(token).ConfigureAwait(false);
             try
             {
                 if (await ReadPublishedAsync(Players, token, expectedSession: session, forHunt: true)

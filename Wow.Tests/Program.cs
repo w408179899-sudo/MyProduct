@@ -125,6 +125,7 @@ internal static partial class Program
             ("按需补齐 整备按缺项补读与时效隔离", () => InventoryTests.SupplyRoundBoundariesAsync().GetAwaiter().GetResult()),
             ("按需补齐 出售清单物品字段", () => InventoryTests.SaleInventoryRoundAsync().GetAwaiter().GetResult()),
             ("按需补齐 移动坐标镜头", () => HuntTests.PoseRoundAsync().GetAwaiter().GetResult()),
+            ("移动隔离 后台玩家刷新让行怪物扫描并恢复", () => HuntTests.MovementPlayersYieldToSurveyAsync().GetAwaiter().GetResult()),
             ("移动隔离 玩家扫描不阻塞转向和姿态", () => HuntTests.PlayerScanYieldsToMovementAsync().GetAwaiter().GetResult()),
             ("移动隔离 玩家表分段和身份核验", HuntTests.PlayerScanBoundedReads),
             ("移动隔离 拖动中途危险和死亡立即打断", () => HuntTests.InterruptDragAsync().GetAwaiter().GetResult()),
@@ -260,6 +261,7 @@ internal static partial class Program
             ("流畅寻路 移动避障 延迟后等新一轮守卫再走", () => SmoothMovingObstacleTests.ResumeAfterFreshGuardAsync().GetAwaiter().GetResult()),
             ("并行寻路 四次保护停车后仍恢复原路线", () => SmoothMovingObstacleTests.ResumeAfterFreshGuardAsync(4).GetAwaiter().GetResult()),
             ("并行寻路 慢扫怪不中断探照和角度确认", () => HuntTests.ParallelTravelSurveyAsync().GetAwaiter().GetResult()),
+            ("并行寻路 起步扫怪超时沿原路继续，重试发现怪物才停", () => HuntTests.ParallelTravelSurveyAsync(true).GetAwaiter().GetResult()),
             ("并行寻路 怪物表分块与短读", HuntTests.BoundedMonsterReads),
             ("并行寻路 换角色丢弃旧怪物扫描", () => HuntTests.DiscardLateSurveyAsync().GetAwaiter().GetResult()),
             ("并行寻路 同轮共享扫怪与定向复核隔离", () => HuntTests.SharedSurveyAsync().GetAwaiter().GetResult()),
@@ -5011,6 +5013,7 @@ internal static partial class Program
             Require(UiText.Format("已删除 {0} 条账号配置。", 3) == "Deleted 3 account configurations.");
 
             ChangeLanguage(expected: 1, select: 0, save: true);
+            Require(!store.Load().UsePreparedNavigationMap);
             Require(global.Text == "全局设置" && grid.Rows[0].Cells["state"].Value is "后台运行中" &&
                 store.Load().UiLanguage == UiText.Chinese);
         }
@@ -5021,6 +5024,9 @@ internal static partial class Program
             DriveDialog(global.PerformClick, dialog => dialog.Name == "globalSettingsDialog", dialog =>
             {
                 var picker = Find<ComboBox>(dialog, "uiLanguage");
+                var preparedMap = Find<CheckBox>(dialog, "usePreparedNavigationMap");
+                Require(preparedMap.Checked == (expected == 1));
+                preparedMap.Checked = !preparedMap.Checked;
                 var readCache = Find<NumericUpDown>(dialog, "readCacheMs");
                 Require(SettingsFieldFrame(readCache).Parent!.Controls.OfType<Label>().Single().Text == "HC");
                 var directory = SettingsFieldFrame(Find<TextBox>(dialog, "globalNavigationClientDirectory"));

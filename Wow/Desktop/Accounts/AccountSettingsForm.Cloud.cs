@@ -155,7 +155,8 @@ internal sealed partial class AccountSettingsForm
         HasSaved = true;
         if (preferences?.ManagerDefaults is { } defaults && _workspace is { } workspace)
             await Task.Run(() => workspace.SaveSettings(defaults with
-                { EnableFileLogging = workspace.CurrentSettings.EnableFileLogging }));
+                { EnableFileLogging = workspace.CurrentSettings.EnableFileLogging,
+                  UsePreparedNavigationMap = workspace.CurrentSettings.UsePreparedNavigationMap }));
         _loading = true;
         try
         {

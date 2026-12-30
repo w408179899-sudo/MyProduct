@@ -92,6 +92,11 @@ internal sealed class GlobalSettingsDialog : Form
                 };
                 if (folder.ShowDialog(this) == DialogResult.OK) clientDirectory.Text = folder.SelectedPath;
             }));
+        var preparedMap = new CheckBox
+        {
+            Name = "usePreparedNavigationMap", AutoSize = true, Checked = settings.UsePreparedNavigationMap,
+            Text = UiText.Get("使用本地大缓存地图（关闭后按需生成，重启软件生效）")
+        };
         var links = new FlowLayoutPanel { AutoSize = true, Margin = Padding.Empty, WrapContents = false };
         links.Controls.AddRange([
             Button(UiText.Get("硬件配置"), "openHardware", () => hardware(this)),
@@ -99,7 +104,7 @@ internal sealed class GlobalSettingsDialog : Form
             Button(UiText.Get("管理日志"), "openManagerLogs", logsDirectory),
             Button(UiText.Get("授权状态"), "authorizationStatus", () => authorization(this))
         ]);
-        sections.Controls.Add(SettingsLayout.Section(UiText.Get("游戏和设备"), directoryRow, dmaCacheRow, links), 0, 2);
+        sections.Controls.Add(SettingsLayout.Section(UiText.Get("游戏和设备"), directoryRow, preparedMap, dmaCacheRow, links), 0, 2);
         var buttons = new FlowLayoutPanel
         {
             Dock = DockStyle.Fill, AutoSize = true, Margin = new Padding(0, 6, 0, 0), WrapContents = false,
@@ -119,7 +124,7 @@ internal sealed class GlobalSettingsDialog : Form
         AccountEditDialogs.BindSave(this, saveButton, _message, () =>
         {
             var draft = settings with { UiLanguage = ((LanguageOption)language.SelectedItem!).Code,
-                CloseToTray = _closeToTray.Checked, EnableFileLogging = fileLogging.Checked,
+                UsePreparedNavigationMap = preparedMap.Checked, CloseToTray = _closeToTray.Checked, EnableFileLogging = fileLogging.Checked,
                 LogRetentionHours = (int)retention.Value, LogDirectoryMiB = (int)logSize.Value, ReadCacheMs = (int)dmaCache.Value };
             draft.ValidateReadCache();
             var directory = clientDirectory.Text.Trim();

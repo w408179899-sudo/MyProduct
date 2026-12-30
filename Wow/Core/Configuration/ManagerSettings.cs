@@ -8,6 +8,7 @@ internal sealed record ManagerSettings(bool CloseToTray = false) : FileLogSettin
     public const int DmaTickPeriodMs = 50;
     public const int DefaultReadCacheMs = 150;
 
+    public bool UsePreparedNavigationMap { get; init; }
     public string UiLanguage { get; init; } = UiText.Chinese;
     public int ReadCacheMs { get; init; } = DefaultReadCacheMs;
 

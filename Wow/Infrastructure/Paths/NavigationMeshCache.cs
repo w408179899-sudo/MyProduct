@@ -35,9 +35,10 @@ internal sealed partial class NavigationMeshCache(string root, string? bundledRo
 
     // All installations and their worker processes use the same per-user terrain store.
     // Account-specific warm-up hints stay in the profile that recorded them.
-    public static NavigationMeshCache ForRuntime(WowDataPaths paths, string installRoot, string? sharedRoot = null) =>
+    public static NavigationMeshCache ForRuntime(WowDataPaths paths, string installRoot, string? sharedRoot = null,
+        bool usePreparedMap = false) =>
         new(sharedRoot ?? WowDataPaths.Current.NavigationCache, Path.Combine(installRoot, "navigation-mesh"),
-            profileRoot: paths.NavigationCache, preparedOnly: true);
+            profileRoot: paths.NavigationCache, preparedOnly: usePreparedMap);
 
     internal bool PreparedOnly => preparedOnly;
 

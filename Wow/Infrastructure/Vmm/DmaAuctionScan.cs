@@ -121,17 +121,17 @@ internal sealed class DmaAuctionScan(WowSkillSnapshotProvider snapshots, IKeyboa
     private async Task<AuctionWindowUi> OpenAsync(CleanupNpcBinding? bound, string? character, CancellationToken token,
         Wow.Core.Skills.SkillGameSession? expected = null)
     {
-        var game = new DmaHuntSession(snapshots, input, reset);
-        var world = await game.ReadWorldAsync(token);
-        var session = world.Session;
+        var window = expected is null ? await snapshots.ReadScanWindowAsync(token)
+            : await snapshots.ReadAuctionWindowAsync(expected.Value, token) ?? throw Changed();
+        var session = window.Session;
         if (expected is not null && session != expected) throw Changed();
         if (!string.IsNullOrWhiteSpace(character) &&
             (await snapshots.ReadCharacterInSessionAsync(session, token))?.Name != character.Trim())
             throw new InvalidOperationException("当前角色与账号设置不一致，已停止。");
-        var window = await snapshots.ReadAuctionWindowAsync(session, token) ?? throw Changed();
         if (window.Blocked) throw Changed();
-        if (bound is null && !window.Window.IsEmpty) return window;
-        world = await game.ReadWorldAsync(token);
+        if (!window.Window.IsEmpty) return window;
+        var game = new DmaHuntSession(snapshots, input, reset);
+        var world = await game.ReadWorldAsync(token);
         if (world.Session != session) throw Changed();
         if (bound is not null)
         {
@@ -139,13 +139,6 @@ internal sealed class DmaAuctionScan(WowSkillSnapshotProvider snapshots, IKeyboa
                 throw new InvalidOperationException("请重新绑定拍卖师。");
             if (world.Position.MapId != bound.MapId) throw new InvalidOperationException("绑定的拍卖师不在当前地图。");
             if (world.Life != HuntLife.Alive || world.OnTaxi != false) throw Changed();
-            if (!window.Window.IsEmpty)
-            {
-                if (RouteArrival.Auctioneer.Contains(world.Position.Point, target)) return window;
-                if (!await auction.TryCloseAsync(window, token)) throw Changed();
-                world = await game.ReadWorldAsync(token);
-                if (world.Session != session || world.Life != HuntLife.Alive || world.OnTaxi != false) throw Changed();
-            }
             progress.Report($"前往并面向拍卖师「{bound.Name}」");
             world = await approach(bound, world, token);
             if (world.Session != session || !RouteArrival.Auctioneer.Contains(world.Position.Point, target)) throw Changed();
@@ -323,12 +316,11 @@ internal sealed class DmaAuctionScan(WowSkillSnapshotProvider snapshots, IKeyboa
         {
             try
             {
-                var start = await new DmaHuntSession(snapshots, input, reset).ReadWorldAsync(token);
-                cycle.Session ??= start.Session;
-                if (start.Session != cycle.Session) throw Changed();
-                var initialCash = await snapshots.ReadAuctionWalletAsync(start.Session, token) ?? throw Changed();
-                if (rule.BelowReserve(initialCash.Copper)) return LowBalance(start.Session);
-                window = await OpenAsync(rule.AuctionNpc, character, token, start.Session);
+                var initialCash = await snapshots.ReadScanWalletAsync(token);
+                cycle.Session ??= initialCash.Session;
+                if (initialCash.Session != cycle.Session) throw Changed();
+                if (rule.BelowReserve(initialCash.Copper)) return LowBalance(initialCash.Session);
+                window = await OpenAsync(rule.AuctionNpc, character, token, initialCash.Session);
                 break;
             }
             catch (Exception error) when (TimedOut(error)) { await RestartDelay(error); }
@@ -390,7 +382,8 @@ internal sealed class DmaAuctionScan(WowSkillSnapshotProvider snapshots, IKeyboa
                 phase = "定位商品";
                 var initial = await Read(token);
                 if (initial.Dialog || initial.Processing) throw Changed();
-                var onTarget = !reopen && initial.Id != 0 && initial.Name == rule.Item;
+                var onTarget = !reopen && initial.Id != 0 && initial.Name == rule.Item &&
+                    (rule.ItemId == 0 || initial.Id == rule.ItemId);
                 var selected = onTarget ? initial.Id : await BrowseAsync(window, rule, token);
                 if (id > 0 && selected != id) throw Changed();
                 id = cycle.ItemId = selected;
@@ -815,15 +808,16 @@ internal sealed class DmaAuctionScan(WowSkillSnapshotProvider snapshots, IKeyboa
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(token);
         timeout.CancelAfter(TimeSpan.FromMinutes(3));
         var ct = timeout.Token;
+        var mode = collect ? BrowseMode.Catalog : rule.ItemId > 0 ? BrowseMode.Ids : BrowseMode.Names;
         async Task<AuctionBrowseUi> Read(bool items = false)
         {
-            var ui = await snapshots.ReadBrowseAsync(window.Session, ct, items);
+            var ui = await snapshots.ReadBrowseAsync(window.Session, ct, items ? mode : BrowseMode.Controls);
             return ui is not null && WowSkillSnapshotProvider.SameAuction(window, ui.View) ? ui : throw Changed();
         }
         async Task Select(Rectangle hit, Func<AuctionBrowseUi, bool> check, bool items = false, bool tab = false)
         {
             await MoveAsync(window, hit, ct, tab);
-            if (await snapshots.ClickBrowseAsync(window, hit, check, Click, ct, items: items) is null) throw Changed();
+            if (await snapshots.ClickBrowseAsync(window, hit, check, Click, ct, items ? mode : BrowseMode.Controls) is null) throw Changed();
         }
         var controls = await Read();
         if (!controls.Back.IsEmpty)
@@ -898,7 +892,7 @@ internal sealed class DmaAuctionScan(WowSkillSnapshotProvider snapshots, IKeyboa
             var rewind = needTop || gap;
             if (!collect && !rewind)
             {
-                var match = rows.SingleOrDefault(x => x.Name == rule.Item && (rule.ItemId == 0 || x.Id == rule.ItemId));
+                var match = rows.SingleOrDefault(x => mode == BrowseMode.Ids ? x.Id == rule.ItemId : x.Name == rule.Item);
                 if (match is not null)
                 {
                     await Select(match.Hit, ui => ui.Items.Contains(match), items: true);
@@ -919,7 +913,7 @@ internal sealed class DmaAuctionScan(WowSkillSnapshotProvider snapshots, IKeyboa
             lastFirst = page.First;
             var middle = rows[rows.Length / 2];
             await MoveAsync(window, middle.Hit, ct);
-            if (await snapshots.ScrollAuctionAsync(page, middle.Hit,
+            if (await snapshots.ScrollAuctionAsync(page, middle.Hit, mode,
                 async cancellation =>
                 {
                     var steps = Math.Min(stride, Math.Max(1, (rows.Length - 3) / 2));

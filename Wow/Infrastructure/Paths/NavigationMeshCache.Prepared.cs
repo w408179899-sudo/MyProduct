@@ -41,6 +41,8 @@ internal sealed partial class NavigationMeshCache
 
     private PreparedMap? Prepared(IWowNavigationArchive archive, uint map, bool forInheritance = false)
     {
+        // Runtime profiles in on-demand mode must also ignore installed prepared maps.
+        if (profileRoot is not null && !preparedOnly) return null;
         if (archive is BundledNavigationArchive source) source.RequireMap(map);
         var identity = Identity(archive);
         if (_prepared.TryGetValue((identity, map), out var ready)) return ready;
