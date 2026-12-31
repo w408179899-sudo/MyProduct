@@ -16,9 +16,50 @@ internal static partial class HuntTests
             CancellationToken token, bool readFriendlyKey) => new(RecoveryMerchantTarget!, true);
         internal Func<UiRemedy, WakePanel>? WakeRead;
         internal int Refreshes;
+        internal int PageChecks;
+        public string DescribeReadPage(ulong address)
+        {
+            PageChecks++;
+            return address == 0x12345 ? "compressed" : "unknown";
+        }
         public bool RefreshUiCaches() { Refreshes++; return true; }
         public SkillObservation<WakePanel> ObserveWakePanel(SkillGameSession session, UiRemedy remedy, CancellationToken token) =>
             new(WakeRead!(remedy), true);
+    }
+
+    internal static async Task StartupKeyRecoveryAsync()
+    {
+        var clock = new Clock();
+        var log = new InMemoryAppLogger();
+        var source = new FakeReader();
+        var ready = source.Startup;
+        var bad = new SkillCatalog(1, [new(883, "召唤宠物", false)], [new(1, false, SkillBarActionKind.Spell, 883, [])]);
+        source.Startup = new(bad, false)
+        {
+            UnobservedSkillKeys = [(1, false)], StartupKeyIssue = "slot=1 forward_key_table",
+            StartupKeyFailure = new WowDmaShortReadException("short", 0x12345, 16, 0, 0)
+        };
+        source.PrepareRead = () =>
+        {
+            clock.Advance(1000);
+            if (source.StartupReads == 5) source.Startup = ready;
+        };
+        using var provider = new WowSkillSnapshotProvider(source, log, clock: clock);
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(4));
+        var started = Environment.TickCount64;
+        var result = await provider.ReadStartupCatalogAsync(deadline.Token);
+        Check(source.StartupReads == 6 && source.Refreshes == 1 && source.PageChecks == 1 &&
+            Environment.TickCount64 - started >= 500 && result.Slots[0].Keys.SequenceEqual(["OemPlus"]),
+            "启动短读须退避，只能在后续有效采集后返回，且不得反复刷新。");
+        Check(log.Entries.Any(e => e.EventName == "skill.snapshot.read" &&
+            Equals(e.Fields["readAddress"], "0x12345") && Equals(e.Fields["requestedBytes"], 16)) &&
+            log.Entries.Any(e => e.EventName == "skill.snapshot.cache_refresh" &&
+            Equals(e.Fields["pageType"], "compressed")), "启动键位失败保留读数和页面诊断。");
+        Check(await provider.ReadStartupCatalogAsync(deadline.Token) == result && source.StartupReads == 6,
+            "同会话复用已核验目录");
+        source.Scope = Scope with { Player = Guid.NewGuid() };
+        Check((await provider.ReadStartupCatalogAsync(deadline.Token)).Session == source.Scope && source.StartupReads == 7,
+            "换角不得复用旧键位");
     }
 
     internal static async Task StartupCacheRecoveryAsync()
@@ -44,8 +85,14 @@ internal static partial class HuntTests
             if (mode == "inventory")
             {
                 fake.BagRead = () => { Read(); return new(new([]), true); };
+                for (var tick = 1; tick <= 6; tick++)
+                    Check(await provider.ReadDiscardCandidatesAsync(Scope, timeout.Token, true) is null && reads == tick,
+                        "可选丢弃检查每轮至多采集一次，失败立即让出设备");
                 Check(await provider.ReadDiscardCandidatesAsync(Scope, timeout.Token, true) is { Length: 0 },
                     "恢复后只返回通过校验的背包");
+                fake.BagRead = () => throw new InvalidDataException("unavailable");
+                Check(await provider.ReadDiscardCandidatesAsync(Scope, timeout.Token, true) is null,
+                    "短读不能沿用上次的丢弃清单");
             }
             else
             {

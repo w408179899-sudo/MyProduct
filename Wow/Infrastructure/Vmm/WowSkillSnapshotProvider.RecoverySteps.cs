@@ -29,6 +29,7 @@ internal sealed partial class WowSkillSnapshotProvider
 
     private readonly Dictionary<string, (ulong Address, long Start, long Last)> _cacheFailures = [];
     private long? _lastCacheRefresh;
+    private long? _lastStartupPageCheck;
 
     // Called under the provider gate after rechecking the session. Never replay input
     // or clear a publication. The next ordinary capture must pass all checks again.
@@ -37,7 +38,7 @@ internal sealed partial class WowSkillSnapshotProvider
         if (reader is not IWowWakeSource source || _uiReloadInProgress || HasPendingTrade()) return;
         ulong address;
         if (error is WowDmaShortReadException dma && dma.Data["panelFrame"] is null &&
-            (stage == "prepare_session" || ReferenceEquals(channel, World)))
+            (stage == "prepare_session" || ReferenceEquals(channel, World) || ReferenceEquals(channel, StartupCatalog)))
             address = dma.Address;
         else if ((ReferenceEquals(channel, PricedDiscardList) || ReferenceEquals(channel, DiscardList)) &&
                  error.Data["inventoryObjectTypeAddress"] is ulong itemAddress)
@@ -55,6 +56,17 @@ internal sealed partial class WowSkillSnapshotProvider
         if (_accountClock.GetElapsedTime(fault.Start, now) < CommonRecovery.Trigger ||
             _lastCacheRefresh is { } last && _accountClock.GetElapsedTime(last, now) < CommonRecovery.Passive) return;
         _lastCacheRefresh = now;
+        string? pageType = null;
+        // Cross-page failures don't identify which page was missing.
+        if (ReferenceEquals(channel, StartupCatalog) && GetPublication(StartupCatalog) is null &&
+            error is WowDmaShortReadException read && read.RequestedBytes <= 4096 - (int)(address & 0xfff) &&
+            (_lastStartupPageCheck is not { } lastCheck || _accountClock.GetElapsedTime(lastCheck, now) >= CommonRecovery.Cooldown))
+        {
+            _lastStartupPageCheck = now;
+            try { pageType = source.DescribeReadPage(address); }
+            catch (Exception ex) when (WowSkillMemory.IsReadIssue(ex) || ex is InvalidOperationException or ArgumentException)
+            { pageType = "unknown"; }
+        }
         bool refreshed;
         try { refreshed = source.RefreshUiCaches(); }
         catch (Exception ex) when (WowSkillMemory.IsReadIssue(ex) || ex is InvalidOperationException)
@@ -62,7 +74,7 @@ internal sealed partial class WowSkillSnapshotProvider
         logger.Warn("skill.snapshot.cache_refresh", new Dictionary<string, object?>
         {
             ["channel"] = channel.Name, ["readStage"] = stage, ["processId"] = _session?.ProcessId,
-            ["readAddress"] = $"0x{address:X}", ["success"] = refreshed
+            ["readAddress"] = $"0x{address:X}", ["success"] = refreshed, ["pageType"] = pageType
         });
     }
 

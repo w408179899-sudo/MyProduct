@@ -272,14 +272,21 @@ internal static class SkillTests
         const uint otherAimed = 20901;
         var arcane = ArcaneShot.SpellId;
         var source = new StartupBindingReader(aimed, arcane);
-        using var provider = new WowSkillSnapshotProvider(source, NoOpAppLogger.Instance);
+        var log = new InMemoryAppLogger();
+        using var provider = new WowSkillSnapshotProvider(source, log);
         using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(2));
         var catalog = new SkillCatalog(1, [new(aimed, "瞄准射击", false), new(arcane, ArcaneShot.Name, false), new(otherAimed, "瞄准射击", false)],
             [new(6, false, SkillBarActionKind.Spell, aimed, []), new(2, false, SkillBarActionKind.Spell, arcane, ["D2"]),
                 new(7, false, SkillBarActionKind.Spell, otherAimed, ["D7"])]);
-        source.CatalogRead = () => new(catalog, false) { UnobservedSkillKeys = [(6, false)] };
+        source.CatalogRead = () => new(catalog, false)
+        {
+            UnobservedSkillKeys = [(6, false)],
+            StartupKeyFailure = new WowDmaShortReadException("short", 0x12345, 8, 0, 0)
+        };
 
         var published = await provider.ReadStartupCatalogAsync(deadline.Token);
+        Check(log.Entries.Any(e => e.EventName == "skill.startup.catalog_ready" &&
+            Equals(e.Fields["readAddress"], "0x12345")), "部分发布保留未确认键位的失败地址");
         Check(published.Session == source.Scope && published.Slots[0].Keys.IsEmpty &&
             published.Slots[1].Keys.SequenceEqual(["D2"]), "一个格的键位短读时，启动仍能读取已确认键位的技能目录。");
         var configuredAimed = new ConfiguredSkill(19434, "瞄准射击");
@@ -428,6 +435,30 @@ internal static class SkillTests
             "稀疏索引缺页时仍需保留密集索引及已读取稀疏索引中的名称。");
     }
 
+    internal static void StartupSlotReads()
+    {
+        foreach (var page in Enumerable.Range(1, 34))
+        {
+            var expected = WowActionBindings.PlayerButtonSlots(page).ToHashSet();
+            var reads = 0;
+            var total = 0;
+            var raw = WowSkillReader.ReadStartupSlots(page, (offset, size) =>
+            {
+                reads++;
+                total += size;
+                return Enumerable.Repeat((byte)1, size).ToArray();
+            });
+            Check(reads <= 3 && total == expected.Count * 8 && total <= 768 &&
+                Enumerable.Range(1, 408).All(slot => (raw[(slot - 1) * 8] == 1) == expected.Contains(slot)),
+                $"启动动作页 {page} 必须只读当前主栏和侧栏，并保留原槽号");
+        }
+        Check(WowSkillReader.DescribePageType(0x12000, 0x12000, 5) == "compressed" &&
+            WowSkillReader.DescribePageType(0x12000, 0x12000, 6) == "pagefile" &&
+            WowSkillReader.DescribePageType(0x12000, 0x13000, 5) == "unknown" &&
+            WowSkillReader.DescribePageType(0x12000, 0x12000, 99) == "unknown",
+            "只根据对应故障页的类型区分压缩和换出");
+    }
+
     internal static void BindingBucketsSurviveShortReads()
     {
         const ulong module = 0x10000, buckets = 0x20000, rows = 0x30000, strings = 0x40000;
@@ -475,6 +506,19 @@ internal static class SkillTests
             return data.AsSpan((int)address, size).ToArray();
         });
         var bindings = new WowActionBindings(memory);
+        // The reverse scan misses this bucket, but an exact lookup is readable again.
+        var missScan = true;
+        var direct = new WowActionBindings(new WowSkillMemory(module, layout, (address, size) =>
+        {
+            if (address + (uint)size > (ulong)data.Length ||
+                address == module + layout.KeyByCommand || missScan && address >= buckets && address < rows)
+                return [];
+            return data.AsSpan((int)address, size).ToArray();
+        }));
+        direct.RefreshReverseHints(default, force: true);
+        missScan = false;
+        Check(direct.ObserveKeys(1, 1, false, default, new()).Keys.SequenceEqual(["D1"]),
+            "整表扫描缺页后按单键复核，不依赖 UI 标签");
         bindings.RefreshReverseHints(default, force: true);
         var (first, complete) = bindings.ObserveKeys(1, 1, false, default);
         Check(!complete && first.SequenceEqual(["D1"]));
@@ -485,6 +529,7 @@ internal static class SkillTests
         var command5 = data.AsSpan((int)strings + 2 * 0x100 + 0x40, 0x40);
         command5.Clear();
         "JUMP"u8.CopyTo(command5);
+        Check(direct.ObserveKeys(5, 1, false, default, new()).Keys.IsEmpty, "已改绑跳跃不能按默认栏位推断");
         var confirmed = new Dictionary<string, string?>();
         bindings.RefreshReverseHints(default, force: true);
         Check(bindings.ObserveKeys(5, 1, false, default, confirmed).Keys.IsEmpty && confirmed["5"] == "JUMP");
@@ -499,6 +544,25 @@ internal static class SkillTests
         Check(bindings.ObserveKeys(6, 1, false, default).Keys.SequenceEqual(["D6"]),
             "正向表读取成功但返回空时，用已核对的反向绑定找到 6。");
         CastWithReverseOnlyKeyAsync().GetAwaiter().GetResult();
+
+        // The command's only key pointer ends exactly at a page boundary.
+        // The rest of the vector element and the reverse header prefix are absent.
+        WriteUInt64LittleEndian(data.AsSpan(0x10200), 1);
+        WriteUInt64LittleEndian(data.AsSpan(0x10208), 0x11000);
+        WriteUInt64LittleEndian(data.AsSpan(0x11000), 0x11100);
+        WriteUInt64LittleEndian(data.AsSpan(0x11108), strings + 0x40);
+        WriteUInt64LittleEndian(data.AsSpan(0x11110), (ulong)"ACTIONBUTTON1"u8.Length);
+        WriteUInt64LittleEndian(data.AsSpan(0x11148), 0x11ff8);
+        WriteUInt64LittleEndian(data.AsSpan(0x11150), 1);
+        WriteUInt64LittleEndian(data.AsSpan(0x11ff8), strings);
+        var sparse = new WowActionBindings(new WowSkillMemory(module, layout, (address, size) =>
+        {
+            if (address == 0x10300 || address == 0x11ff8 && size > 8)
+                throw new InvalidOperationException("键位读取越过必要字段");
+            return data.AsSpan((int)address, size).ToArray();
+        }));
+        Check(sparse.ObserveKeys(1, 1, false, default).Keys.SequenceEqual(["D1"]),
+            "无关键位页不可读时仍需按有效映射核验");
 
         async Task CastWithReverseOnlyKeyAsync()
         {

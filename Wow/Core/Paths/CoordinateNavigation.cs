@@ -40,9 +40,10 @@ internal sealed record CoordinateNavigationRequest(string ClientDirectory, HuntR
     // Only the planner can prove that an offset stand has continuous, unobstructed ground.
     internal RouteArrival PlanningArrival => ServiceArrival ?? (Auctioneer ? RouteArrival.Auctioneer : RouteArrival.RadarCoordinate);
     internal RouteExecutionRequest WalkRoute(CoordinateRoute route, decimal tolerance) =>
-        Auctioneer || ServiceArrival.HasValue || route.Waypoints.Count == 0 ? route.ToWalkRequest() :
+        (Auctioneer || ServiceArrival.HasValue || route.Waypoints.Count == 0 ? route.ToWalkRequest() :
         PathRecordingBuffer.Distance(route.Waypoints[^1], Destination) > .85 ? route.ToWalkRequest(tolerance) :
-        route.GroundWalk(tolerance - (decimal)PathRecordingBuffer.Distance(route.Waypoints[^1], Destination), tolerance);
+        route.GroundWalk(tolerance - (decimal)PathRecordingBuffer.Distance(route.Waypoints[^1], Destination), tolerance))
+        with { RecoverStalledStep = true };
 
     internal uint? ExpectedMapId { get; init; }
     internal IReadOnlyList<RadarDoor>? RadarDoors { get; init; }

@@ -33,10 +33,36 @@ internal interface IWowWakeSource
 {
     SkillObservation<WakePanel> ObserveWakePanel(SkillGameSession session, UiRemedy remedy, CancellationToken token);
     bool RefreshUiCaches();
+    string DescribeReadPage(ulong address) => "unknown";
 }
 
 internal sealed partial class WowSkillReader : IWowWakeSource
 {
+    // Diagnostic only. A short read alone does not distinguish compression
+    // from paging. Never label a neighbouring page returned by the VAD map.
+    public string DescribeReadPage(ulong address)
+    {
+        if (_process is not { } process) return "unknown";
+        var page = address & ~0xfffUL;
+        foreach (var region in process.MapVAD(false))
+        {
+            if (page < region.vaStart || page > region.vaEnd) continue;
+            var offset = (page - region.vaStart) >> 12;
+            if (offset >= region.cVadExPages || offset + region.cVadExPagesBase > uint.MaxValue) break;
+            var entries = process.MapVADEx(region.cVadExPagesBase + (uint)offset, 1);
+            if (entries is [var entry]) return DescribePageType(page, entry.va, entry.tp);
+            break;
+        }
+        return "unknown";
+    }
+
+    internal static string DescribePageType(ulong expectedPage, ulong actualPage, uint type) =>
+        expectedPage != actualPage ? "unknown" : type switch
+        {
+            1 => "hardware", 2 => "transition", 3 => "prototype", 4 => "demand_zero",
+            5 => "compressed", 6 => "pagefile", 7 => "file", _ => "unknown"
+        };
+
     public bool RefreshUiCaches() => vmm.SetConfig(Vmmsharp.Vmm.CONFIG_OPT_REFRESH_FREQ_MEM, 1) &
         vmm.SetConfig(Vmmsharp.Vmm.CONFIG_OPT_REFRESH_FREQ_TLB, 1);
 

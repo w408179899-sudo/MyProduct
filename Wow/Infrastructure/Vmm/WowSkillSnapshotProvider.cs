@@ -42,6 +42,7 @@ internal sealed record SkillObservation<T>(T Value, bool Complete) where T : cla
     internal ImmutableHashSet<(int Slot, bool PetBar)> UnobservedSkillKeys { get; init; } = [];
     internal ImmutableHashSet<string> ConfirmedSkillKeys { get; init; } = [];
     internal string? StartupKeyIssue { get; init; }
+    internal WowDmaShortReadException? StartupKeyFailure { get; init; }
     internal bool SpecialActionBar { get; init; }
     internal bool SelectKeyObserved { get; init; } = true;
     internal string? Issue { get; init; }
@@ -670,6 +671,8 @@ internal sealed partial class WowSkillSnapshotProvider(IWowSkillObservationSourc
         where T : class
     {
         using var request = action is null ? null : new ActionRequest<T>(action, _accountClock, channel.Name, partition, logger, trace.Id);
+        var retryDelay = channel.RetryDelayMs;
+        var retryGeneration = Guid.Empty;
         while (true)
         {
             var pending = await EnterReadAsync(channel, partition, trace, token).ConfigureAwait(false);
@@ -700,6 +703,11 @@ internal sealed partial class WowSkillSnapshotProvider(IWowSkillObservationSourc
                 var current = CaptureAndPublish(channel, token, partition, false, null, out _, request,
                     allowBagOmissions: ReferenceEquals(channel, Inventory) && observation && expectedSession is null,
                     allowScanYield: true);
+                if (ReferenceEquals(channel, StartupCatalog) && retryGeneration != _publicationGeneration)
+                {
+                    retryGeneration = _publicationGeneration;
+                    retryDelay = channel.RetryDelayMs;
+                }
                 token.ThrowIfCancellationRequested();
                 if (after is { } submitted && submitted.Generation != _publicationGeneration) return null;
                 if (expectedSession is { } expected && _sessionObserved && _session != expected) return null;
@@ -746,7 +754,8 @@ internal sealed partial class WowSkillSnapshotProvider(IWowSkillObservationSourc
                 ExitRead(channel, partition, pending, trace, token);
             }
             trace.ChangeStage("retry");
-            await Task.Delay(channel.RetryDelayMs, token).ConfigureAwait(false);
+            await Task.Delay(retryDelay, token).ConfigureAwait(false);
+            if (ReferenceEquals(channel, StartupCatalog)) retryDelay = Math.Min(1000, retryDelay * 2);
         }
     }
 
@@ -1295,9 +1304,7 @@ internal sealed partial class WowSkillSnapshotProvider(IWowSkillObservationSourc
                     observed = (SkillObservation<T>)(object)((IWowPanelSource)reader).ObserveSelectionPanels(scope, token);
                 else if (ReferenceEquals(channel, MovementPanels) && input is { AllowOptionalPanelVisibility: true })
                     observed = (SkillObservation<T>)(object)((IWowPanelSource)reader).ObserveMovementPanels(scope, token,
-                        error => LogReadIssue(channel.Name,
-                            error.Data["panelFrame"] is string key && key.StartsWith("ContainerFrame", StringComparison.Ordinal)
-                                ? "optional_bag_visibility" : "optional_panel_visibility", error.Message, error));
+                        error => LogReadIssue(channel.Name, "optional_panel_visibility", error.Message, error));
                 else if (ReferenceEquals(channel, RepairResult))
                 {
                     if (_pendingRepair is not { } repair || repair.Trace.Stamp.Partition != partition ||
@@ -1344,6 +1351,11 @@ internal sealed partial class WowSkillSnapshotProvider(IWowSkillObservationSourc
                 token.ThrowIfCancellationRequested();
                 if (ObserveSession(channel.Name, stage, token) == scope)
                 {
+                    if (ReferenceEquals(channel, MovementPanels) && input is { AllowOptionalPanelVisibility: true })
+                    {
+                        inputFields = new() { OptionalPanelUnavailable = true };
+                        return null;
+                    }
                     TrackCacheRecovery(channel, stageBeforeVerification, error);
                     TrackUiReadFailure(channel, error);
                     if (!ReferenceEquals(channel, Panels) || input?.PanelAction != null)
@@ -1364,6 +1376,11 @@ internal sealed partial class WowSkillSnapshotProvider(IWowSkillObservationSourc
             token.ThrowIfCancellationRequested();
             var value = observed.Value;
             if (!MatchesScope(value, scope, partition)) return null;
+            if (!observed.Complete && ReferenceEquals(channel, MovementPanels) && input is { AllowOptionalPanelVisibility: true })
+            {
+                inputFields = new() { OptionalPanelUnavailable = true };
+                return null;
+            }
             if (observed is SkillObservation<BagInventory> { UnreadBagItems.IsEmpty: false } bag)
             {
                 var gap = bag.UnreadBagItems[0];
@@ -1395,7 +1412,9 @@ internal sealed partial class WowSkillSnapshotProvider(IWowSkillObservationSourc
                 void BlockStartup(string step, string reason, StartupBindingSnapshot? keys = null)
                 {
                     _startupCatalogBlocked = true;
-                    LogReadIssue(channel.Name, step, reason, startup: (bindingCatalog, keys));
+                    var failure = step is "startup_keys" or "startup_pet" ? bindingCatalog.StartupKeyFailure : null;
+                    LogReadIssue(channel.Name, step, reason, failure, startup: (bindingCatalog, keys));
+                    if (failure != null) TrackCacheRecovery(channel, step, failure);
                 }
                 if (bindingCatalog.SpecialActionBar)
                 {
@@ -1538,7 +1557,11 @@ internal sealed partial class WowSkillSnapshotProvider(IWowSkillObservationSourc
                     ["boundSpellCount"] = ready.StartupRanks.BoundSpells.Count,
                     ["boundSpellIds"] = string.Join(",", ready.StartupRanks.BoundSpells.Order()),
                     ["incompleteKeySlots"] = string.Join(",", observed.UnobservedSkillKeys.Select(k => k.Slot).Order()),
-                    ["keyIssue"] = observed.StartupKeyIssue
+                    ["keyIssue"] = observed.StartupKeyIssue,
+                    ["readAddress"] = observed.StartupKeyFailure is { } failure ? $"0x{failure.Address:X}" : null,
+                    ["requestedBytes"] = observed.StartupKeyFailure?.RequestedBytes,
+                    ["freshBytes"] = observed.StartupKeyFailure?.FreshBytes,
+                    ["cachedBytes"] = observed.StartupKeyFailure?.CachedBytes
                 });
                 _startupCatalogBlocked = false;
             }
@@ -1873,6 +1896,7 @@ internal sealed partial class WowSkillSnapshotProvider(IWowSkillObservationSourc
         _huntWaits.Clear();
         _blockages.Clear();
         _cacheFailures.Clear();
+        _lastStartupPageCheck = null;
         _lastCacheRefresh = null;
         _lastRemedy.Clear();
         _lastAccountLevelAttempt = null;

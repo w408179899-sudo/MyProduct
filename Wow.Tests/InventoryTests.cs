@@ -212,8 +212,21 @@ internal static class InventoryTests
                 Check(!ui.ReadWakePanel(session, UiRemedy.Bags, "B").Safe, "光标携带物品时不能开关背包");
                 instructions[module + 0x2030] = [0];
                 var reports = new List<WowDmaShortReadException>();
-                Check(!ui.ReadPanels(session, true, reports.Add).AnyOpen && reports.Count == 1 &&
-                    Equals(reports[0].Data["panelFrame"], "ContainerFrameCombinedBags"), "走路单独记录背包显示位短读");
+                Check(!ui.ReadPanels(session, true, reports.Add).AnyOpen && reports.Count == 0,
+                    "普通移动不读取背包显示位");
+                foreach (var name in new[] { "ContainerFrameCombinedBags", "ContainerFrame8" })
+                {
+                    unreadableVisibility = 0;
+                    Set(globals, name, 5, Table(0));
+                    Check(!ui.ReadPanels(session, true, reports.Add).AnyOpen, "移动不解析背包原生对象");
+                    var strictFailed = false;
+                    try { ui.ReadPanels(session, selection: true); }
+                    catch (InvalidDataException ex) when (Equals(ex.Data["panelFrame"], name) &&
+                        Equals(ex.Data["panelStep"], "native")) { strictFailed = true; }
+                    Check(strictFailed, "鼠标选怪仍需核验背包原生对象");
+                    Set(globals, name, 5, bags);
+                }
+                unreadableVisibility = bagFrame + 0x11C;
                 var menu = Frame();
                 At(menu + 0x11C, 1)[0] = 2;
                 Set(globals, "GameMenuFrame", 5, Table(menu));
@@ -325,9 +338,9 @@ internal static class InventoryTests
             WriteUInt32LittleEndian(At(record + 0x28, 4), WowActionBindings.Jenkins("7"u8));
             WriteUInt64LittleEndian(At(record + 0x30, 8), label);
             WriteUInt64LittleEndian(At(record + 0x40, 8), jump);
-            instructions[module + layout.CommandByKey] = reverse;
+            instructions[module + layout.CommandByKey + 0x30] = reverse[0x30..0x4c];
             Check(bindings.ObserveKeys(6, 1, pet: false, default).Keys.IsEmpty, "有效反向绑定与标签冲突时不使用标签。");
-            instructions.Remove(module + layout.CommandByKey);
+            instructions.Remove(module + layout.CommandByKey + 0x30);
             At(label, 96).Clear();
             "•"u8.CopyTo(At(label, 96));
             Check(bindings.ObserveKeys(6, 1, pet: false, default).Keys.IsEmpty, "距离占位符不属于键位。");

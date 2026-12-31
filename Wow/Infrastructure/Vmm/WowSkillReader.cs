@@ -221,26 +221,47 @@ internal sealed partial class WowSkillReader(WowReadOnlyVmm vmm, bool contest = 
     internal static int DisplayedSlot(int slot, int activePage, int bindingPage) =>
         bindingPage != activePage && slot is >= 1 and <= 12 ? (activePage - 1) * 12 + slot : slot;
 
+    // Startup resolves player spells only. Keep the full catalog for settings.
+    internal static byte[] ReadStartupSlots(int page, Func<int, int, byte[]> read)
+    {
+        var slots = new byte[ActionBytes];
+        var pages = WowActionBindings.PlayerButtonSlots(page).Select(slot => (slot - 1) / 12).Distinct().Order().ToArray();
+        const int pageBytes = 12 * 8;
+        for (var i = 0; i < pages.Length; i++)
+        {
+            var start = pages[i];
+            while (i + 1 < pages.Length && pages[i + 1] == pages[i] + 1) i++;
+            Require(start >= 0 && pages[i] < SlotCount / 12, "技能动作页超出范围。");
+            var offset = start * pageBytes;
+            read(offset, (pages[i] - start + 1) * pageBytes).CopyTo(slots, offset);
+        }
+        return slots;
+    }
+
     private SkillObservation<SkillCatalog> ObserveCatalog(CancellationToken token, bool includePet)
     {
         var layout = _memory.Layout;
         var page = ReadPage();
         var bindingPage = CatalogPage(page.Page, RogueSkills is not null, includePet);
         if (page.Special && !includePet) return new(new(page.Page, [], []), false) { SpecialActionBar = true };
-        var raw = _memory.Relative(layout.ActionSlots, ActionBytes);
+        byte[] ReadSlots() => includePet ? _memory.Relative(layout.ActionSlots, ActionBytes) :
+            ReadStartupSlots(bindingPage, (offset, size) => _memory.Relative(layout.ActionSlots + (uint)offset, size));
+        var raw = ReadSlots();
         var pet = includePet ? _memory.Relative(layout.ActivePets, 16) : [];
         var hasPet = includePet && ReadUInt64LittleEndian(pet.AsSpan(8)) > 0;
         var petRows = hasPet ? _memory.Relative(layout.PetSlots, PetSlots * 4) : [];
         var slots = ImmutableArray.CreateBuilder<SkillBarEntry>();
         var confirmedCommands = new Dictionary<string, string?>(StringComparer.Ordinal);
         string? firstKeyIssue = null;
+        WowDmaShortReadException? keyFailure = null;
         var incompleteKeys = ImmutableHashSet.CreateBuilder<(int Slot, bool PetBar)>();
-        _bindings.RefreshReverseHints(token, force: true);
+        var hintsLoaded = false;
         for (var i = 0; i < SlotCount; i++)
         {
             var value = ReadUInt64LittleEndian(raw.AsSpan(i * 8));
             if (value == 0) continue;
             var (kind, id) = DecodeAction(value);
+            if (!includePet && kind != SkillBarActionKind.Spell) continue;
             Add(i + 1, petBar: false, kind, id);
         }
         for (var i = 0; i < petRows.Length / 4; i++)
@@ -263,7 +284,7 @@ internal sealed partial class WowSkillReader(WowReadOnlyVmm vmm, bool contest = 
             bookIssue = error.Message;
         }
         Require(ReadPage() == page &&
-            _memory.Relative(layout.ActionSlots, raw.Length).AsSpan().SequenceEqual(raw) &&
+            ReadSlots().AsSpan().SequenceEqual(raw) &&
             (!includePet || _memory.Relative(layout.ActivePets, 16).AsSpan().SequenceEqual(pet)) &&
             (!hasPet || _memory.Relative(layout.PetSlots, petRows.Length).AsSpan().SequenceEqual(petRows)),
             "技能快捷栏在读取期间变化。");
@@ -274,18 +295,29 @@ internal sealed partial class WowSkillReader(WowReadOnlyVmm vmm, bool contest = 
             PlayerBookComplete = playerBookComplete,
             Issue = bookIssue,
             StartupKeyIssue = firstKeyIssue,
+            StartupKeyFailure = keyFailure,
             UnobservedSkillKeys = incompleteKeys.ToImmutable(),
             ConfirmedSkillKeys = confirmedCommands.Keys.Select(key =>
                     WowActionBindings.TryNormalize(key, out var normalized) ? normalized : key)
-                .Concat(_bindings.ConfirmedNonButtonKeys)
+                .Concat(hintsLoaded ? _bindings.ConfirmedNonButtonKeys : Enumerable.Empty<string>())
                 .ToImmutableHashSet(StringComparer.Ordinal)
         };
 
         void Add(int slot, bool petBar, SkillBarActionKind kind, uint id)
         {
+            if (!hintsLoaded)
+            {
+                _bindings.RefreshReverseHints(token, force: true);
+                hintsLoaded = true;
+            }
             var displayed = DisplayedSlot(slot, page.Page, bindingPage);
             var (keys, complete) = _bindings.ObserveKeys(displayed, page.Special ? -1 : page.Page, petBar, token, confirmedCommands,
-                includePet ? null : (step, error) => firstKeyIssue ??= $"slot={slot} {step} {error?.Message}");
+                includePet ? null : (step, error) =>
+                {
+                    if (firstKeyIssue != null && (keyFailure != null || error is not WowDmaShortReadException)) return;
+                    firstKeyIssue = $"slot={slot} {step} {error?.Message}";
+                    keyFailure = error as WowDmaShortReadException;
+                });
             if (!complete) incompleteKeys.Add((slot, petBar));
             slots.Add(new(slot, petBar, kind, id, keys));
         }

@@ -13,6 +13,8 @@ internal sealed partial class HuntController
     private DateTimeOffset? _hearthstonePrepareUntil;
     private HearthstoneAttempt? _hearthstoneAttempt;
     private RoutePosition? _hearthstoneResume;
+    internal sealed record HearthstoneWork(bool BagsFull, bool NeedsRepair, string? FixedCity);
+    private HearthstoneWork? _hearthstoneWork;
 
     private void ResetHearthstone()
     {
@@ -20,6 +22,7 @@ internal sealed partial class HuntController
         _hearthstonePrepareUntil = null;
         _hearthstoneAttempt = null;
         _hearthstoneResume = null;
+        _hearthstoneWork = null;
     }
 
     private bool HasConfiguredRepairVendor()
@@ -73,8 +76,11 @@ internal sealed partial class HuntController
         ResetEngagement();
         _hearthstoneAttempt = new(frame.Position, new(frame.Position.MapId, resume, frame.Position.CapturedAt),
             frame.Position, now + HearthstoneConfirmationWindow);
+        if (!forCityBuff) _hearthstoneWork = new(bagsFull, needsRepair, city?.Key);
+        SaveWorkflow();
         SetState(HuntState.HearthstoneReturn);
-        logger.Info("hunt.maintenance.hearthstone_requested");
+        logger.Info("hunt.maintenance.hearthstone_requested", new Dictionary<string, object?>
+            { ["bagsFull"] = bagsFull, ["needsRepair"] = needsRepair, ["cityBuff"] = forCityBuff });
         return true;
     }
 
@@ -92,6 +98,7 @@ internal sealed partial class HuntController
                 _hearthstoneResume = attempt.Resume;
                 _hearthstoneAttempt = null;
                 _nextSupplyCheck = default;
+                SaveWorkflow();
                 logger.Info("hunt.maintenance.hearthstone_confirmed",
                     new Dictionary<string, object?> { ["mapId"] = point.MapId });
                 return false;
@@ -110,6 +117,7 @@ internal sealed partial class HuntController
         }
 
         _hearthstoneAttempt = null;
+        _hearthstoneWork = null;
         _nextSupplyCheck = default;
         return false;
     }

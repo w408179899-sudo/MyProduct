@@ -353,7 +353,7 @@ internal sealed partial class HuntController(AccountAutomationSettings settings,
                 IsAtNavigationPoint(frame.Position.Point, _area.Center.Point, AreaReach);
         }
         if (settingsPending?.Invoke() == true && CanSwitchSettings(frame, State,
-            _maintenanceTrip is not null || _pointTaxi?.Snapshot is not null || _hearthstoneAttempt is not null ||
+            _maintenanceTrip is not null || _pointTaxi?.Snapshot is not null || _hearthstoneAttempt is not null || _hearthstoneWork is not null ||
             _recoveryState is not null || _inputReleasePending || _engaged != Guid.Empty || _retreat != null ||
             _huntLoot.Active is not null || _huntLoot.Pending.Count > 0))
         {
@@ -474,7 +474,7 @@ internal sealed partial class HuntController(AccountAutomationSettings settings,
             if (await TryPendingLootAsync(frame, token).ConfigureAwait(false)) return;
         }
         TrackStartup("bag_expansion");
-        if (await TickBagExpansionAsync(frame, token).ConfigureAwait(false)) return;
+        if (_hearthstoneWork is null && await TickBagExpansionAsync(frame, token).ConfigureAwait(false)) return;
         TrackStartup("equipment");
         if (await TickEquipmentAsync(frame, token).ConfigureAwait(false)) return;
         TrackStartup("maintenance");

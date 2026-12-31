@@ -334,7 +334,8 @@ internal static class AutoEquipTests
         await provider.RunHuntStepAsync(async token =>
         {
             if (expand)
-                Check(await session.TryExpandBagsAsync(world, token) == BagExpansionResult.Deferred, "缺少背包数据不能扩容");
+                Check(await session.TryExpandBagsAsync(world, token) == BagExpansionResult.Skipped && source.ExpansionReads == 1,
+                    "首次背包短读只检查一次，不得阻塞挂机或发键");
             else
                 Check(!await session.TryUpgradeEquipmentAsync(world, new() { Enabled = true }, token), "缺少装备数据不能发键");
             Check((await session.ReadSuppliesAsync(token)).NeedsRepair, "同一轮仍能获取独立的低耐久快照");
@@ -354,12 +355,16 @@ internal static class AutoEquipTests
           IWowBagExpansionObservationSource, IWowInventoryObservationSource
     {
         internal bool FailIndex;
+        internal int ExpansionReads;
         public SkillObservation<BagInventory> ObserveBagInventory(SkillGameSession session, CancellationToken token) =>
             FailIndex ? throw new IOException("WowInventoryCatalog.ReadIndex") : new(new([]), true);
         public SkillObservation<QuiverArrowStock> ObserveQuiverArrowStock(SkillGameSession session, CancellationToken token) =>
             throw new NotSupportedException();
-        public SkillObservation<BagExpansionInventory> ObserveBagExpansion(SkillGameSession session, CancellationToken token) =>
-            FailIndex ? throw new IOException("WowInventoryCatalog.ReadIndex") : new(new(session, true, 16, [], []), true);
+        public SkillObservation<BagExpansionInventory> ObserveBagExpansion(SkillGameSession session, CancellationToken token)
+        {
+            ExpansionReads++;
+            return FailIndex ? throw new IOException("WowInventoryCatalog.ReadIndex") : new(new(session, true, 16, [], []), true);
+        }
         public SkillObservation<MaintenanceSupplyFields> ObserveMaintenanceSupplies(SkillGameSession session, CancellationToken token) =>
             new(new(session, new(16, 5), new(100, 4, 2), true, false), true);
         internal SkillGameSession Scope = scope;

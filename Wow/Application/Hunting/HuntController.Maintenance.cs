@@ -72,13 +72,18 @@ internal sealed partial class HuntController
             {
                 if (_maintenanceTrip is { } interrupted)
                     DeferPendingTrade(interrupted);
+                else if (_hearthstoneWork is not null)
+                {
+                    SetState(HuntState.MaintenanceBlocked);
+                    return true;
+                }
                 else
                     return now < _nextSupplyCheck ? _waitingForCriticalSupplies :
                         await CheckRepairReturnAsync(frame, "pending_trade", token).ConfigureAwait(false);
             }
         }
         if (!settings.Maintenance.Enabled) return false;
-        if (_maintenanceTrip is null && navigation is not null && settings.Maintenance.City is { } hub &&
+        if (_maintenanceTrip is null && _hearthstoneWork is null && navigation is not null && settings.Maintenance.City is { } hub &&
             hub.MapId == frame.Position.MapId && CityBuffDue(now, hub))
         {
             _maintenanceTrip = new(MaintenanceResume(frame), [], false, false, false)
@@ -92,7 +97,8 @@ internal sealed partial class HuntController
         }
         if (_maintenanceTrip is null)
         {
-            if (now < _nextSupplyCheck) return _waitingForCriticalSupplies;
+            var pending = _hearthstoneWork;
+            if (now < _nextSupplyCheck) return pending is not null || _waitingForCriticalSupplies;
             if (navigation is null)
                 return await CheckRepairReturnAsync(frame, "navigation", token).ConfigureAwait(false);
             var effective = CityRoute.Resolve(settings.Maintenance);
@@ -128,7 +134,7 @@ internal sealed partial class HuntController
                 return await CheckRepairReturnAsync(frame, "no_vendor", token).ConfigureAwait(false);
             }
             var repairOnly = frame.PlayerLevel is not >= MinimumMerchantMaintenanceLevel;
-            if (repairOnly && !await maintenance.NeedsEquipmentRepairAsync(frame, token).ConfigureAwait(false))
+            if (repairOnly && pending is null && !await maintenance.NeedsEquipmentRepairAsync(frame, token).ConfigureAwait(false))
             {
                 learning?.ObserveEquipment(frame.Session, maintenance.LastEquipmentSignature);
                 _waitingForCriticalSupplies = false;
@@ -145,11 +151,14 @@ internal sealed partial class HuntController
                 return true;
             }
             learning?.ObserveEquipment(stock.Session, stock.EquipmentSignature);
-            _waitingForCriticalSupplies = stock.NeedsRepair;
-            if (!stock.NeedsRepair && State == HuntState.MaintenanceBlocked) SetState(HuntState.Acquire);
-            var cleanupDeferred = false;
+            // A confirmed trip is an outstanding service request. A new bag
+            // sample describes current stock, not whether to cancel that request.
+            var lowDurability = stock.NeedsRepair || pending?.NeedsRepair == true;
+            var serviceBags = !repairOnly && (stock.BagsFull || pending?.BagsFull == true);
+            _waitingForCriticalSupplies = lowDurability;
+            if (!lowDurability && pending is null && State == HuntState.MaintenanceBlocked) SetState(HuntState.Acquire);
             // A full bag bypasses the batch size, never the item or input guards.
-            if (!repairOnly && stock.BagsFull && bagExpansion is not null && bagRules.CanDiscard(frame.PlayerLevel) &&
+            if (pending is null && serviceBags && bagExpansion is not null && bagRules.CanDiscard(frame.PlayerLevel) &&
                 (bagRules.Discard.Count > 0 || bagRules.CanAutoDiscardPoor(frame.PlayerLevel)))
             {
                 if (_huntLoot.Active is not null || _selectedAt.HasValue || _careRecovery is not null ||
@@ -163,14 +172,18 @@ internal sealed partial class HuntController
                     _nextSupplyCheck = default;
                     return true;
                 }
-                cleanupDeferred = cleanupResult == BagExpansionResult.Deferred;
-                if (cleanupDeferred && !stock.NeedsRepair) return false;
+                if (cleanupResult == BagExpansionResult.Deferred)
+                {
+                    if (!lowDurability && (effective.City is null || !effective.UseCityHearthstone)) return false;
+                    logger.Info("hunt.maintenance.discard_deferred");
+                }
             }
             var resume = MaintenanceResume(frame);
-            if (await TryStartHearthstoneAsync(frame, stock.NeedsRepair, !repairOnly && stock.BagsFull, resume, token).ConfigureAwait(false)) return true;
+            var canReturnForBags = serviceBags && (!allAuction || localAuction);
+            if (pending is null && await TryStartHearthstoneAsync(frame, lowDurability, canReturnForBags, resume, token).ConfigureAwait(false)) return true;
             var auction = effective.AuctionNpc;
-            var autoSell = !allAuction && !repairOnly && stock.BagsFull && cleanup is null;
-            var autoRepair = stock.NeedsRepair && repair is null;
+            var autoSell = !allAuction && serviceBags && cleanup is null;
+            var autoRepair = lowDurability && repair is null;
             if (directory is not null && (autoSell || autoRepair))
             {
                 var candidates = await ReadMaintenanceAsync(ct => directory.ReadDirectoryAsync(frame, ct), token).ConfigureAwait(false);
@@ -178,12 +191,12 @@ internal sealed partial class HuntController
                 {
                     if (autoRepair) repair = candidates.Find(CampNpcServices.Repair, frame.Position.Point);
                     if (autoSell)
-                        cleanup = stock.NeedsRepair && repair is { SellsGoods: true } ? repair :
+                        cleanup = lowDurability && repair is { SellsGoods: true } ? repair :
                             candidates.Find(CampNpcServices.Vendor, frame.Position.Point);
                     hasLocalMerchant |= cleanup is not null || repair is not null;
                 }
             }
-            if (stock.NeedsRepair && repair is null)
+            if (lowDurability && repair is null)
             {
                 WaitForRepair(frame, "no_repair_vendor");
                 return true;
@@ -200,8 +213,13 @@ internal sealed partial class HuntController
                     training = null;
                 }
             }
-            var bagsFull = !repairOnly && !cleanupDeferred && (allAuction ? localAuction : cleanup is not null) && stock.BagsFull;
-            var lowDurability = stock.NeedsRepair;
+            var bagsFull = serviceBags && (allAuction ? localAuction : cleanup is not null);
+            if (pending?.BagsFull == true && !bagsFull && !lowDurability)
+            {
+                logger.Warn("hunt.maintenance.no_bag_service");
+                ResetHearthstone();
+                return false;
+            }
             if (!bagsFull && !lowDurability && training is null) return false;
 
             var lessonOnly = training is { HasKnife: true, Learned: false } && !bagsFull && !lowDurability;
@@ -277,6 +295,7 @@ internal sealed partial class HuntController
                 Auctioneer = !lessonOnly && !repairOnly && auction is { IsValid: true, CanAuction: true, Position: not null } auctioneer &&
                     auctioneer.MapId == frame.Position.MapId ? auctioneer : null
             };
+            _hearthstoneWork = null;
             SaveWorkflow();
             PauseLoot();
             ResetEngagement();
@@ -464,13 +483,21 @@ internal sealed partial class HuntController
                 if (after is null || after.Session != frame.Session)
                 {
                     trip.RetryAt = _clock.GetUtcNow() + MerchantRetry;
+                    if (_hearthstoneResume is not null)
+                    {
+                        SetState(HuntState.MaintenanceBlocked);
+                        return true;
+                    }
                     if (++trip.VerifyAttempts >= SupplyVerifyLimit)
                         DeferUnresolvedSupplies(trip, trip.LowDurability);
                     return trip.LowDurability || _waitingForCriticalSupplies;
                 }
                 var needsAuction = !maintenance.CurrentAuctionRules(settings.Maintenance.BagFilter).AllAuction ||
-                    trip.BagsFull && after.BagsFull;
-                var visitAuction = needsAuction && !after.NeedsRepair && !trip.StoppedEarly && await CheckAuctionAsync().ConfigureAwait(false);
+                    trip.BagsFull && (after.BagsFull || _hearthstoneResume is not null);
+                var decision = needsAuction && !after.NeedsRepair && !trip.StoppedEarly
+                    ? await CheckAuctionAsync().ConfigureAwait(false) : false;
+                if (decision is null) return true;
+                var visitAuction = decision.Value;
                 if (!after.NeedsRepair && !visitAuction) trip.Auctioneer = null;
                 // Items reserved for the auctioneer can still occupy every bag slot after a confirmed sale.
                 trip.LowDurability = after.NeedsRepair;
@@ -499,7 +526,9 @@ internal sealed partial class HuntController
                 break;
             case MaintenancePhase.AuctionTravel:
                 // Restored trips and retries must recheck the current bag before moving.
-                if (!trip.AuctionChecked && !await CheckAuctionAsync().ConfigureAwait(false))
+                var recheck = trip.AuctionChecked ? true : await CheckAuctionAsync().ConfigureAwait(false);
+                if (recheck is null) return true;
+                if (!recheck.Value)
                 {
                     FinishTaxiLeg("maintenance");
                     trip.Auctioneer = null;
@@ -658,7 +687,7 @@ internal sealed partial class HuntController
         }
         return true;
 
-        async Task<bool> CheckAuctionAsync()
+        async Task<bool?> CheckAuctionAsync()
         {
             var configured = CityRoute.Resolve(settings.Maintenance).AuctionNpc;
             if (configured is not { IsValid: true, CanAuction: true, Position: not null } ||
@@ -669,8 +698,15 @@ internal sealed partial class HuntController
             }
             // Listing inventory can require four 12-second reads including retries.
             _stepDeadline?.CancelAfter(TimeSpan.FromMinutes(1));
-            trip.AuctionChecked = await AuctionDeparture.CanVisitAsync(maintenance, frame.Session,
+            var result = await AuctionDeparture.CheckAsync(maintenance, frame.Session,
                 settings.Maintenance.BagFilter, logger, token).ConfigureAwait(false);
+            if (result is null && trip.BagsFull && (_hearthstoneResume is not null || trip.City is not null))
+            {
+                trip.RetryAt = _clock.GetUtcNow() + MerchantRetry;
+                SetState(HuntState.MaintenanceBlocked);
+                return null;
+            }
+            trip.AuctionChecked = result == true;
             return trip.AuctionChecked;
         }
 
@@ -821,7 +857,8 @@ internal sealed partial class HuntController
             trip.RetryAt = _clock.GetUtcNow() + SupplyCheckInterval;
             return true;
         }
-        if (trip.City is not null && trip.Phase is MaintenancePhase.Return or MaintenancePhase.CityBuff)
+        if (trip.City is not null && (trip.Phase is MaintenancePhase.Return or MaintenancePhase.CityBuff ||
+            _hearthstoneResume is not null && trip.Phase == MaintenancePhase.Travel))
         {
             trip.RouteFailures = 0;
             trip.Progress = null;

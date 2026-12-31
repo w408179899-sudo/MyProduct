@@ -24,6 +24,7 @@ internal sealed partial class DmaHuntSession
         var scan = budget.Token;
         string? openedBags = null;
         var sent = false;
+        var skipped = false;
         BagItem? discard = null;
         int? automaticLevel = null;
         try
@@ -37,6 +38,7 @@ internal sealed partial class DmaHuntSession
             }
             var (bags, loot) = discard is null ? await PrepareExpansionAsync().ConfigureAwait(false) :
                 (Array.Empty<BagExpansionCandidate>(), Array.Empty<BagExpansionCandidate>());
+            if (skipped) return BagExpansionResult.Skipped;
             if (bags is null || loot is null) return BagExpansionResult.Deferred;
             if (discard is null && bags.Length == 0 && loot.Length == 0) return BagExpansionResult.Finished;
 
@@ -143,7 +145,9 @@ internal sealed partial class DmaHuntSession
 
         async Task<(BagExpansionCandidate[]?, BagExpansionCandidate[]?)> PrepareExpansionAsync()
         {
-            var publication = await snapshots.TryReadBagExpansionPublicationAsync(world.Session, scan).ConfigureAwait(false);
+            var confirming = _pendingBagExpansion is not null || _pendingOpenItem is not null;
+            var publication = await snapshots.TryReadBagExpansionPublicationAsync(world.Session, scan, confirming).ConfigureAwait(false);
+            skipped = publication is null && !confirming;
             if (publication?.Value is not { CanEquip: true } inventory || inventory.Session != world.Session) return (null, null);
             if (_pendingBagExpansion is { } pending)
             {

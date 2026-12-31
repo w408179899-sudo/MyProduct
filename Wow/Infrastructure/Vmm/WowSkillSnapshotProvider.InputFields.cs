@@ -16,6 +16,7 @@ internal sealed partial class WowSkillSnapshotProvider
     private readonly record struct InputFields
     {
         internal bool Complete { get; init; }
+        internal bool OptionalPanelUnavailable { get; init; }
         internal bool SelectKey { get; init; }
         internal bool SkillKey { get; init; }
         internal bool PlayerLevel { get; init; }

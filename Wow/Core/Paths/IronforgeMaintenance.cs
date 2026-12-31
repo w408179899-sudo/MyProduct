@@ -203,4 +203,21 @@ internal static class IronforgeMaintenance
     internal static readonly CityRoute BowRoute = new("Ironforge", Flight, Bow, MailEntry, Mail, Auction,
         [[.. ToShop, .. Upstairs], [.. Downstairs, .. ToMail], ToAuction, ToFlight], [.. FromInn, .. Upstairs])
         { MerchantToFlight = [.. Downstairs, Upstairs[1], Upstairs[0], .. ToShop.Reverse()] };
+
+    private static readonly CleanupNpcBinding Remus = new(8720, "拍卖师雷姆斯", 0)
+        { Position = new(-4963.188m, -904.619m, 505.0881m), SellsGoods = false, CanAuction = true };
+    private static readonly HuntRoutePoint RemusStand = new(-4959.707m, -908.5015m, 503.8369m);
+    private static readonly CityRoute GunRemus = WithRemus(GunRoute);
+    private static readonly CityRoute BowRemus = WithRemus(BowRoute);
+
+    private static CityRoute WithRemus(CityRoute route) =>
+        new(route.Key, Flight, route.Merchant, MailEntry, Mail, Remus,
+            [route.Legs[0].Approach, route.Legs[1].Approach, [.. ToAuction[..^1], RemusStand],
+                [RemusStand, .. ToFlight[1..]]], route.InnToMerchant)
+            { MerchantToFlight = route.MerchantToFlight };
+
+    internal static CityRoute Select(bool bow, CleanupNpcBinding? auction) =>
+        auction is { CanAuction: true, MapId: 0, Position: { } point } && auction.EntryId == Remus.EntryId &&
+        RouteArrival.Auctioneer.Contains(point, Remus.Position!.Value)
+            ? (bow ? BowRemus : GunRemus) : (bow ? BowRoute : GunRoute);
 }

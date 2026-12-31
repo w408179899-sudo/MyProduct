@@ -107,7 +107,9 @@ internal sealed partial class WowRecoveryUi
         var frames = !selection && !map && active.Count != 0
             ? ShortcutFrames.Keys.Where(key => active.Contains(Get(globals, key))).ToArray() : [];
         var other = frames.Length != 0;
-        var bags = !map && !other && (!selection || !managedOpen) && (Visible("ContainerFrameCombinedBags") ||
+        // Ordinary locomotion does not need bag visibility. Selection, pending
+        // trades and confirmation after Escape still use the strict read.
+        var bags = optionalVisibilityFailure is null && !map && !other && (!selection || !managedOpen) && (Visible("ContainerFrameCombinedBags") ||
             Enumerable.Range(1, 13).Any(i => Visible($"ContainerFrame{i}")));
         var blocked = !map && !bags && !other && (managedOpen ||
             (movement ? ShownDialogs(globals).Any(BlocksMovement) : ShownDialogs(globals).Length != 0) ||
@@ -228,15 +230,19 @@ internal sealed partial class WowSkillSnapshotProvider
             await _gate.WaitAsync(token).ConfigureAwait(false);
             try
             {
-                // Use the same visibility-only read as mouse selection, without resolving bag bindings.
                 polls++;
                 // After Escape require strict visibility on the same channel and a newer publication.
                 var boundary = _panelCloseBoundary;
                 var channel = boundary is { } prior
                     ? (prior.Channel == MovementPanels.Name ? MovementPanels : Panels)
                     : (movement ? MovementPanels : Panels);
+                var optional = movement && boundary is null && !HasPendingTrade();
                 var current = CaptureInputPublication(channel, token,
-                    new(AllowOptionalPanelVisibility: movement && boundary is null && !HasPendingTrade(), PanelAction: action), out var fields);
+                    new(AllowOptionalPanelVisibility: optional, PanelAction: action), out var fields);
+                // An optional observation cannot authorize Escape or publish a
+                // fictitious closed panel. Movement still verifies its own pose.
+                if (optional && fields.OptionalPanelUnavailable)
+                    return _session == session && !HasPendingTrade() && CanStartMovement;
                 if (current != null && fields.Complete)
                 {
                     if (current.Value.Session != session) return Failed("session_changed");
@@ -269,6 +275,7 @@ internal sealed partial class WowSkillSnapshotProvider
                 else
                 {
                     incomplete++;
+                    if (optional) return Failed("session_unconfirmed");
                     timeout = boundary is null ? "snapshot_timeout" : "confirmation_timeout";
                 }
             }

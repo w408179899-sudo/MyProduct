@@ -8,6 +8,11 @@ namespace Wow.Application.Hunting;
 internal static class AuctionDeparture
 {
     internal static async Task<bool> CanVisitAsync(IAuctionInventorySession inventory, SkillGameSession session,
+        BagFilterSettings filter, IAppLogger logger, CancellationToken token) =>
+        await CheckAsync(inventory, session, filter, logger, token).ConfigureAwait(false) == true;
+
+    // A missing inventory sample cannot establish that the bag has no candidates.
+    internal static async Task<bool?> CheckAsync(IAuctionInventorySession inventory, SkillGameSession session,
         BagFilterSettings filter, IAppLogger logger, CancellationToken token)
     {
         token.ThrowIfCancellationRequested();
@@ -33,13 +38,13 @@ internal static class AuctionDeparture
             return Skip("inventory_unavailable", error);
         }
 
-        bool Skip(string reason, Exception? error = null)
+        bool? Skip(string reason, Exception? error = null)
         {
             var fields = new Dictionary<string, object?>
                 { ["processId"] = session.ProcessId, ["reason"] = reason, ["detail"] = error?.Message };
             if (error is null) logger.Info("maintenance.auction.skipped", fields);
             else logger.Warn("maintenance.auction.skipped", fields);
-            return false;
+            return reason == "inventory_unavailable" ? null : false;
         }
     }
 }

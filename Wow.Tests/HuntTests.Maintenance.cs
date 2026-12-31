@@ -122,6 +122,77 @@ internal static partial class HuntTests
         Check(service.HearthCalls == 1 && service.Work.Count == 0, "炉石落地后直接去铁炉堡飞行师");
     }
 
+    internal static async Task HearthstoneWorkAsync(bool deferred, bool allAuction = false)
+    {
+        var city = IronforgeMaintenance.GunRoute;
+        var game = MaintenanceGame();
+        var session = Scope with { Map = 0 };
+        var field = new HuntRoutePoint(-5246.53m, -2909.896m, 340.64m);
+        game.World = game.World with { Session = session, PlayerLevel = 11, Position = new(0, field, Now) };
+        game.Monsters = new(session, []);
+        var service = new MaintenanceFake(game)
+        {
+            GunEquipped = true, ExpectedStand = city.Merchant.Position,
+            Supplies = Supplies(0, 2000) with { Session = session }, HearthResult = HearthstoneUseResult.Sent
+        };
+        var cleanup = new BagExpansionFake();
+        cleanup.Run = () => cleanup.FullChecks == 0 || !deferred && cleanup.FullChecks == 1
+            ? BagExpansionResult.Finished : BagExpansionResult.Deferred;
+        var log = new InMemoryAppLogger();
+        var clock = new Clock();
+        var settings = Settings with { HunterEnabled = false, Maintenance = new()
+        {
+            FixedCity = city.Key, UseCityHearthstone = true, BagFilter = new() { Discard = ["破布"], AllAuction = allAuction },
+            AuctionNpc = allAuction ? new(8720, "拍卖师雷姆斯", 0)
+                { CanAuction = true, Position = new(-4963.188m, -904.619m, 505.0881m) } : null
+        } };
+        var folder = Directory.CreateTempSubdirectory();
+        try
+        {
+            var store = new WorkerWorkflowStore(folder.FullName);
+            HuntController Launch() => new(settings, game, log, [], [], clock, new FakeHuntNavigation(),
+                service, cleanup, workflows: store);
+            var bot = Launch();
+            await TickUntilAsync(bot, clock, () => service.HearthCalls == 1);
+            Check(cleanup.FullChecks == 1 && game.Moves.Count == 0, "出发前至多一次满包清理");
+            game.World = game.World with { Position = new(0, new(-4840.62m, -862.73m, 501.91m), Now.AddSeconds(13)) };
+            service.Supplies = Supplies(2, 2000) with { Session = session };
+            service.SupplyTimeout = true;
+            clock.Advance(13000);
+            bot = Launch();
+            await bot.TickAsync(default);
+            Check(log.Entries.Any(e => e.EventName == "hunt.maintenance.hearthstone_confirmed") &&
+                bot.State == HuntState.MaintenanceBlocked && game.Moves.Count == 0, "落地短读等待整备");
+            service.SupplyTimeout = false;
+            bot = Launch();
+            await TickUntilAsync(bot, clock, () => service.Work.Count > 0);
+            Check((allAuction ? service.Work.Single() == MerchantServices.Repair : service.Work.Single().HasFlag(MerchantServices.Sale)) && cleanup.FullChecks == 1 &&
+                service.HearthCalls == 1 && !log.Entries.Any(e => e.EventName == "hunt.free.navigation_failed"),
+                "落地后即使空出格子也要按原计划整备，不再丢弃或重复炉石");
+            service.SupplyTimeout = true;
+            for (var i = 0; i < 5; i++) { clock.Advance(10000); await bot.TickAsync(default); }
+            Check(store.Read<HuntController.Checkpoint>("hunt")?.Trip?.Phase == HuntController.MaintenancePhase.Verify &&
+                service.Work.Count == 1, "整备后复核超时必须留在原阶段，不得重发交易或提前返程");
+            service.SupplyTimeout = false;
+            if (allAuction)
+            {
+                service.AuctionItem = null;
+                await TickUntilAsync(bot, clock, () => service.InventoryReads > 0);
+                Check(bot.State == HuntState.MaintenanceBlocked, "拍卖背包短读不能视为空包");
+                service.AuctionItem = "皮革";
+                service.OnAuction = (_, _, _) => new AuctionListingResult(1, 1, 1) { WindowClosed = true };
+                await TickUntilAsync(bot, clock, () => store.Read<HuntController.Checkpoint>("hunt")?.Trip?.Phase ==
+                    HuntController.MaintenancePhase.AuctionTravel);
+                bot = Launch();
+                await TickUntilAsync(bot, clock, () => service.Events.Contains("auction:8720"));
+            }
+            await TickUntilAsync(bot, clock, () => store.Read<HuntController.Checkpoint>("hunt")?.Trip?.Phase ==
+                HuntController.MaintenancePhase.Return);
+            Check(service.Work.Count == 1, "确认后才返程");
+        }
+        finally { folder.Delete(true); }
+    }
+
     internal static async Task RepairHearthstoneAsync()
     {
         foreach (var scenario in new[] { "cross", "pending", "level", "local" })

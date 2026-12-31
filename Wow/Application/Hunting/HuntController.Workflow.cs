@@ -21,7 +21,8 @@ internal sealed partial class HuntController
         TaxiTravel.Flight? Flight = null, HuntRoutePoint? Home = null, uint HomeMap = 0, bool ReturnAfterFight = false,
         bool FreeStarted = false,
         HuntState? Recovery = null, bool HearthstoneTried = false,
-        RoutePosition? HearthstoneResume = null, HearthstoneAttempt? Hearthstone = null, int AreaIndex = 0, HuntArea? Area = null, bool FromStartingPosition = false);
+        RoutePosition? HearthstoneResume = null, HearthstoneAttempt? Hearthstone = null, int AreaIndex = 0, HuntArea? Area = null,
+        bool FromStartingPosition = false, HearthstoneWork? PendingMaintenance = null);
 
     private Checkpoint? _saved;
     private bool _restored;
@@ -52,7 +53,7 @@ internal sealed partial class HuntController
             trip.City?.Key == "Stormwind", trip.AtReturnStation, trip.City?.Key, trip.ReturnStation, trip.ReturnTaxi);
         var state = new Checkpoint(scope.Player, scope.Map, settings.Mode, snapshot, _pointTaxi?.Snapshot, _home,
             _homeMap, _returnAfterFight, _freeStarted, _recoveryState,
-            _hearthstoneTried, _hearthstoneResume, _hearthstoneAttempt, _areaIndex, _area, UseStartingPosition);
+            _hearthstoneTried, _hearthstoneResume, _hearthstoneAttempt, _areaIndex, _area, UseStartingPosition, _hearthstoneWork);
         if (_saved == state) return;
         workflows.Save("hunt", state);
         _saved = state;
@@ -103,6 +104,9 @@ internal sealed partial class HuntController
         _hearthstoneTried = saved.HearthstoneTried;
         _hearthstoneResume = saved.HearthstoneResume;
         _hearthstoneAttempt = saved.Hearthstone;
+        if (settings.Maintenance.Enabled && saved.Trip is null && saved.PendingMaintenance is { } pending &&
+            pending.FixedCity == settings.Maintenance.City?.Key)
+            _hearthstoneWork = pending;
         // Continue observing submitted flights and hearthstones, but don't resume disabled service stops.
         if (settings.Maintenance.Enabled && saved.Trip is { } t &&
             (t.Phase != MaintenancePhase.CityBuff || settings.Maintenance.CityBuffEnabled &&
@@ -119,7 +123,7 @@ internal sealed partial class HuntController
             _maintenanceTrip = new(t.Resume, t.Stops, t.BagsFull, t.LowDurability, t.RefillArrows)
             {
                 Auctioneer = t.Auctioneer, Phase = phase, StopIndex = t.StopIndex, Waypoint = t.Waypoint,
-                City = CityRoute.Find(t.FixedCity ?? (t.Stormwind ? "Stormwind" : null), t.Stops.FirstOrDefault()?.Npc.EntryId),
+                City = CityRoute.Find(t.FixedCity ?? (t.Stormwind ? "Stormwind" : null), t.Stops.FirstOrDefault()?.Npc.EntryId, t.Auctioneer),
                 AtReturnStation = t.AtReturnStation, ReturnStation = t.ReturnStation, ReturnTaxi = t.ReturnTaxi,
                 MailboxVisited = t.MailboxVisited, UsedTaxi = t.UsedTaxi, RetryingArrows = t.RetryingArrows,
                 ArrowStockLimitReached = t.ArrowStockLimitReached, RepairUnavailable = t.RepairUnavailable,

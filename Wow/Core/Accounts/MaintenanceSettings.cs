@@ -18,7 +18,7 @@ internal sealed record MaintenanceSettings
     internal const int MaxCityBuffMinutes = 9999;
     public bool CityBuffEnabled { get; init; }
     public int CityBuffMinutes { get; init; } = 60;
-    internal CityRoute? City => CityRoute.Find(FixedCity, CleanupNpc?.EntryId);
+    internal CityRoute? City => CityRoute.Find(FixedCity, CleanupNpc?.EntryId, AuctionNpc);
     public CleanupNpcBinding? CleanupNpc { get; init; }
     public CleanupNpcBinding? RepairNpc { get; init; }
     public CleanupNpcBinding? ArrowNpc { get; init; }

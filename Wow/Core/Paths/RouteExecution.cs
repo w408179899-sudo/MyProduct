@@ -39,6 +39,7 @@ internal sealed record RouteExecutionRequest(HuntRouteSettings Route, decimal Re
     internal Func<long>? ObstacleScan { get; init; }
     internal Func<RoutePosition, CoordinateRoute?>? TakeAvoidance { get; init; }
     internal TimeSpan? PreciseProgressTimeout { get; init; }
+    internal bool RecoverStalledStep { get; init; }
     internal decimal? NavigationReach { get; init; }
     internal Func<int, bool>? IsOrdinaryPlannedCorner { get; init; }
     internal Func<int, decimal?>? CornerReachOverride { get; init; }

@@ -21,12 +21,11 @@ internal sealed record CityRoute(string Key, HuntRoutePoint Flight, CleanupNpcBi
     internal HuntRoutePoint[] MerchantToFlight { get; init; } = paths[0].Reverse().ToArray();
     internal uint MapId => Merchant.MapId;
 
-    internal static CityRoute? Find(string? key, uint? merchantEntry = null) => key switch
+    internal static CityRoute? Find(string? key, uint? merchantEntry = null, CleanupNpcBinding? auction = null) => key switch
     {
         "Stormwind" => StormwindMaintenance.Route,
         "Orgrimmar" => OrgrimmarMaintenance.Route,
-        "Ironforge" => merchantEntry == IronforgeMaintenance.Bow.EntryId
-            ? IronforgeMaintenance.BowRoute : IronforgeMaintenance.GunRoute,
+        "Ironforge" => IronforgeMaintenance.Select(merchantEntry == IronforgeMaintenance.Bow.EntryId, auction),
         _ => null
     };
 
@@ -34,8 +33,7 @@ internal sealed record CityRoute(string Key, HuntRoutePoint Flight, CleanupNpcBi
     {
         var city = settings.City;
         if (city?.Key == "Ironforge" && weapon is not null)
-            city = weapon is { ItemClass: 2, Subclass: 2 or 18 }
-                ? IronforgeMaintenance.BowRoute : IronforgeMaintenance.GunRoute;
+            city = IronforgeMaintenance.Select(weapon is { ItemClass: 2, Subclass: 2 or 18 }, settings.AuctionNpc);
         return city is null ? settings : settings with
         {
             CleanupNpc = city.Merchant, RepairNpc = city.Merchant, ArrowNpc = city.Merchant,

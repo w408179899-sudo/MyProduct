@@ -82,9 +82,11 @@ internal sealed partial class RouteFollower(
             var lastProgress = _clock.GetTimestamp();
             var lastJump = lastProgress;
             long? randomJumpAt = null;
+            HuntRoutePoint[]? local = null;
+            var triedLocal = false;
             while (true)
             {
-                var target = points[index];
+                var target = local?[0] ?? points[index];
                 // A door connects disconnected polygons. Keep the trace up to the entrance
                 // and resume it from the observed position after the precise crossing.
                 var crossing = groundSteering is not null && activeWalk.DoorExits.Contains(index);
@@ -104,7 +106,7 @@ internal sealed partial class RouteFollower(
                 if (correcting && points.Length == 1 && activeWalk.CornerReachOverride?.Invoke(index) is { } correctionReach)
                     reach = Math.Min(reach, (double)correctionReach);
                 var bestDistance = Distance(pose.Position.Point, target);
-                var jumps = randomJump is not null && !activeWalk.JumpWaypoints.Contains(index)
+                var jumps = local is null && randomJump is not null && !activeWalk.JumpWaypoints.Contains(index)
                     ? actions?.StartSegment(bestDistance - reach, token) : null;
                 var lastAdvance = _clock.GetTimestamp();
                 if ((!pursuit && steering is null) || !_forward)
@@ -113,7 +115,6 @@ internal sealed partial class RouteFollower(
                     lastJump = lastProgress = lastAdvance;
                 }
                 var jumpsWithoutProgress = 0;
-                var checkedStop = false;
                 var turnBatches = 0;
                 var turnResets = 0;
                 var movingRetry = false;
@@ -122,7 +123,9 @@ internal sealed partial class RouteFollower(
                 var pausesWithoutProgress = 0;
                 HuntRoutePoint? previousForwardPoint = null;
                 var crossedDuringAdjustment = false;
-                var finalPoint = !loop && index == points.Length - 1;
+                var finalPoint = local is null && !loop && index == points.Length - 1;
+                if (local is not null) reach = .35;
+                var restartLeg = false;
                 if (steering is not null && !finalPoint && !cornerReach.HasValue)
                     reach = Math.Min(.72, reach);
                 var jumpPending = activeWalk.JumpWaypoints.Contains(index);
@@ -191,7 +194,7 @@ internal sealed partial class RouteFollower(
                     // the mapped crossing before handing the next leg to the mesh.
                     if (resumeGround && distance <= reach && !groundSteering!.Connects(activeWalk, current, target))
                         reach = Math.Min(reach, .15);
-                    if (steering is not null && !entrance && !finalPoint && _forward && reach > .42 && distance <= reach &&
+                    if (local is null && steering is not null && !entrance && !finalPoint && _forward && reach > .42 && distance <= reach &&
                         !steering.CanLeaveCorner(activeWalk, current, points[index + 1]))
                         reach = .42;
                     var approachStart = approach && !_forward && steering is not null && !jumpPending &&
@@ -200,7 +203,8 @@ internal sealed partial class RouteFollower(
                         StartCorrection: null, JumpWaypoints.Count: 0 } && _drag.PrecisionTurning &&
                         !_forward && steering is not null && !jumpPending && !retreating &&
                         activeWalk.CornerReachOverride?.Invoke(index) is null;
-                    var motion = steering?.Evaluate(pose, activeWalk, points, index, _forward, reach, approachStart || escapeStart);
+                    var motion = steering?.Evaluate(pose, activeWalk, local ?? points, local is null ? index : 0,
+                        _forward, reach, local is null && (approachStart || escapeStart));
                     var reached = Reached(current, target, distance, reach, checkHeight) ||
                         motion is { Advance: true } ||
                         precise && (crossedDuringAdjustment ||
@@ -228,6 +232,15 @@ internal sealed partial class RouteFollower(
                     if (replacement is not null) break;
                     if (reached)
                     {
+                        if (local is not null)
+                        {
+                            steering!.Stopped();
+                            await StopForwardAsync(token, "local_step").ConfigureAwait(false);
+                            pose = await ConfirmNavigationStopAsync(pose, map, token).ConfigureAwait(false);
+                            local = null;
+                            restartLeg = true;
+                            break;
+                        }
                         if (correcting)
                         {
                             steering?.Stopped();
@@ -311,12 +324,10 @@ internal sealed partial class RouteFollower(
                     if (motion is { Mode: "blocked" })
                         throw new RouteHazardException();
                     // The first missing ground sample can be airborne even without a scripted jump.
-                    // Do not plan a correction from the moving pose. Recheck once per waypoint.
+                    // Do not plan a correction from a moving pose.
                     var jumping = randomJumpAt is { } jumpAt && _clock.GetElapsedTime(jumpAt) < TimeSpan.FromSeconds(1);
-                    if (jumping && motion is { Mode: "brake" or "unconfirmed" } ||
-                        !checkedStop && _forward && motion is { Mode: "unconfirmed" })
+                    if ((jumping || _forward) && motion is { Mode: "brake" or "unconfirmed" })
                     {
-                        checkedStop = true;
                         randomJumpAt = null;
                         steering!.Stopped();
                         await StopForwardAsync(token, jumping ? "jump_landing" : "ground_check").ConfigureAwait(false);
@@ -324,11 +335,14 @@ internal sealed partial class RouteFollower(
                         var landing = await ObserveStopAsync(pose, map, token, TimeSpan.FromSeconds(1)).ConfigureAwait(false);
                         pose = landing.Pose;
                         if (!landing.Settled) throw Blocked("landing_unconfirmed", "未确认落脚位置，已停止移动。", lastAdvance);
-                        if (jumping || Distance(current, pose.Position.Point) > .12 || Math.Abs(current.Z - pose.Position.Point.Z) > .25m)
-                            continue;
+                        if (jumping || motion is { Mode: "brake" } || Distance(current, pose.Position.Point) > .12 ||
+                            Math.Abs(current.Z - pose.Position.Point.Z) > .25m) continue;
                     }
                     if (motion is { Mode: "unconfirmed" })
+                    {
+                        if (TryLocalStep(false)) break;
                         throw Blocked("no_safe_step", UiText.Get("前方未找到连续可通行的地面，已停止移动。"), lastAdvance);
+                    }
                     if (precise)
                     {
                         if (distance <= reach && _clock.GetElapsedTime(lastAdvance) >= StuckTime)
@@ -339,7 +353,10 @@ internal sealed partial class RouteFollower(
                             lastAdvance = _clock.GetTimestamp();
                         }
                         if (_clock.GetElapsedTime(lastAdvance) >= waypointAdvanceTimeout)
+                        {
+                            if (await RecoverStallAsync().ConfigureAwait(false)) break;
                             throw Blocked("waypoint_not_approached", "角色无法继续向航点前进，寻路已停止。", lastAdvance);
+                        }
                         if (distance <= reach)
                         {
                             if (_forward) steering?.Stopped();
@@ -601,6 +618,7 @@ internal sealed partial class RouteFollower(
                         if (_clock.GetElapsedTime(lastProgress, now) >= forwardProgressTimeout &&
                             _clock.GetElapsedTime(lastJump, now) >= forwardProgressTimeout)
                         {
+                            if (precise && await RecoverStallAsync().ConfigureAwait(false)) break;
                             if (precise) throw Blocked("no_forward_progress", "角色停止前进，寻路已停止。", lastProgress);
                             if (jumpsWithoutProgress == 2)
                                 throw Blocked("jump_recovery_exhausted", "跳跃脱困两次后角色仍未前进，路径已停止。", lastProgress);
@@ -662,6 +680,37 @@ internal sealed partial class RouteFollower(
                             await PauseForFeedbackAsync(beforeRead).ConfigureAwait(false);
                         }
                     }
+                }
+
+                bool CanProbe() => steering is not null && !triedLocal && !pursuit && !retreating &&
+                    !correcting && !entrance && !crossing && !jumpPending && !cornerReach.HasValue &&
+                    !activeWalk.EscapeTurn && request.UpdateFlight is null &&
+                    (finalPoint || activeWalk.IsOrdinaryPlannedCorner?.Invoke(index) == true);
+
+                async Task<bool> RecoverStallAsync()
+                {
+                    if (!_forward || !request.RecoverStalledStep || !CanProbe()) return false;
+                    steering!.Stopped();
+                    await StopForwardAsync(token, "local_stall").ConfigureAwait(false);
+                    pose = await ConfirmNavigationStopAsync(pose, map, token).ConfigureAwait(false);
+                    return TryLocalStep(true);
+                }
+
+                bool TryLocalStep(bool stalled)
+                {
+                    if (!CanProbe() || steering!.LocalStep(activeWalk, pose.Position.Point, target, stalled) is not { } step)
+                        return false;
+                    token.ThrowIfCancellationRequested();
+                    detour?.Invalidate();
+                    local = [step];
+                    triedLocal = true;
+                    restartLeg = true;
+                    logger?.Info("route.smooth.local_step", new Dictionary<string, object?>
+                    {
+                        ["waypoint"] = index + 1, ["stalled"] = stalled,
+                        ["x"] = step.X, ["y"] = step.Y, ["z"] = step.Z
+                    });
+                    return true;
                 }
 
                 async Task ResetWalkTurnAsync(string reason, int limit)
@@ -728,6 +777,9 @@ internal sealed partial class RouteFollower(
                     };
                 }
 
+                if (restartLeg) continue;
+                local = null;
+                triedLocal = false;
                 if (continuedFlight) continue;
                 if (replacement is not null)
                 {

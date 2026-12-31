@@ -25,7 +25,7 @@ internal sealed record BagExpansionAttempt(BagExpansionInventory Before, BagExpa
         now.Candidates.All(bag => bag.Id != Candidate.Id);
 }
 
-internal enum BagExpansionResult { Finished, Deferred, Sent }
+internal enum BagExpansionResult { Finished, Deferred, Sent, Skipped }
 
 internal interface IHuntBagExpansionSession
 {

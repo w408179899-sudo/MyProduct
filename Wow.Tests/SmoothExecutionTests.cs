@@ -152,6 +152,99 @@ internal static class SmoothExecutionTests
                 Math.Abs(starts[^1] - 16) <= .15m, $"仅在门口及未确认的室内段重新起步，实际位置 {string.Join(",", starts)}");
     }
 
+    internal static void LocalProbe()
+    {
+        var goal = new HuntRoutePoint(7, 0, 0);
+        var walk = new CoordinateRoute(1, default, [goal], 7).ToWalkRequest();
+        // Only a backward diagonal has an open exit. Neither a disconnected
+        // second leg nor a projection onto another deck can count as a route.
+        foreach (var mode in new[] { "open", "gap", "floor", "hazard", "first" })
+        {
+            GroundSample? Trace(HuntRoutePoint a, HuntRoutePoint b)
+            {
+                if (a == default)
+                    return b.X < 0 && b.Y > 0 && (mode != "first" || RouteFollower.Distance(a, b) > 1)
+                        ? new(b, 1) : null;
+                return mode == "gap" ? null : new(mode == "floor" ? b with { Z = 4 } : b, 1);
+            }
+            var obstacles = mode == "hazard" ? HuntMonsterObstacles.Empty.WithTerrainExclusion(new(5, 0, 0)) :
+                HuntMonsterObstacles.Empty;
+            var steering = new SmoothSteering(new(() => Trace, obstacles), null);
+            var step = steering.LocalStep(walk, default, goal, false);
+            Check(mode == "open" ? step is { X: < 0, Y: > 0 } : step is null, $"全周探照错误 {mode}");
+        }
+    }
+
+    internal static async Task LocalWalkAsync()
+    {
+        foreach (var scenario in new[] { "start", "corner", "moving", "stalled" })
+        {
+            var stalled = scenario == "stalled";
+            var input = new SimulatedInput(0, 10) { YawDegreesPerCount = 1 / 4.45 };
+            var goal = new HuntRoutePoint(8, 0, 0);
+            var position = default(HuntRoutePoint);
+            var log = new InMemoryAppLogger();
+            var ground = OpenFloor with { Open = () => (a, b) =>
+                !stalled && b != a && (scenario == "moving" ? a.X >= 1 && a.Y == 0 : a == default) &&
+                Math.Abs(b.Y) < .15m ? null : new(b, 2) };
+            var plan = new CoordinateRoute(1, default, scenario == "corner" ? [default, goal] : [goal], 8)
+                { SmoothGround = ground };
+            var walk = plan.ToWalkRequest() with { ReachDistance = .5m, RecoverStalledStep = true,
+                PreciseProgressTimeout = TimeSpan.FromMilliseconds(500) };
+            var options = new RouteDragOptions(PathPollMs: 5, YawPixelsPerDegree: 4.45) { PrecisionTurning = true };
+            using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(6));
+            await new RouteFollower(_ =>
+            {
+                if (input.Walking && (!stalled || input.Starts > 1))
+                {
+                    var angle = input.Yaw * Math.PI / 180;
+                    position = new(position.X + .24m * (decimal)Math.Cos(angle), position.Y + .24m * (decimal)Math.Sin(angle), 0);
+                }
+                var now = DateTimeOffset.UtcNow;
+                return Task.FromResult(new RouteFollowPose(new(1, position, now), new(input.Yaw, input.Pitch, now), false));
+            }, input, dragOptions: options, logger: log).ExecuteAsync(walk, deadline.Token);
+            Check(log.Entries.Count(e => e.EventName == "route.smooth.local_step") == 1 &&
+                RouteFollower.Distance(position, goal) <= .5 && !input.Walking && !input.Right,
+                $"{scenario} 绕行后必须回到原终点并释放输入。");
+        }
+    }
+
+    internal static void NarrowEntrance()
+    {
+        var start = new HuntRoutePoint(-5638.528m, -2531.031m, 376.9727m);
+        var entry = new HuntRoutePoint(-5638.666m, -2531.166m, 377.1199m);
+        var exit = new HuntRoutePoint(-5642.333m, -2535.333m, 375.8754m);
+        var ground = new SmoothGround(() => Trace, HuntMonsterObstacles.Empty);
+        var route = new CoordinateRoute(0, start, [entry, exit], 6) { SmoothGround = ground };
+        var walk = route.ToWalkRequest(2.75m);
+        var pose = new RouteFollowPose(new(0, start, DateTimeOffset.UnixEpoch),
+            new(226.5943, 10, DateTimeOffset.UnixEpoch), false);
+        var steering = new SmoothSteering(ground, null);
+        var points = route.Waypoints.ToArray();
+        Check(steering.Evaluate(pose, walk, points, 1, false, .72).Mode == "unconfirmed",
+            "不能从贴边站位直接切向出口。");
+        steering.Center(start, points, walk);
+        Check(points[0] != entry && points[1] == exit && steering.Connects(walk, start, points[0]) &&
+            steering.Connects(walk, points[0], exit) &&
+            steering.Evaluate(pose, walk, points, 0, false, .72).Mode == "start",
+            "重算后应能经过窄入口接回出口。");
+        var blocked = new SmoothSteering(ground with { Open = () => (a, b) =>
+            b == exit ? null : Trace(a, b) }, null);
+        points = route.Waypoints.ToArray();
+        blocked.Center(start, points, walk);
+        Check(points[0] == entry, "出口断开时不得只验证第一段。");
+
+        // Model the narrow strip around the 213.75-degree sample on map 0.
+        GroundSample? Trace(HuntRoutePoint from, HuntRoutePoint to)
+        {
+            if (from != start || to == entry) return new(to, 0);
+            var dx = to.X - start.X;
+            var dy = to.Y - start.Y;
+            if (dx >= 0 || Math.Abs(dy - .697m * dx) > .08m) return null;
+            return new(to with { Z = 377.2243m }, .739);
+        }
+    }
+
     internal static void RecheckEntrance(bool guard)
     {
         // The character stopped .136 yd short of a corner. The exit 63 yd

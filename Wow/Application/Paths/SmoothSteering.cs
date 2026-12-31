@@ -43,6 +43,53 @@ internal sealed class SmoothSteering(SmoothGround ground, IAppLogger? logger, bo
         return Connects(walk, hit.End, next) ? hit.End : null;
     }
 
+    // Run only at rest. The moving fan must first brake if the turn cannot
+    // be driven safely. Never substitute a different waypoint or floor.
+    internal HuntRoutePoint? LocalStep(RouteExecutionRequest walk, HuntRoutePoint from, HuntRoutePoint target, bool stalled)
+    {
+        var obstacles = walk.MovementObstacles?.Invoke() ?? ground.Obstacles;
+        var distance = Distance(from, target);
+        var heading = Math.Atan2((double)(target.Y - from.Y), (double)(target.X - from.X)) * 180 / Math.PI;
+        var exit = Along(from, target, 10);
+        HuntRoutePoint? best = null;
+        var score = double.NegativeInfinity;
+        ReadOnlySpan<int> angles = [6, 12, 18, 24, 30, 38, 46, 55, 65, 75, 90, 105, 120, 135, 150, 165, 180];
+        ReadOnlySpan<double> radii = [1.8, 1.2, 3.0];
+        foreach (var angle in angles)
+        {
+            if (stalled && angle < 55) continue;
+            if (angle == 90 && best.HasValue) break;
+            for (var side = 1; side >= -1; side -= 2)
+            {
+                if (angle == 180 && side < 0) continue;
+                foreach (var radius in radii)
+                {
+                    var sample = Offset(from, heading + side * angle, radius);
+                    if (Probe(from, sample) is not { Clearance: >= .35 } hit ||
+                        Math.Abs(hit.End.Z - from.Z) > 1.25m ||
+                        Probe(from, FirstStep(from, hit.End)) is null ||
+                        !Rejoins(Probe(hit.End, exit), exit) ||
+                        Probe(hit.End, FirstStep(hit.End, target)) is null) continue;
+                    var extra = radius + Distance(hit.End, target) - distance;
+                    var value = Math.Min(1.5, hit.Clearance) - extra * .45 - angle * .008;
+                    if (value <= score) continue;
+                    best = hit.End;
+                    score = value;
+                }
+            }
+        }
+        return best;
+
+        GroundSample? Probe(HuntRoutePoint a, HuntRoutePoint b)
+        {
+            _queries++;
+            return _trace(a, b) is { } hit && !obstacles.Blocks(a, hit.End) ? hit : null;
+        }
+    }
+
+    private static bool Rejoins(GroundSample? link, HuntRoutePoint exit) =>
+        link is { } hit && Math.Abs(hit.End.Z - exit.Z) <= .75m;
+
     internal bool CanLeaveCorner(RouteExecutionRequest walk, HuntRoutePoint from, HuntRoutePoint next)
     {
         if (!Connects(walk, from, Along(from, next, 2))) return false;
@@ -102,9 +149,13 @@ internal sealed class SmoothSteering(SmoothGround ground, IAppLogger? logger, bo
             if (original >= 1.2) return false;
             var oldLength = Distance(a, vertex) + Distance(vertex, b);
             var best = .35;
-            for (int j = 0; j < 16; j++)
+            // A narrow entrance can fall between two spokes. Keep the usual
+            // choice when possible and only refine a stranded first corner.
+            for (int j = 0; j < 32; j++)
             {
-                var sample = Offset(vertex, j * 22.5, 1.65);
+                if (j == 16 && (points[i] != vertex || i != 0 || Distance(start, vertex) > .2 ||
+                    _trace(start, FirstStep(start, b)) is not null)) break;
+                var sample = Offset(vertex, (j % 16) * 22.5 + (j >= 16 ? 11.25 : 0), 1.65);
                 // Shortening a bend can move a well-centred vertex toward the inner edge.
                 // Require real clearance gain before comparing path lengths.
                 if (_trace(a, sample) is not { Clearance: > .55 } incoming || incoming.Clearance < original + .08 ||
@@ -209,7 +260,7 @@ internal sealed class SmoothSteering(SmoothGround ground, IAppLogger? logger, bo
                 return new(false, yaw, "blocked", 0);
             if (!walking)
             {
-                if (Trace(current, Along(current, target, Math.Min(.8, distance * .6))) is null)
+                if (Trace(current, FirstStep(current, target)) is null)
                     return new(false, yaw, dynamicBlock ? "blocked" : "unconfirmed", 0);
                 // A stationary turn does not need the clearance of a moving arc.
                 // Re-evaluate the published heading and surface after each batch,
@@ -257,7 +308,7 @@ internal sealed class SmoothSteering(SmoothGround ground, IAppLogger? logger, bo
                 {
                     var candidate = Offset(current, pose.Camera.Yaw + yaw + offset, advance);
                     if (Trace(current, candidate) is not { Clearance: > .3 } hit ||
-                        Trace(hit.End, reconnect) is null || !CanTurn(hit.End, out var clearance)) continue;
+                        !Rejoins(Trace(hit.End, reconnect), reconnect) || !CanTurn(hit.End, out var clearance)) continue;
                     var score = Math.Min(1.5, clearance) - Math.Abs(offset) * .04 + (Math.Sign(offset) == _side ? .8 : 0);
                     if (score <= best) continue;
                     best = score;
@@ -280,7 +331,7 @@ internal sealed class SmoothSteering(SmoothGround ground, IAppLogger? logger, bo
                     var direction = yaw + offset;
                     if (Math.Abs(direction) > 14 || distance < 2) continue;
                     var p = Offset(current, pose.Camera.Yaw + direction, 1.8);
-                    if (Trace(current, p) is { Clearance: > .2 } point && Trace(point.End, exit) is not null)
+                    if (Trace(current, p) is { Clearance: > .2 } point && Rejoins(Trace(point.End, exit), exit))
                         return new(false, direction, "edge", point.Clearance);
                 }
                 return new(false, yaw, "unconfirmed", 0);
@@ -345,6 +396,9 @@ internal sealed class SmoothSteering(SmoothGround ground, IAppLogger? logger, bo
         var radians = degrees * Math.PI / 180;
         return new(p.X + (decimal)(Math.Cos(radians) * distance), p.Y + (decimal)(Math.Sin(radians) * distance), p.Z);
     }
+
+    private static HuntRoutePoint FirstStep(HuntRoutePoint from, HuntRoutePoint to) =>
+        Along(from, to, Math.Min(.8, Distance(from, to) * .6));
 
     private static HuntRoutePoint Along(HuntRoutePoint from, HuntRoutePoint to, double distance)
     {

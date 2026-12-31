@@ -30,15 +30,25 @@ internal sealed partial class WowSkillSnapshotProvider
         bool includePrices = false, bool continueBatch = false)
     {
         var channel = includePrices ? PricedDiscardList : DiscardList;
-        WowSnapshotStamp? boundary;
-        await _gate.WaitAsync(token).ConfigureAwait(false);
+        return (await TryOptionalBagScanAsync(channel, session, token, continueBatch).ConfigureAwait(false))?.Value.Items;
+    }
+
+    // Candidate discovery can wait for another tick. Never queue behind another
+    // device operation, reuse an earlier candidate list or poll a missing page.
+    private async Task<PublishedWowSnapshot<T>?> TryOptionalBagScanAsync<T>(Channel<T> channel,
+        SkillGameSession session, CancellationToken token, bool continueBatch = false) where T : class
+    {
+        if (!await _gate.WaitAsync(0, token).ConfigureAwait(false)) return null;
         try
         {
             if (continueBatch && (_session != session || !CanHandleBag(session, token))) return null;
-            boundary = _session == session ? PublicationBoundary(channel, default) : null;
+            var before = _publicationVersion;
+            var current = CapturePublication(channel, token, requireComplete: true);
+            token.ThrowIfCancellationRequested();
+            return _session == session && current is not null && current.Stamp.Version > before &&
+                current.Stamp.Generation == _publicationGeneration ? current : null;
         }
         finally { _gate.Release(); }
-        return (await TryScanInventoryAsync(channel, session, token, boundary).ConfigureAwait(false))?.Value.Items;
     }
 
     private bool CanHandleBag(SkillGameSession session, CancellationToken token) =>

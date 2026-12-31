@@ -79,6 +79,20 @@ internal sealed class WowActionBindings(WowSkillMemory memory)
         }
         if (keys.Count == 0 && !complete && !pet && mainPage > 0)
         {
+            // A missed scan bucket can become readable before the next full scan.
+            // The slot only chooses a probe. Require the effective command, including
+            // any override, and never mark the rest of the table complete.
+            if (slot > 0 && (slot - 1) / 12 + 1 == mainPage)
+            {
+                var index = (slot - 1) % 12;
+                var candidate = "1234567890-="[index].ToString();
+                foreach (var command in ButtonCommands(slot, mainPage, false))
+                {
+                    token.ThrowIfCancellationRequested();
+                    if (!ConfirmKeys(command, [candidate]) || keys.Count != 0) break;
+                }
+                if (keys.Count != 0) return (keys.ToImmutable(), false);
+            }
             foreach (var (command, frame) in Buttons(slot, mainPage, pet))
             {
                 token.ThrowIfCancellationRequested();
@@ -188,7 +202,7 @@ internal sealed class WowActionBindings(WowSkillMemory memory)
             {
                 var size = WowSkillMemory.BoundedCount(ReadUInt64LittleEndian(node.AsSpan(0x50)), 64);
                 if (size == 0) return [];
-                var data = memory.Read(WowSkillMemory.Pointer(node.AsSpan(0x48)), size * 0x38);
+                var data = memory.Read(WowSkillMemory.Pointer(node.AsSpan(0x48)), (size - 1) * 0x38 + sizeof(ulong));
                 return Enumerable.Range(0, size)
                     .Select(i => memory.String(WowSkillMemory.Pointer(data.AsSpan(i * 0x38)), 128)).ToArray();
             }
@@ -357,10 +371,10 @@ internal sealed class WowActionBindings(WowSkillMemory memory)
 
     private (ulong Rows, int Count) ReverseTable(uint? rva = null)
     {
-        var header = memory.Relative(rva ?? memory.Layout.CommandByKey, 0x50);
-        var count = WowSkillMemory.BoundedCount(ReadUInt32LittleEndian(header.AsSpan(0x48)), 8192);
+        var header = memory.Relative((rva ?? memory.Layout.CommandByKey) + 0x30, 0x1C);
+        var count = WowSkillMemory.BoundedCount(ReadUInt32LittleEndian(header.AsSpan(0x18)), 8192);
         WowSkillMemory.Require(count != 0, "实际按键表尚未初始化。");
-        return (WowSkillMemory.Pointer(header.AsSpan(0x30)), count);
+        return (WowSkillMemory.Pointer(header), count);
     }
 
     private IEnumerable<byte[]> ReverseNodes(ulong pointer, int link, int minimumSize = 0x48)
