@@ -115,19 +115,33 @@ internal static class KmBoxColdResetTests
         var periods = Enumerable.Range(0, 10000).Select(_ => Wow.Infrastructure.Vmm.DmaMerchantSale.PurchasePeriodMs(rng)).ToArray();
         Require(periods.All(x => x is >= 16 and <= 30) && periods.Average() is > 22.8 and < 23.2 &&
             periods.Distinct().Count() >= 12, "bounded normal key repeat");
+        foreach (var target in new[] { 10, 50, 200 })
+        {
+            var samples = Enumerable.Range(0, 5000).Select(_ =>
+                Wow.Infrastructure.Vmm.DmaMerchantSale.PurchasePeriodMs(rng, target)).ToArray();
+            Require(samples.All(x => x >= 7 && Math.Abs(x - target) <= 7) &&
+                Math.Abs(samples.Average() - target) < .25, "adjustable repeat interval");
+        }
         foreach (var key in new[] { "D2", "Ctrl+D1" })
         {
             await using var peer = new LoopbackPeer();
             using var input = CreateInput(peer, repeat: true);
             using var stop = new CancellationTokenSource(TimeSpan.FromSeconds(3));
             var releases = 0;
+            var progress = new Wow.Core.Accounts.AuctionScanProgress(new Progress<string>());
+            var changed = new System.Diagnostics.Stopwatch();
             peer.ShouldReply = command =>
             {
-                if (command == KeyboardAll && !peer.KeyboardHeld && ++releases == 20) stop.Cancel();
+                if (command != KeyboardAll || peer.KeyboardHeld) return true;
+                if (++releases == 10 && key == "Ctrl+D1")
+                {
+                    progress.LiveIntervalMs = 60;
+                    changed.Start();
+                }
+                if (releases == 20) stop.Cancel();
                 return true;
             };
             var clock = System.Diagnostics.Stopwatch.StartNew();
-            var progress = new Wow.Core.Accounts.AuctionScanProgress(new Progress<string>());
             try
             {
                 await Wow.Infrastructure.Vmm.DmaMerchantSale.RepeatPurchaseKeyAsync(input, key, progress, stop.Token);
@@ -136,7 +150,12 @@ internal static class KmBoxColdResetTests
             catch (OperationCanceledException) when (stop.IsCancellationRequested) { }
             Require(progress.KeyCount is 19 or 20, "count only completed sends, including sub-second runs");
             Require(releases == 20 && !peer.KeyboardHeld && peer.Packets.All(p => Command(p) != MouseButton), "stop releases purchase hotkey");
-            Console.WriteLine($"Auction key {key} loopback mean {clock.Elapsed.TotalMilliseconds / 20:F1} ms");
+            if (changed.IsRunning)
+            {
+                Require(changed.Elapsed.TotalMilliseconds >= 490, "running repeat must adopt the longer interval");
+                Console.WriteLine($"Auction key {key} after adjustment {changed.Elapsed.TotalMilliseconds / 10:F1} ms");
+            }
+            else Console.WriteLine($"Auction key {key} loopback mean {clock.Elapsed.TotalMilliseconds / 20:F1} ms");
         }
     }
 #endif

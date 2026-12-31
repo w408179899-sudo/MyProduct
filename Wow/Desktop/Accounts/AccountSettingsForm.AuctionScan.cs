@@ -10,6 +10,8 @@ internal sealed partial class AccountSettingsForm
     private readonly RadioButton _scanOneKey = new() { Name = "auctionPlugin", Text = "一键购买", AutoSize = true };
     private readonly Button _scanPickKey = Button("选键", "auctionPickKey");
     private string _scanPurchaseKey = "";
+    private readonly TrackBar _scanInterval = ChaseSlider("auctionKeyInterval", AuctionScanSettings.MinPeriodMs,
+        AuctionScanSettings.MaxPeriodMs, AuctionScanSettings.DefaultPeriodMs);
 
     private void SetScanKey(string key)
     {
@@ -49,6 +51,7 @@ internal sealed partial class AccountSettingsForm
     private void ApplyAuctionScan(AuctionScanSettings rule)
     {
         SetScanKey(rule.PurchaseKey ?? "");
+        _scanInterval.Value = rule.Normalize().PurchaseIntervalMs;
         _scanStandard.Checked = !rule.OneKeyPurchase;
         _scanOneKey.Checked = rule.OneKeyPurchase;
         SetScanMailbox(rule.Mailbox);
@@ -82,6 +85,7 @@ internal sealed partial class AccountSettingsForm
         _scanCategory.Text, _scanSubcategory.Text, _scanTimeout.Value, (int)_scanQuantity.Value, _retryUncharged.Checked, _scanItemId)
         {
             OneKeyPurchase = _scanOneKey.Checked, PurchaseKey = _scanPurchaseKey,
+            PurchaseIntervalMs = _scanInterval.Value,
             HourlyService = _hourlyService.Checked,
             AuctionNpc = _scanNpc, Mailbox = _scanMailbox,
             ReserveCopper = (long)(_reserveGold.Value * 10000 + _reserveSilver.Value * 100 + _reserveCopper.Value)
@@ -327,8 +331,21 @@ internal sealed partial class AccountSettingsForm
         sales.Name = "auctionPluginSales";
         sales.ForeColor = stats.ForeColor = Color.FromArgb(9, 84, 137);
         const string pluginHelp = "只连按所选热键，直到手动停止。商品、单价、每次数量和保留金由游戏插件控制。";
+        AuctionScanProgress? activeRepeat = null;
+        string IntervalText() => $"{_scanInterval.Value} ms（约 {1000d / _scanInterval.Value:F1} 次/秒）";
+        var intervalLabel = Caption(IntervalText());
+        intervalLabel.Name = "auctionIntervalLabel";
+        _scanInterval.AccessibleName = "一键购买连按间隔（毫秒）";
+        _scanInterval.Width = 220;
+        _scanInterval.ValueChanged += (_, _) =>
+        {
+            intervalLabel.Text = IntervalText();
+            if (activeRepeat is not null) activeRepeat.LiveIntervalMs = _scanInterval.Value;
+            MarkDirty();
+        };
         void ShowMode()
         {
+            _scanInterval.Enabled = _scanOneKey.Checked;
             _scanPickKey.Enabled = _scanOneKey.Checked && _auctionRequest is null;
             sales.Visible = _scanOneKey.Checked;
             sales.Text = "按本次开窗和当前商品统计成交，发键次数不等于成交件数。";
@@ -380,7 +397,8 @@ internal sealed partial class AccountSettingsForm
             status.Text = "已解除邮箱绑定";
         };
         var options = SettingsLayout.Section("购买模式",
-            Row(_scanStandard, _scanOneKey, _scanPickKey, Caption("一键购买请选与游戏插件相同的热键。下方交易设置仅用于普通扫货。")),
+            Row(_scanStandard, _scanOneKey, _scanPickKey, Caption("连按间隔"), _scanInterval, intervalLabel,
+                Caption("热键须与插件一致。下方交易设置仅用于普通扫货。")),
             npcRow, mailboxRow,
             Row(Caption("物品全名"), _scanItem, Caption("每轮数量"), _scanQuantity,
                 Caption("最高单价（含）"), _scanGold, Caption("金"), _scanSilver, Caption("银"), _scanCopper, Caption("铜"), addFavorite, _hourlyService),
@@ -475,6 +493,7 @@ internal sealed partial class AccountSettingsForm
                 else
                 {
                     scan = new(progress);
+                    if (rule.OneKeyPurchase) activeRepeat = scan;
                     timer!.Tick += (_, _) => RenderStats();
                     timer.Start();
                     RenderStats();
@@ -486,6 +505,7 @@ internal sealed partial class AccountSettingsForm
             finally
             {
                 timer?.Stop();
+                activeRepeat = null;
                 _auctionRequest = null;
                 if (!IsDisposed)
                 {

@@ -1,6 +1,6 @@
 local ah = C_AuctionHouse
 local panel = CreateFrame("Frame", "LeatherWatchPanel", UIParent, "BackdropTemplate")
-panel:SetSize(410, 536)
+panel:SetSize(410, 570)
 panel:SetFrameStrata("DIALOG")
 panel:SetClampedToScreen(true)
 panel:EnableMouse(true)
@@ -118,6 +118,23 @@ local test = button(14,499,124,"仅查价")
 local buy = button(143,499,253,"一键购买")
 
 local db, selected, phase, order, deadline, deleteUntil
+local waitLabel = label(14,534,154,"","GameFontNormal")
+local waitSlider = place(CreateFrame("Slider",nil,panel),170,534,222,22)
+waitSlider:SetOrientation("HORIZONTAL")
+waitSlider:SetMinMaxValues(0,10)
+waitSlider:SetValueStep(1)
+waitSlider:SetObeyStepOnDrag(true)
+local track = waitSlider:CreateTexture(nil,"BACKGROUND")
+track:SetPoint("CENTER")
+track:SetSize(222,4)
+track:SetColorTexture(.63,.49,.26,1)
+waitSlider:SetThumbTexture("Interface\\Buttons\\UI-SliderBar-Button-Horizontal")
+local function setWait(seconds)
+    seconds = math.max(0,math.min(10,math.floor((tonumber(seconds) or 10)+.5)))
+    db.receiptWait = seconds
+    waitLabel:SetText(seconds==0 and "回执  0 秒（不等）" or "回执最多等 "..seconds.." 秒")
+end
+waitSlider:SetScript("OnValueChanged",function(_,value) if db then setWait(value) end end)
 local capturing,pressed,combo,installed,windowInstalled
 local shortcut=CreateFrame("Button","LeatherWatchBuyKey",panel)
 shortcut:RegisterForClicks("AnyUp")
@@ -290,17 +307,19 @@ local function publishStats()
         item=selected.id,name=selected.name,requests=t.requests or 0,orders=t.orders or 0,
         quantity=t.quantity or 0,spent=t.spent or 0,failed=t.failed or 0,
         skipped=t.skipped or 0,unknown=t.unknown or 0,
+        unpriced=t.unpriced or 0,unpricedQty=t.unpricedQty or 0,
         pending=phase=="pending" and 1 or 0,
     }
 end
-local function account(result)
-    if not order or order.testing then return end
-    local t = totals[order.id] or {}
-    totals[order.id] = t
+local function account(result,entry)
+    entry = entry or order
+    if not entry or entry.testing then return end
+    local t = totals[entry.id] or {}
+    totals[entry.id] = t
     t[result] = (t[result] or 0) + 1
     if result=="orders" then
-        t.quantity = (t.quantity or 0) + order.qty
-        t.spent = (t.spent or 0) + order.total
+        t.quantity = (t.quantity or 0) + entry.qty
+        t.spent = (t.spent or 0) + entry.total
     end
     publishStats()
 end
@@ -310,8 +329,83 @@ local function state(value,message,seconds,outcome)
     deadline = seconds and GetTime()+seconds
     status:SetText(message)
     for _,widget in ipairs(controls) do widget:SetEnabled(phase=="idle") end
+    waitSlider:EnableMouse(phase=="idle")
     wallet()
     render()
+end
+-- A receipt carries no order id. For identical items and quantities we can
+-- count successes even when the exact price of each success is unknowable.
+local outstanding
+local function joinBatch()
+    if order.joined then return end
+    order.joined=true
+    if not outstanding then
+        outstanding={entry=order,count=0,highest=0,sum=0,unpriced=0}
+    end
+    local b,e=outstanding,outstanding.entry
+    if e.id~=order.id or e.qty~=order.qty then b.mixed=true end
+    if e.total~=order.total then b.differentPrices=true end
+    b.count=b.count+1
+    b.highest=math.max(b.highest,order.total)
+    b.sum=b.sum+order.total
+end
+local function releaseOrder(message)
+    joinBatch()
+    state("idle",message,nil,"unknown")
+end
+local function receipt(success)
+    local b=outstanding
+    if not b then
+        if phase=="pending" and success then
+            state("idle","购买成功  "..order.name.." × "..order.qty,nil,"orders")
+        elseif not success and (phase=="pending" or phase=="request") then
+            state("idle","购买失败",nil,"failed")
+        end
+        return
+    end
+    if phase=="pending" then joinBatch() end
+    b.count=b.count-1
+    local last=b.count==0
+    local finishing=last and phase=="pending"
+    if last then outstanding=nil end
+    if b.mixed then
+        if finishing then state("idle","多笔回执重叠，请核对成交",nil,"unknown") end
+        return
+    end
+    local e=b.entry
+    local t=totals[e.id]
+    -- Old readers treat unpriced successes as unknown, never as a guessed cost.
+    if not finishing then t.unknown=t.unknown-1 end
+    if not b.differentPrices then
+        b.sum=b.sum-e.total
+    elseif not success then
+        b.hasFailure=true
+    end
+    if success and b.differentPrices then
+        b.unpriced=b.unpriced+1
+        t.unknown=t.unknown+1
+        t.unpriced=(t.unpriced or 0)+1
+        t.unpricedQty=(t.unpricedQty or 0)+e.qty
+        if last and not b.hasFailure then
+            -- All remaining quotes succeeded, so their sum is exact.
+            t.unknown=t.unknown-b.unpriced
+            t.unpriced=t.unpriced-b.unpriced
+            t.unpricedQty=t.unpricedQty-b.unpriced*e.qty
+            t.orders=(t.orders or 0)+b.unpriced
+            t.quantity=(t.quantity or 0)+b.unpriced*e.qty
+            t.spent=(t.spent or 0)+b.sum
+        end
+    elseif success then
+        t.orders=(t.orders or 0)+1
+        t.quantity=(t.quantity or 0)+e.qty
+        t.spent=(t.spent or 0)+e.total
+    else
+        t.failed=(t.failed or 0)+1
+    end
+    local message=success and ("购买成功  "..e.name.." × "..e.qty) or "购买失败"
+    if finishing then state("idle",message)
+    elseif phase=="idle" then status:SetText(message) end
+    publishStats()
 end
 local function selectItem(e)
     selected,deleteUntil = e,nil
@@ -460,7 +554,8 @@ local function quote(unit,total)
         cancel("报价未低于限价，已取消","skipped")
         return
     end
-    if GetMoney()-total<order.keep then
+    local reserved = outstanding and outstanding.count*outstanding.highest or 0
+    if GetMoney()-total-reserved<order.keep then
         cancel("购买后余额不足保留金额，已取消","skipped")
         return
     end
@@ -468,7 +563,10 @@ local function quote(unit,total)
     phase="pending"
     publishStats()
     ah.ConfirmCommoditiesPurchase(order.id,order.qty)
-    if phase=="pending" then state("pending","已提交，等待成交结果",10) end
+    if phase=="pending" then
+        if db.receiptWait==0 then releaseOrder("已提交，不等回执")
+        else state("pending","已提交，等待成交结果",db.receiptWait) end
+    end
 end
 local function record(event,action)
     LeatherWatchDiagnostic = {
@@ -482,7 +580,7 @@ panel:SetScript("OnUpdate",function()
     if deleteUntil and GetTime()>=deleteUntil then deleteUntil=nil render() end
     if not deadline or GetTime()<deadline then return end
     if phase=="pending" then
-        state("idle","成交结果未知，请先核对邮箱和余额",nil,"unknown")
+        releaseOrder("成交结果未知，请先核对邮箱和余额")
     elseif phase=="request" then
         record("TIMEOUT","StartCommoditiesPurchase")
         cancel("未收到购买报价，已停止")
@@ -517,6 +615,9 @@ local function open()
     end
     totals = {}
     db = LeatherWatchDB
+    outstanding=nil
+    setWait(db.receiptWait)
+    waitSlider:SetValue(db.receiptWait)
     panel:ClearAllPoints()
     panel:SetPoint("TOPLEFT",AuctionHouseFrame,"TOPRIGHT",8,-4)
     toggle:ClearAllPoints()
@@ -560,9 +661,8 @@ panel:SetScript("OnEvent",function(_,event,first,total)
         end
     elseif phase=="request" and event=="COMMODITY_PRICE_UPDATED" then quote(first,total)
     elseif phase=="request" and event=="COMMODITY_PRICE_UNAVAILABLE" then state("idle","数量不足或报价失效",nil,"failed")
-    elseif (phase=="pending" or phase=="request") and event=="COMMODITY_PURCHASE_FAILED" then state("idle","购买失败",nil,"failed")
-    elseif phase=="pending" and event=="COMMODITY_PURCHASE_SUCCEEDED" then
-        state("idle","购买成功  "..order.name.." × "..order.qty,nil,"orders")
+    elseif event=="COMMODITY_PURCHASE_FAILED" then receipt(false)
+    elseif event=="COMMODITY_PURCHASE_SUCCEEDED" then receipt(true)
     end
 end)
 for _,event in ipairs({

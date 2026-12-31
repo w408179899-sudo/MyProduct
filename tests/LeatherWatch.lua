@@ -1,5 +1,5 @@
 -- Run with Lua 5.1 from the repository root.
-local panel,buttons,fields,rows,labels
+local panel,buttons,fields,rows,labels,slider
 local shortcut,capture,bound,focused,ctrl,combat,toggle,windowBound
 function GetCurrentKeyBoardFocus() return focused end
 function IsControlKeyDown() return ctrl end
@@ -34,12 +34,15 @@ local methods={
     GetText=function(self) return self.text end,
     GetNumber=function(self) return tonumber(self.text) or 0 end,
     SetEnabled=function(self,v) self.enabled=v end,
+    SetValue=function(self,v) self.value=v self:OnValueChanged(v) end,
+    EnableMouse=function(self,v) self.mouse=v end,
     CreateFontString=function() return CreateFrame("Font") end,
     CreateTexture=function() return CreateFrame("Texture") end,
 }
 function CreateFrame(kind,name,parent,template)
     local f=setmetatable({text="",enabled=true},{__index=function(_,k) return methods[k] or noop end})
     if kind=="Frame" then panel=f shortcut=nil end
+    if kind=="Slider" then slider=f end
     if name=="LeatherWatchToggleKey" then toggle=f return f end
     if name=="LeatherWatchBuyKey" then shortcut=f return f end
     if kind=="Button" and shortcut and not template then capture=f return f end
@@ -280,4 +283,77 @@ assert(LeatherWatchStats.pending==1)
 now=now+11
 panel:OnUpdate()
 assert(LeatherWatchStats.pending==0 and LeatherWatchStats.unknown==1 and LeatherWatchStats.quantity==0)
+assert(slider.value==10 and slider.mouse)
+slider:SetValue(1)
+click("一键购买")
+quote(800,800)
+assert(not slider.mouse)
+event("COMMODITY_PURCHASE_SUCCEEDED")
+assert(LeatherWatchStats.pending==1 and LeatherWatchStats.orders==1)
+now=now+.99 panel:OnUpdate()
+assert(LeatherWatchStats.pending==1)
+now=now+.01 panel:OnUpdate()
+assert(LeatherWatchStats.pending==0 and LeatherWatchStats.unknown==1)
+event("COMMODITY_PURCHASE_FAILED")
+assert(LeatherWatchStats.failed==1 and LeatherWatchStats.unknown==0)
+slider:SetValue(0)
+event("AUCTION_HOUSE_CLOSED")
+loadAddon()
+assert(slider.value==0)
+click("我的收藏")
+rows[1]:OnClick()
+local n=confirm
+click("一键购买")
+quote(800,800)
+assert(slider.mouse and LeatherWatchStats.pending==0)
+click("一键购买")
+event("COMMODITY_PURCHASE_SUCCEEDED")
+quote(800,800)
+assert(confirm==n+2 and LeatherWatchStats.orders==1)
+click("一键购买")
+event("COMMODITY_PURCHASE_FAILED")
+quote(800,800)
+assert(confirm==n+3 and LeatherWatchStats.failed==1)
+cash=LeatherWatchDB.keep+1000
+click("一键购买")
+quote(800,800)
+assert(confirm==n+3 and LeatherWatchStats.skipped==1)
+cash=300000
+click("一键购买")
+quote(799,799)
+event("COMMODITY_PURCHASE_SUCCEEDED")
+event("COMMODITY_PURCHASE_FAILED")
+assert(LeatherWatchStats.unknown==1 and LeatherWatchStats.unpriced==1 and LeatherWatchStats.unpricedQty==1)
+assert(LeatherWatchStats.orders==1 and LeatherWatchStats.failed==2)
+slider:SetValue(4)
+click("一键购买")
+quote(799,799)
+event("COMMODITY_PURCHASE_SUCCEEDED")
+assert(slider.mouse and LeatherWatchStats.orders==2)
+slider:SetValue(0)
+click("一键购买")
+quote(800,800)
+click("一键购买")
+quote(799,799)
+event("COMMODITY_PURCHASE_SUCCEEDED")
+event("COMMODITY_PURCHASE_SUCCEEDED")
+assert(LeatherWatchStats.orders==4 and LeatherWatchStats.spent==3198 and LeatherWatchStats.unpriced==1)
+click("一键购买")
+quote(798,798)
+slider:SetValue(2)
+click("一键购买")
+quote(797,797)
+event("COMMODITY_PURCHASE_FAILED")
+assert(LeatherWatchStats.pending==1 and LeatherWatchStats.failed==3)
+event("COMMODITY_PURCHASE_SUCCEEDED")
+assert(LeatherWatchStats.pending==0 and LeatherWatchStats.unpriced==2 and LeatherWatchStats.unknown==2)
+slider:SetValue(0)
+click("一键购买")
+quote(798,798)
+fields[8]:SetText("2")
+click("一键购买")
+quote(797,1594)
+event("COMMODITY_PURCHASE_SUCCEEDED")
+event("COMMODITY_PURCHASE_FAILED")
+assert(LeatherWatchStats.orders==4 and LeatherWatchStats.unpriced==2 and LeatherWatchStats.unknown==4)
 print("LeatherWatch Lua 5.1 OK")
