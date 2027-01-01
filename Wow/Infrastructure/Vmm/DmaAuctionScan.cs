@@ -141,8 +141,8 @@ internal sealed partial class DmaMerchantSale
     {
         while (true)
         {
-            var ms = (int)Math.Round(NaturalMotion.SampleNormal(random, 23, 3));
-            if (ms is >= 16 and <= 30) return ms;
+            var ms = (int)Math.Round(NaturalMotion.SampleNormal(random, 10, 1));
+            if (ms is >= 8 and <= 12) return ms;
         }
     }
 

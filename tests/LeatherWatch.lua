@@ -1,6 +1,6 @@
 -- Run with Lua 5.1 from the repository root.
 local panel,buttons,fields,rows,labels,slider
-local shortcut,capture,bound,focused,ctrl,combat,toggle,windowBound
+local shortcut,capture,bound,focused,ctrl,combat,toggle,windowBound,close
 function GetCurrentKeyBoardFocus() return focused end
 function IsControlKeyDown() return ctrl end
 function IsAltKeyDown() return false end
@@ -22,7 +22,9 @@ function ClearOverrideBindings(owner)
 end
 local now,cash,full,missing,more=0,191440,false,true,0
 local function noop() end
+local reads,updates=0,0
 local methods={
+    RegisterForClicks=function(self,...) self.clicks={...} end,
     IsVisible=function(self) return self.visible==true end,
     Show=function(self) self.visible=true end,
     Hide=function(self) self.visible=false end,
@@ -32,8 +34,8 @@ local methods={
         if rawget(self,"OnTextChanged") then self:OnTextChanged() end
     end,
     GetText=function(self) return self.text end,
-    GetNumber=function(self) return tonumber(self.text) or 0 end,
-    SetEnabled=function(self,v) self.enabled=v end,
+    GetNumber=function(self) reads=reads+1 return tonumber(self.text) or 0 end,
+    SetEnabled=function(self,v) updates=updates+1 self.enabled=v end,
     SetValue=function(self,v) self.value=v self:OnValueChanged(v) end,
     CreateFontString=function() return CreateFrame("Font") end,
     CreateTexture=function() return CreateFrame("Texture") end,
@@ -43,6 +45,7 @@ function CreateFrame(kind,name,parent,template)
     if kind=="Frame" then panel=f shortcut=nil end
     if kind=="Slider" then slider=f end
     if name=="LeatherWatchToggleKey" then toggle=f return f end
+    if template=="UIPanelCloseButton" then assert(parent==panel) close=f return f end
     if name=="LeatherWatchBuyKey" then shortcut=f return f end
     if kind=="Button" and shortcut and not template then capture=f return f end
     if kind=="Button" then table.insert(template and buttons or rows,f) end
@@ -200,6 +203,13 @@ capture:OnKeyDown("F8")
 assert(not bound)
 capture:OnKeyUp("F8")
 assert(bound=="F8" and start==before)
+close:OnClick("LeftButton")
+assert(panel:IsVisible() and bound=="F8")
+local prompted=false
+for _,label in ipairs(labels) do
+    if label.text=="请先绑定呼出键" then prompted=true end
+end
+assert(prompted)
 click("绑定呼出键")
 capture:OnKeyDown("F8")
 capture:OnKeyUp("F8")
@@ -209,6 +219,10 @@ capture:OnKeyDown("F7")
 capture:OnKeyUp("F7")
 assert(bound=="F8" and windowBound=="F7")
 local stats=LeatherWatchStats
+close:OnClick("LeftButton")
+assert(not panel:IsVisible() and not bound and windowBound=="F7" and toggle.text=="呼出采购")
+toggle:OnClick("LeftButton")
+assert(panel:IsVisible() and bound=="F8" and LeatherWatchStats==stats)
 toggle:OnClick("LeftButton")
 assert(not panel:IsVisible() and not bound and windowBound=="F7")
 shortcut:OnClick()
@@ -223,6 +237,9 @@ focused=fields[3]
 toggle:OnClick("LeftButton")
 assert(panel:IsVisible())
 shortcut:OnClick()
+assert(start==before+1)
+quote(900,900)
+before=start
 focused=nil
 click("F8")
 assert(not bound)
@@ -246,6 +263,8 @@ rows[1]:OnClick()
 shortcut:OnClick()
 shortcut:OnClick()
 assert(start==before+1 and item==8170 and qty==1)
+close:OnClick("LeftButton")
+assert(panel:IsVisible() and bound=="CTRL-F9")
 toggle:OnClick("LeftButton")
 assert(panel:IsVisible() and bound=="CTRL-F9")
 quote(900,900)
@@ -257,16 +276,19 @@ assert(bound=="BUTTON4")
 combat=true
 event("PLAYER_REGEN_DISABLED")
 shortcut:OnClick()
+assert(start==before+2)
 event("AUCTION_HOUSE_CLOSED")
 combat=false
 event("PLAYER_REGEN_ENABLED")
-assert(not bound and start==before+1)
+assert(not bound and start==before+2)
 event("AUCTION_HOUSE_SHOW")
 assert(bound=="BUTTON4" and windowBound=="F7")
 for _,b in ipairs(buttons) do
     if b.text=="呼出 F7" then b:OnClick("RightButton") end
 end
 assert(not windowBound and not LeatherWatchDB.windowKey and bound=="BUTTON4")
+close:OnClick("LeftButton")
+assert(panel:IsVisible() and bound=="BUTTON4")
 toggle:OnClick("LeftButton")
 assert(not panel:IsVisible() and toggle:IsVisible())
 toggle:OnClick("LeftButton")
@@ -312,4 +334,82 @@ now=now+9.9 panel:OnUpdate()
 assert(LeatherWatchStats.pending==1)
 now=now+.2 panel:OnUpdate()
 assert(LeatherWatchStats.pending==0 and LeatherWatchStats.unknown==1)
+click("绑定热键")
+capture:OnKeyDown("F8")
+capture:OnKeyUp("F8")
+assert(#shortcut.clicks==1 and shortcut.clicks[1]=="AnyDown")
+for i=#buttons-1,#buttons do
+    assert(#buttons[i].clicks==1 and buttons[i].clicks[1]=="LeftButtonDown")
+end
+local function press() shortcut:OnClick("LeftButton",true) end
+local previousStart,previousConfirm=C_AuctionHouse.StartCommoditiesPurchase,C_AuctionHouse.ConfirmCommoditiesPurchase
+local statsBefore=LeatherWatchStats
+local calls,ui,initial=start,updates,reads
+C_AuctionHouse.StartCommoditiesPurchase=function(...)
+    assert(LeatherWatchStats==statsBefore)
+    previousStart(...)
+end
+press()
+click("一键购买")
+click("仅查价")
+press()
+assert(start==calls+1 and reads==initial)
+local requested=LeatherWatchStats
+C_AuctionHouse.ConfirmCommoditiesPurchase=function(...)
+    assert(LeatherWatchStats==requested)
+    previousConfirm(...)
+end
+quote(800,800)
+click("一键购买")
+press()
+event("COMMODITY_PURCHASE_SUCCEEDED")
+assert(start==calls+1 and updates==ui and reads==initial)
+assert(LeatherWatchStats.orders==statsBefore.orders+1)
+-- An instant quote and receipt must still be counted exactly once.
+C_AuctionHouse.StartCommoditiesPurchase=function(...)
+    previousStart(...)
+    quote(800,800)
+end
+C_AuctionHouse.ConfirmCommoditiesPurchase=function(...)
+    previousConfirm(...)
+    event("COMMODITY_PURCHASE_SUCCEEDED")
+end
+press()
+assert(LeatherWatchStats.orders==statsBefore.orders+2 and LeatherWatchStats.requests==statsBefore.requests+2)
+assert(LeatherWatchStats.pending==0 and updates==ui)
+C_AuctionHouse.StartCommoditiesPurchase=previousStart
+C_AuctionHouse.ConfirmCommoditiesPurchase=previousConfirm
+press()
+fields[8]:SetText("2")
+fields[4]:SetText("00")
+click("保存修改")
+assert(LeatherWatchDB.items[8170].qty==1)
+quote(800,800)
+assert(LeatherWatchStats.pending==1 and qty==1)
+event("COMMODITY_PURCHASE_SUCCEEDED")
+press()
+assert(qty==2)
+quote(800,1600)
+assert(LeatherWatchStats.pending==0 and LeatherWatchStats.skipped==statsBefore.skipped+1)
+click("当前分类")
+local browseReads=0
+C_AuctionHouse.GetBrowseResults=function() browseReads=browseReads+1 return results end
+press()
+event("AUCTION_HOUSE_BROWSE_RESULTS_UPDATED")
+event("AUCTION_HOUSE_BROWSE_RESULTS_ADDED")
+panel:OnUpdate()
+assert(browseReads==0)
+event("COMMODITY_PRICE_UNAVAILABLE")
+panel:OnUpdate()
+assert(browseReads==1)
+click("绑定呼出键")
+capture:OnKeyDown("F7")
+capture:OnKeyUp("F7")
+press()
+quote(799,1598)
+close:OnClick("LeftButton")
+assert(panel:IsVisible() and LeatherWatchStats.pending==1)
+event("COMMODITY_PURCHASE_SUCCEEDED")
+close:OnClick("LeftButton")
+assert(not panel:IsVisible() and windowBound=="F7" and not bound)
 print("LeatherWatch Lua 5.1 OK")

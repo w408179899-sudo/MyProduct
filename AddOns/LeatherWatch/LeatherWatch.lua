@@ -68,7 +68,8 @@ end
 label(14,9,92,"杂货采购","GameFontNormalLarge")
 local windowBind = button(108,7,118,"绑定呼出键")
 windowBind:RegisterForClicks("LeftButtonUp","RightButtonUp")
-local balance = label(230,9,166,"","GameFontHighlight","RIGHT")
+local balance = label(230,9,144,"","GameFontHighlight","RIGHT")
+local close = control("Button","UIPanelCloseButton",375,4,32,32)
 -- The toggle must stay clickable while the purchase panel is hidden.
 local toggle = CreateFrame("Button","LeatherWatchToggleKey",UIParent,"UIPanelButtonTemplate")
 toggle:SetSize(108,26)
@@ -138,7 +139,9 @@ quoteSlider:SetScript("OnValueChanged",function(_,value)
 end)
 local capturing,pressed,combo,installed,windowInstalled
 local shortcut=CreateFrame("Button","LeatherWatchBuyKey",panel)
-shortcut:RegisterForClicks("AnyUp")
+shortcut:RegisterForClicks("AnyDown")
+buy:RegisterForClicks("LeftButtonDown")
+test:RegisterForClicks("LeftButtonDown")
 local capture=CreateFrame("Button",nil,panel)
 capture:SetAllPoints()
 capture:SetFrameStrata("FULLSCREEN_DIALOG")
@@ -174,7 +177,7 @@ local function keyLabel()
     if capturing then return end
     windowBind:SetText(db.windowKey and ("呼出 "..db.windowKey:gsub("BUTTON","鼠标")) or "绑定呼出键")
     bind:SetText(db.hotkey and db.hotkey:gsub("BUTTON","鼠标") or "绑定热键")
-    clear:SetEnabled(phase=="idle" and db.hotkey~=nil)
+    clear:SetEnabled(db.hotkey~=nil)
 end
 local function finishCapture(message)
     capturing,pressed,combo=nil,nil,nil
@@ -242,7 +245,22 @@ local function purchaseLabel()
     local qty=count:GetNumber() or 0
     buy:SetText(selected and ("买入 "..selected.name.." × "..qty) or "一键购买")
 end
-count:SetScript("OnTextChanged",purchaseLabel)
+local cached
+local function invalidate() cached=nil end
+for _,fields in ipairs({limit,reserve}) do
+    for _,field in ipairs(fields) do field:SetScript("OnTextChanged",invalidate) end
+end
+count:SetScript("OnTextChanged",function() invalidate() purchaseLabel() end)
+local function updateButtons()
+    prev:SetEnabled(page>1)
+    nextPage:SetEnabled(page*pageSize<#list)
+    reload:SetEnabled(not starred)
+    remove:SetEnabled(selected~=nil and db.items[selected.id]~=nil)
+    local ready = selected~=nil
+    save:SetEnabled(ready)
+    test:SetEnabled(ready)
+    buy:SetEnabled(ready)
+end
 local function render()
     keyLabel()
     purchaseLabel()
@@ -260,9 +278,7 @@ local function render()
     local n = math.max(1,math.ceil(#list/pageSize))
     page = math.max(1,math.min(page,n))
     pages:SetText(page.." / "..n)
-    local idle = phase == "idle"
-    prev:SetEnabled(idle and page>1)
-    nextPage:SetEnabled(idle and page<n)
+    updateButtons()
     if starred then
         favorites:LockHighlight()
         category:UnlockHighlight()
@@ -272,7 +288,6 @@ local function render()
     end
     local more = not starred and ah.HasFullBrowseResults and not ah.HasFullBrowseResults()
     reload:SetText(more and "加载更多" or "同步列表")
-    reload:SetEnabled(idle and not starred)
     priceHead:SetText(starred and "限价" or "最低价")
     qtyHead:SetText(starred and "每次" or "在售")
     columns:SetText(("商品  ·  %d 项"):format(#list))
@@ -294,8 +309,6 @@ local function render()
     local saved = selected and db.items[selected.id]
     save:SetText(saved and "保存修改" or "加入收藏")
     remove:SetText(deleteUntil and "确认删除" or "删除收藏")
-    remove:SetEnabled(idle and saved~=nil)
-    for _,b in ipairs({save,test,buy}) do b:SetEnabled(idle and selected~=nil) end
 end
 -- A new table per publication lets the reader reject a sample spanning two orders.
 -- Counts are per item and auction visit. A price check is never a purchase.
@@ -315,7 +328,12 @@ local function account(result)
     if not order or order.testing then return end
     local t = totals[order.id] or {}
     totals[order.id] = t
-    t[result] = (t[result] or 0) + 1
+    -- A synchronous reply may arrive before StartCommoditiesPurchase returns.
+    if not order.counted then
+        t.requests = (t.requests or 0) + 1
+        order.counted = true
+    end
+    if result then t[result] = (t[result] or 0) + 1 end
     if result=="orders" then
         t.quantity = (t.quantity or 0) + order.qty
         t.spent = (t.spent or 0) + order.total
@@ -327,11 +345,9 @@ local function state(value,message,seconds,outcome)
     if outcome then account(outcome) end
     deadline = seconds and GetTime()+seconds
     status:SetText(message)
-    for _,widget in ipairs(controls) do widget:SetEnabled(phase=="idle") end
-    wallet()
-    render()
 end
 local function selectItem(e)
+    invalidate()
     selected,deleteUntil = e,nil
     publishStats()
     local saved = e and db.items[e.id]
@@ -366,6 +382,8 @@ local function refresh()
     sync()
 end
 local function switch(showSaved)
+    if phase~="idle" then return end
+    retryAt=nil
     starred,page,deleteUntil = showSaved,1,nil
     filter:SetText("")
     if starred then render() else refresh() end
@@ -373,6 +391,7 @@ end
 category:SetScript("OnClick",function() switch(false) end)
 favorites:SetScript("OnClick",function() switch(true) end)
 reload:SetScript("OnClick",function()
+    if phase~="idle" then return end
     refresh()
     if ah.HasFullBrowseResults and not ah.HasFullBrowseResults()
         and ah.RequestMoreBrowseResults and ah.IsThrottledMessageSystemReady() then
@@ -396,30 +415,36 @@ for _,row in ipairs(rows) do
 end
 
 local function settings()
+    if cached then return cached,cached.keep end
     local cap,keep,qty = amount(limit),amount(reserve),count:GetNumber()
     if not selected then status:SetText("请先选择商品")
     elseif not cap or cap<1 then status:SetText("请输入大于 0 的限价")
     elseif not keep then status:SetText("请检查背包保留金额")
     elseif qty<1 or qty~=math.floor(qty) then status:SetText("数量至少为 1 件")
     else
-        return {id=selected.id,name=selected.name,cap=cap,qty=qty},keep
+        cached = {id=selected.id,name=selected.name,cap=cap,qty=qty,keep=keep}
+        return cached,keep
     end
 end
 saveReserve:SetScript("OnClick",function()
+    if phase~="idle" then return end
     local keep = amount(reserve)
     if not keep then status:SetText("请检查保留金额") return end
     db.keep = keep
     status:SetText("本角色始终保留 "..money(keep))
 end)
 save:SetScript("OnClick",function()
+    if phase~="idle" then return end
     local entry,keep = settings()
     if not entry then return end
-    db.items[entry.id],db.keep,db.last = entry,keep,entry.id
+    db.items[entry.id]={id=entry.id,name=entry.name,cap=entry.cap,qty=entry.qty}
+    db.keep,db.last = keep,entry.id
     deleteUntil = nil
     render()
     status:SetText("已保存收藏和本角色保留金")
 end)
 remove:SetScript("OnClick",function()
+    if phase~="idle" then return end
     if not selected or not db.items[selected.id] then return end
     if not deleteUntil or GetTime()>=deleteUntil then
         deleteUntil=GetTime()+4
@@ -444,14 +469,16 @@ local function request(testing)
         status:SetText("扣除保留金后余额不足")
         return
     end
-    order,deleteUntil = entry,nil
-    order.keep,order.testing = keep,testing
+    -- Edits invalidate the cache for the next click, never the active order.
+    order = entry
+    order.testing,order.counted,order.total = testing,false,nil
     -- Issue the quote directly from the click before changing any widgets.
     local timeout = db.quoteTimeout
     phase,deadline = "request",GetTime()+timeout
-    account("requests")
     ah.StartCommoditiesPurchase(entry.id,entry.qty)
+    if deleteUntil then deleteUntil=nil remove:SetText("删除收藏") end
     if phase=="request" then
+        account()
         quoteLine:SetText(entry.name.." × "..entry.qty)
         state("request",testing and "正在查价，不会成交" or "正在获取购买报价",timeout)
     end
@@ -459,7 +486,7 @@ end
 buy:SetScript("OnClick",function() request(false) end)
 shortcut:SetScript("OnClick",function()
     if phase~="idle" or not installed or capturing or not panel:IsVisible()
-        or not selected or InCombatLockdown() or focus() then return end
+        or not selected then return end
     request(false)
 end)
 test:SetScript("OnClick",function() request(true) end)
@@ -473,21 +500,25 @@ local function quote(unit,total)
         cancel("报价无效或过期")
         return
     end
-    quoteLine:SetText(("%d 件 · 报价 %s / 件 · 合计 %s"):format(order.qty,money(unit),money(total)))
-    if order.testing then cancel("查价结束，未购买") return end
-    if unit>=order.cap or math.ceil(total/order.qty)>=order.cap then
+    local entry=order
+    if order.testing then
+        cancel("查价结束，未购买")
+    elseif unit>=order.cap or math.ceil(total/order.qty)>=order.cap then
         cancel("报价未低于限价，已取消","skipped")
-        return
-    end
-    if GetMoney()-total<order.keep then
+    elseif GetMoney()-total<order.keep then
         cancel("购买后余额不足保留金额，已取消","skipped")
-        return
+    else
+        order.total=total
+        phase="pending"
+        ah.ConfirmCommoditiesPurchase(order.id,order.qty)
+        if phase=="pending" then
+            account()
+            state("pending","已提交，等待成交结果",10)
+        end
     end
-    order.total=total
-    phase="pending"
-    publishStats()
-    ah.ConfirmCommoditiesPurchase(order.id,order.qty)
-    if phase=="pending" then state("pending","已提交，等待成交结果",10) end
+    if order==entry then
+        quoteLine:SetText(("%d 件 · 报价 %s / 件 · 合计 %s"):format(entry.qty,money(unit),money(total)))
+    end
 end
 local function record(event,action)
     LeatherWatchDiagnostic = {
@@ -497,7 +528,7 @@ local function record(event,action)
     }
 end
 panel:SetScript("OnUpdate",function()
-    if retryAt and GetTime()>=retryAt then retries=retries-1 sync() end
+    if retryAt and phase=="idle" and GetTime()>=retryAt then retries=retries-1 sync() end
     if deleteUntil and GetTime()>=deleteUntil then deleteUntil=nil render() end
     if not deadline or GetTime()<deadline then return end
     if phase=="pending" then
@@ -508,8 +539,13 @@ panel:SetScript("OnUpdate",function()
     end
 end)
 
-toggle:SetScript("OnClick",function()
-    if not phase or capturing or InCombatLockdown() or focus() then return end
+local function togglePanel(self)
+    if not phase or capturing then return end
+    if self==close and not db.windowKey then
+        status:SetText("请先绑定呼出键")
+        return
+    end
+    if InCombatLockdown() or (self~=close and focus()) then return end
     if phase~="idle" then
         status:SetText("请等待本次询价或购买结束后再收起")
         return
@@ -525,7 +561,9 @@ toggle:SetScript("OnClick",function()
         render()
     end
     applyBinding()
-end)
+end
+toggle:SetScript("OnClick",togglePanel)
+close:SetScript("OnClick",togglePanel)
 local function open()
     if not LeatherWatchDB then
         local cap = tonumber(LeatherWatchLimit) or 820
@@ -546,6 +584,7 @@ local function open()
     toggle:Show()
     panel:Show()
     setCoins(reserve,db.keep)
+    wallet()
     state("idle","")
     selectItem(db.items[db.last])
     switch(false)
@@ -570,7 +609,9 @@ panel:SetScript("OnEvent",function(_,event,first,total)
     elseif event=="PLAYER_MONEY" then wallet()
     elseif event=="AUCTION_HOUSE_BROWSE_RESULTS_UPDATED" or event=="AUCTION_HOUSE_BROWSE_RESULTS_ADDED" then
         if not starred and event=="AUCTION_HOUSE_BROWSE_RESULTS_UPDATED" then page=1 end
-        refresh()
+        if not starred then
+            if phase=="idle" then refresh() else retries,retryAt=7,GetTime() end
+        end
     elseif (event=="ADDON_ACTION_BLOCKED" or event=="ADDON_ACTION_FORBIDDEN") and first=="LeatherWatch" then
         local action = tostring(total)
         record(event,action)

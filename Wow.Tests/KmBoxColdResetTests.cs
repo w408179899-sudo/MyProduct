@@ -113,8 +113,8 @@ internal static class KmBoxColdResetTests
     {
         var rng = new Random(43);
         var periods = Enumerable.Range(0, 10000).Select(_ => Wow.Infrastructure.Vmm.DmaMerchantSale.PurchasePeriodMs(rng)).ToArray();
-        Require(periods.All(x => x is >= 16 and <= 30) && periods.Average() is > 22.8 and < 23.2 &&
-            periods.Distinct().Count() >= 12, "bounded normal key repeat");
+        Require(periods.All(x => x is >= 8 and <= 12) && periods.Average() is > 9.9 and < 10.1 &&
+            periods.Distinct().Count() == 5, "bounded normal key repeat");
         foreach (var key in new[] { "D2", "Ctrl+D1" })
         {
             await using var peer = new LoopbackPeer();
