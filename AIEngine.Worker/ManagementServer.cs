@@ -19,15 +19,15 @@ internal static class ManagementServer
         }
     }
     public sealed record Source(string Project, string Manifest, string Root, string Index);
-    public static async Task<int> Run(string root, CancellationToken cancel, ResourceBudget budget, Source? source = null)
+    public static async Task<int> Run(string root, CancellationToken cancel, ResourceBudget budget, Source? source, SegmentRegistry segments)
     {
         using var stop = CancellationTokenSource.CreateLinkedTokenSource(cancel);
         using var resources = new TrainingResources(root, budget);
         var scheduler = Task.WhenAll(Enumerable.Range(0, budget.Concurrency).Select(_ => Task.Run(() => Schedule(root, resources, stop.Token))));
-        try { return await Serve(root, stop.Token, source, resources); }
+        try { return await Serve(root, stop.Token, source, resources, segments); }
         finally { stop.Cancel(); try { await scheduler; } catch (OperationCanceledException) { } }
     }
-    static async Task<int> Serve(string root, CancellationToken cancel, Source? source, TrainingResources resources)
+    static async Task<int> Serve(string root, CancellationToken cancel, Source? source, TrainingResources resources, SegmentRegistry segments)
     {
         using var store = new ExperienceStore(root);
         while (!cancel.IsCancellationRequested)
@@ -52,10 +52,13 @@ internal static class ManagementServer
                         "budget" => resources.Sample(),
                         "work" => store.Work(r.Project),
                         "submit" or "pause" or "resume" or "rollback" => store.Command(r),
+                        "segments" => segments.List(r.Project),
+                        "import-segment" => store.ImportSegment(r, segments),
                         "overview" => store.Overview(r.Project),
                         "reports" => store.Reports(r.Project),
                         "day" => store.Day(r.Project, r.Scope == "" ? DateOnly.FromDateTime(DateTime.UtcNow) : DateOnly.ParseExact(r.Scope, "yyyy-MM-dd", System.Globalization.CultureInfo.InvariantCulture), r.Args == "" ? "UTC" : r.Args),
-                        "quarantine" => store.RecentIssues(r.Project),
+                        "quarantine" => store.RecentIssues(r.Project, r.ExpectedRevision),
+                        "trace" => store.Trace(r.Project, r.Session, r.Episode, r.Instance, r.Scope),
                         "replay" => store.Replay(r.Project, r.Session, r.Episode, string.IsNullOrWhiteSpace(r.Instance) ? null : r.Instance),
                         _ => throw new ArgumentException("Unknown management method")
                     };

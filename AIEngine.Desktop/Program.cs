@@ -20,6 +20,8 @@ static class Program
             using var operations = new JobForm("sandbox");
             using var daily = new DayForm("sandbox");
             daily.PerformLayout();
+            using var evidence = new EvidenceForm(new(Guid.NewGuid(), "trace", "sandbox"));
+            evidence.PerformLayout();
             dashboard.PerformLayout();
             operations.PerformLayout();
             using var instance = new InstanceForm("sandbox");
@@ -70,7 +72,7 @@ public sealed class MainForm : Form
         var header = new FlowLayoutPanel { Dock = DockStyle.Top, Height = 68, Padding = new(12, 15, 0, 0), BackColor = Color.FromArgb(24, 45, 61) };
         header.Controls.Add(new Label { Text = "AIEngine     /     项目", AutoSize = true, ForeColor = Color.White, Padding = new(0, 5, 8, 0) });
         header.Controls.Add(project);
-        foreach (var pair in new[] { ("刷新", "overview"), ("回放所选任务", "replay"), ("隔离记录", "quarantine"), ("训练报告", "reports") })
+        foreach (var pair in new[] { ("刷新", "overview"), ("导入日志", "segments"), ("回放所选任务", "replay"), ("查决策", "trace"), ("隔离记录", "quarantine"), ("训练报告", "reports") })
         {
             var button = new Button { Text = pair.Item1, AutoSize = true, FlatStyle = FlatStyle.Flat, BackColor = Color.White, Margin = new(10, 1, 0, 0) };
             button.Click += async (_, _) => await LoadView(pair.Item2);
@@ -105,7 +107,13 @@ public sealed class MainForm : Form
     {
         if (busy || closing.IsCancellationRequested) return;
         var selected = list.SelectedItems.Count == 1 ? list.SelectedItems[0] : null;
-        if (method == "replay" && selected == null) { status.Text = "请选择一场任务"; return; }
+        if (method is "replay" or "trace" && selected == null) { status.Text = "请选择一场任务"; return; }
+        if (method is "trace" or "quarantine")
+        {
+            using var form = new EvidenceForm(new(Guid.NewGuid(), method, project.Text.Trim(), selected?.Text ?? "", selected?.SubItems[1].Text ?? "", Instance: selected?.SubItems[3].Text ?? ""));
+            form.ShowDialog(this);
+            return;
+        }
         busy = true;
         try
         {
@@ -114,6 +122,29 @@ public sealed class MainForm : Form
             var active = project.Text.Trim();
             var json = await Management.Query(new(Guid.NewGuid(), method, active, selected?.Text ?? "", selected?.SubItems[1].Text ?? "", Instance: selected?.SubItems[3].Text ?? ""), timeout.Token);
             if (closing.IsCancellationRequested || active != project.Text.Trim()) return;
+            if (method == "segments")
+            {
+                var files = Wire.Parse(json);
+                if (files.GetArrayLength() == 0) { status.Text = "当前项目没有已登记日志"; return; }
+                if (files.GetArrayLength() != 1) { status.Text = "请按项目登记单个日志段"; return; }
+                var file = files[0];
+                var prompt = $"项目 {active}\r\n文件 ID {file.S("Id")}\r\n清单 {file.S("Manifest")}\r\n大小 {file.GetProperty("Bytes")} 字节\r\n摘要 {file.S("Digest")}";
+                if (MessageBox.Show(this, prompt, "导入已登记日志", MessageBoxButtons.OKCancel) != DialogResult.OK) return;
+                using var write = CancellationTokenSource.CreateLinkedTokenSource(closing.Token);
+                write.CancelAfter(30000);
+                var command = new AdminRequest(Guid.NewGuid(), "import-segment", active, Scope: file.S("Id"), Digest: file.S("Digest"), CommandId: Guid.NewGuid());
+                details.Text = $"导入状态未知，请刷新项目核对。命令 {command.CommandId}";
+                var result = JsonSerializer.Deserialize<AdminResult>(await Management.Query(command, write.Token))!;
+                if (closing.IsCancellationRequested) return;
+                details.Text = result.Code + " " + result.Reason;
+                if (result.Code == "OK")
+                {
+                    var stats = Wire.Parse(result.Payload);
+                    details.Text = $"已读 {stats.GetProperty("Watermark")} 字节    新增 {stats.GetProperty("Inserted")}    重复 {stats.GetProperty("Duplicate")}    缺口事件 {stats.GetProperty("Gaps")}    隔离 {stats.GetProperty("Quarantined")}";
+                }
+                status.Text = "导入回执  " + result.Code;
+                return;
+            }
             if (method == "overview")
             {
                 var root = Wire.Parse(json);

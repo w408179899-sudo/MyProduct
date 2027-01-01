@@ -33,6 +33,62 @@ public sealed class ReplayTests : IDisposable
         Assert.Throws<InvalidDataException>(() => db.Import("other", manifest, b));
     }
     [Fact]
+    public void TraceDoesNotInventMissingEvidence()
+    {
+        using var db = new ExperienceStore(dir);
+        db.Import("sandbox", manifest, Segment(lines.Take(5)));
+        System.Text.Json.JsonElement Read() => System.Text.Json.JsonSerializer.SerializeToElement(db.Trace("sandbox", "s", "ep1", "i1", "d1"));
+        var partial = Read();
+        Assert.Equal("right", partial.GetProperty("submission").GetProperty("payload").S("action"));
+        Assert.Equal(2, partial.GetProperty("missing").GetArrayLength());
+        Assert.Equal(System.Text.Json.JsonValueKind.Null, partial.GetProperty("sample").ValueKind);
+        db.Import("sandbox", manifest, Segment(lines.Skip(5)));
+        var full = Read();
+        Assert.Equal(0, full.GetProperty("missing").GetArrayLength());
+        Assert.Equal("s2", full.GetProperty("after").GetProperty("payload").S("snapshot"));
+        Assert.Equal("wait", full.GetProperty("decision").GetProperty("payload").S("suggestion"));
+        Assert.Throws<InvalidDataException>(() => db.Trace("sandbox", "s", "ep1", "i1", "no"));
+        Assert.Throws<InvalidDataException>(() => db.Trace("sandbox", "s", "ep1", "other", "d1"));
+    }
+
+    [Fact]
+    public void QuarantineCursorIgnoresNewerRows()
+    {
+        using var db = new ExperienceStore(dir);
+        db.Import("sandbox", manifest, Segment(Enumerable.Range(0, 103).Select(i => "bad" + i)));
+        var first = System.Text.Json.JsonSerializer.SerializeToElement(db.RecentIssues("sandbox"));
+        Assert.Equal(100, first.GetProperty("rows").GetArrayLength());
+        db.Import("sandbox", manifest, Segment(["another"]));
+        var second = System.Text.Json.JsonSerializer.SerializeToElement(db.RecentIssues("sandbox", first.GetProperty("next").GetInt64()));
+        Assert.Equal(3, second.GetProperty("rows").GetArrayLength());
+        Assert.Equal(0, second.GetProperty("next").GetInt64());
+    }
+    [Fact]
+    public void RegisteredImportsPinFileAndReturnDurableReceipt()
+    {
+        var file = Segment(lines);
+        var registry = new SegmentRegistry();
+        registry.Register("first", manifest, file);
+        Assert.Empty(registry.List("other"));
+        var info = Assert.Single(registry.List("sandbox"));
+        var command = new AdminRequest(Guid.NewGuid(), "import-segment", "sandbox", Scope: info.Id, Digest: info.Digest, CommandId: Guid.NewGuid());
+        AdminResult result;
+        using (var db = new ExperienceStore(dir))
+        {
+            var invalid = command with { CommandId = Guid.NewGuid(), Scope = file };
+            Assert.Equal("Conflict", db.ImportSegment(invalid, registry).Code);
+            result = db.ImportSegment(command, registry);
+            Assert.Equal("OK", result.Code);
+            Assert.Equal(10, Wire.Parse(result.Payload).GetProperty("Inserted").GetInt32());
+        }
+        File.AppendAllText(file, "changed");
+        using var next = new ExperienceStore(dir);
+        Assert.Equal(result, next.ImportSegment(command with { Id = Guid.NewGuid() }, registry));
+        Assert.Equal("Conflict", next.ImportSegment(command with { Scope = "other" }, registry).Code);
+        Assert.Equal("Rejected", next.ImportSegment(command with { CommandId = Guid.NewGuid() }, registry).Code);
+        Assert.Equal(1, next.Replay("sandbox", "s", "ep1").Transitions);
+    }
+    [Fact]
     public void GoldenTwice()
     {
         using var s = new ExperienceStore(dir);

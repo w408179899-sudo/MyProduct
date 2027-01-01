@@ -89,9 +89,15 @@ try {
         if ($applied.candidate.ready) { throw 'Unverified rules cannot be active' }
         $waiting = Invoke-CheckedDotnet $worker pipeline --project sandbox --dataset lab --data-root "$root/recovered" | ConvertFrom-Json
         if ($waiting.status -ne 'WaitingForCapability') { throw 'Expected blocked training' }
-        $serveArgs = "$worker serve --data-root $root/recovered --project sandbox --manifest-id grid-off --source-root . --index docs/implementation-v1/grid-knowledge.json"
+        $serveArgs = "$worker serve --data-root $root/recovered --project sandbox --manifest-id grid-off --source-root . --index docs/implementation-v1/grid-knowledge.json --segment-id gold --manifest docs/implementation-v1/m1.json --segment docs/implementation-v1/golden.jsonl"
         $server = Start-Process -FilePath dotnet -ArgumentList $serveArgs -WindowStyle Hidden -PassThru
         $endpoint = @('manage', '--project', 'sandbox')
+        $registered = Invoke-CheckedDotnet $worker @endpoint --method segments | ConvertFrom-Json
+        if ($registered.Id -ne 'gold') { throw 'Missing segment' }
+        $receipt = Invoke-CheckedDotnet $worker @endpoint --method import-segment --scope gold --revision 0 --command ([guid]::NewGuid().ToString()) --digest $registered.Digest | ConvertFrom-Json
+        if ($receipt.Code -ne 'OK') { throw 'Import not acknowledged' }
+        $trace = Invoke-CheckedDotnet $worker trace --data-root "$root/recovered" --project sandbox --session s --episode ep1 --instance i1 --decision d1 | ConvertFrom-Json
+        if ($trace.decision.payload.suggestion -ne 'wait' -or $trace.submission.payload.action -ne 'right') { throw 'Decision evidence mismatch' }
         $command = @('--method', 'submit', '--scope', 'lab', '--revision', '0', '--command', [guid]::NewGuid().ToString())
         $submitted = Invoke-CheckedDotnet $worker @endpoint @command | ConvertFrom-Json
         $again = Invoke-CheckedDotnet $worker @endpoint @command | ConvertFrom-Json

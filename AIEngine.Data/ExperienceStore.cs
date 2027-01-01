@@ -6,7 +6,7 @@ using System.Text.Json;
 
 namespace AIEngine.Data;
 
-public sealed record ImportStats(int Read, int Inserted, int Duplicate, int Quarantined, long Watermark);
+public sealed record ImportStats(int Read, int Inserted, int Duplicate, int Quarantined, long Watermark, int Gaps = 0);
 public sealed partial class ExperienceStore : IDisposable
 {
     static readonly UTF8Encoding Utf8 = new(false, true);
@@ -63,18 +63,22 @@ public sealed partial class ExperienceStore : IDisposable
     { using var cmd = Cmd(tx, sql, args); cmd.ExecuteNonQuery(); }
     static string Hash(byte[] bytes) => Convert.ToHexString(SHA256.HashData(bytes));
 
-    public ImportStats Import(string project, string manifest, string path, string? generation = null)
+    public ImportStats Import(string project, string manifest, string path, string? generation = null) =>
+        ImportFile(project, manifest, path, generation, null);
+
+    ImportStats ImportFile(string project, string manifest, string path, string? generation, string? expected)
     {
         var catalog = new SchemaCatalog(manifest);
         if (catalog.Project != project) throw new InvalidDataException("project:mismatch");
         var digest = Hash(Utf8.GetBytes(manifest));
         bool open = path.EndsWith(".open", StringComparison.OrdinalIgnoreCase);
-        using var file = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+        using var file = new FileStream(path, FileMode.Open, FileAccess.Read, expected == null ? FileShare.ReadWrite | FileShare.Delete : FileShare.Read);
+        if (expected != null && Convert.ToHexString(SHA256.HashData(file)) != expected) throw new InvalidDataException("segment:changed");
         long length = file.Length;
         string writerId = Path.GetFileNameWithoutExtension(path);
         var gen = generation ?? (open || Guid.TryParseExact(writerId, "N", out _) ? writerId :
             Convert.ToHexString(SHA256.HashData(file)));
-        int read = 0, inserted = 0, duplicate = 0, bad = 0;
+        int read = 0, inserted = 0, duplicate = 0, bad = 0, gaps = 0;
         long offset;
         using (var tx = db.BeginTransaction())
         {
@@ -122,6 +126,7 @@ public sealed partial class ExperienceStore : IDisposable
                         project, eid, e.S("instance"), e.S("session"), e.S("stream"), e.GetProperty("seq").GetInt64(),
                         e.S("episode"), e.S("event"), raw, hash);
                     inserted++;
+                    if (e.S("event") == "Gap") gaps++;
                     if (rules.Length > 0 && e.S("event") == "Observation")
                     {
                         var payload = e.GetProperty("payload");
@@ -177,7 +182,7 @@ public sealed partial class ExperienceStore : IDisposable
             end = file.Position;
         }
         Flush();
-        return new(read, inserted, duplicate, bad, offset);
+        return new(read, inserted, duplicate, bad, offset, gaps);
     }
 
     static string Prefix(FileStream f, long offset)
@@ -197,7 +202,7 @@ public sealed partial class ExperienceStore : IDisposable
         return ReplayAt(tx, project, session, episode, instance);
     }
 
-    ReplayReport ReplayAt(SqliteTransaction tx, string project, string session, string episode, string? instance)
+    ReplayReport ReplayAt(SqliteTransaction tx, string project, string session, string episode, string? instance, List<JsonElement>? evidence = null)
     {
         using var cmd = Cmd(tx, """
         SELECT e.payload,m.content,c.eid FROM events e
@@ -207,7 +212,7 @@ public sealed partial class ExperienceStore : IDisposable
         ORDER BY e.stream,e.seq
         """, project, session, episode, instance ?? "");
         using var r = cmd.ExecuteReader();
-        List<JsonElement> rows = [];
+        List<JsonElement> rows = evidence ?? [];
         JsonElement? manifest = null;
         while (r.Read())
         {

@@ -78,6 +78,21 @@ EpisodeStart.payload 可提供 ancestor（父轨迹的 root），冻结时沿祖
 - D 系列提供训练作业、版本条件发布与回退接口、经验库备份恢复、桌面查询及训练管理。自动任务只产候选，验证结果不能触发接管。已覆盖数据库作业竞争、恢复后暂停、过期回执、重复命令与模拟发布回滚。尚缺宿主联机交接、四档长稳压测和正式发布恢复。
 - E 系列为历史字段审计和通用离线比较。没有修改 WOWwow、部署或游戏实测。没有完成全部手册验收项。
 
+## 登记导入、隔离与决策详情
+
+~~~powershell
+dotnet $w serve --data-root artifacts/lab --segment-id demo --manifest docs/implementation-v1/m1.json --segment docs/implementation-v1/golden.jsonl
+~~~
+
+每个 Worker 启动时可登记一个已封口的 JSONL。桌面端填入清单中的项目名，点“导入日志”核对文件 ID、大小与摘要再确认。管理请求不接受路径。摘要绑定清单原文和文件内容。导入按批提交，意外中断后靠游标和事件键续读，已落库的命令回执按原命令 ID 重取。连接超时时先核对项目，界面不会自动重发。缺口事件只统计显式 Gap，序号断档由回放判定。
+
+“隔离记录”以记录 ID 为游标，每页 100 条。选中任务后点“查决策”，可前后翻阅或输入决策 ID。先看顶部机械、建议和选择，再核对 submission 和 feedback。只有关联验证通过的转移才有 sample。以下命令可单独查询。
+
+~~~powershell
+dotnet $w trace --data-root artifacts/lab --project sandbox --instance i1 --session s --episode ep1 --decision d1
+dotnet $w quarantine --data-root artifacts/lab --project sandbox --before 0
+~~~
+
 ## 项目日报
 
 在桌面端选择项目日报，指定日期及项目时区（预选系统时区），生成后可原样导出。命令行默认 UTC，可显式指定项目时区。输出目录必须尚不存在。

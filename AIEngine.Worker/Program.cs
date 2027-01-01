@@ -17,10 +17,10 @@ try
     if (args[0] == "manage")
     {
         var method = Arg("method");
-        var write = method is "submit" or "pause" or "resume" or "rollback";
+        var write = method is "import-segment" or "submit" or "pause" or "resume" or "rollback";
         var request = new AIEngine.Core.AdminRequest(Guid.NewGuid(), method, Arg("project"), Scope: write ? Arg("scope") : "",
             ExpectedRevision: write || method == "disable" ? long.Parse(Arg("revision")) : 0, CommandId: write || method == "disable" ? Guid.Parse(Arg("command")) : Guid.Empty,
-            Args: pairs.GetValueOrDefault("--reason", ""), Instance: method is "health" or "disable" ? Arg("instance") : "",
+            Digest: pairs.GetValueOrDefault("--digest", ""), Args: pairs.GetValueOrDefault("--reason", ""), Instance: method is "health" or "disable" ? Arg("instance") : "",
             Session: method == "disable" ? Arg("session") : "");
         using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(5));
         var response = await AIEngine.Core.Management.Query(request, deadline.Token);
@@ -32,7 +32,9 @@ try
         using var cancel = new CancellationTokenSource();
         Console.CancelKeyPress += (_, e) => { e.Cancel = true; cancel.Cancel(); };
         var source = pairs.ContainsKey("--source-root") ? new ManagementServer.Source(Arg("project"), Arg("manifest-id"), Arg("source-root"), Arg("index")) : null;
-        return await ManagementServer.Run(Arg("data-root"), cancel.Token, budget, source);
+        var segments = new SegmentRegistry();
+        if (pairs.ContainsKey("--segment")) segments.Register(Arg("segment-id"), File.ReadAllText(Arg("manifest")), Arg("segment"));
+        return await ManagementServer.Run(Arg("data-root"), cancel.Token, budget, source, segments);
     }
     if (args[0] == "compare-wow")
     {
@@ -192,6 +194,8 @@ try
         "knowledge-review" => store.KnowledgeCommand(new(Guid.NewGuid(), "knowledge-" + Arg("operation"), project, Dataset: Arg("entry"),
             Scope: Arg("manifest-id"), ExpectedRevision: long.Parse(Arg("revision")), CommandId: Guid.Parse(Arg("command")),
             Digest: Arg("digest"), Args: Arg("evidence")), Arg("manifest-id"), Arg("source-root"), Arg("index")),
+        "trace" => store.Trace(project, Arg("session"), Arg("episode"), Arg("instance"), pairs.GetValueOrDefault("--decision", "")),
+        "quarantine" => store.RecentIssues(project, pairs.TryGetValue("--before", out var before) ? long.Parse(before) : 0),
         "overview" => store.Overview(project),
         "day" => store.Day(project, DateOnly.ParseExact(Arg("date"), "yyyy-MM-dd", System.Globalization.CultureInfo.InvariantCulture), pairs.GetValueOrDefault("--zone", "UTC")),
         "reports" => store.Reports(project),
