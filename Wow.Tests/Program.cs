@@ -970,6 +970,7 @@ internal static partial class Program
             ("盗贼投掷挂机超距保留起手和补放训练记录", () => SkillTests.ThrowRetryAcrossAttackLimitAsync().GetAwaiter().GetResult()),
             ("盗贼快捷栏控制与临发复核", () => RoguePreferenceTests.HotbarAsync().GetAwaiter().GetResult()),
             ("盗贼动态技能决策", RogueTests.Decisions),
+            ("AIEngine 盗贼正式快照、提交和反馈隔离", () => RoguePreferenceTests.EngineAsync().GetAwaiter().GetResult()),
             ("战斗偏好 盗贼资源与终结", RoguePreferenceTests.Decisions),
             ("战斗学习 快照与动作反馈隔离", () => RoguePreferenceTests.LearningAsync().GetAwaiter().GetResult()),
             ("战斗学习 V2 资源类型和长战斗光环", RoguePreferenceTests.TrainingSampling),

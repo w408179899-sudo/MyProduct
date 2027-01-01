@@ -30,6 +30,7 @@ internal static partial class RoguePreferenceTests
         while (root is not null && !File.Exists(Path.Combine(root.FullName, "WOWwow.sln"))) root = root.Parent;
         var wow = Path.Combine(root!.FullName, "Wow");
         var sources = new[] { "Application/Hunting/HuntTrainingRecorder.cs", "Core/Hunting/HuntTrainingFrame.cs", "Core/Hunting/HuntLossModel.cs",
+            "Application/AIIntegration/*.cs",
             "Application/Hunting/HuntController.TargetRisk.cs", "Core/Hunting/RetreatPlanner.cs", "Core/Hunting/HuntPressureMonitor.cs",
             "Core/Hunting/HuntCapacity.cs", "Core/Hunting/HuntPack.cs",
             "Application/Skills/CombatLearningSession*.cs", "Application/Skills/RecentSkillLoss.cs", "Core/Skills/RogueLearningModel.cs",

@@ -239,6 +239,9 @@ internal static class Program
     [STAThread]
     private static int Main(string[] args)
     {
+#if WOW_LOCAL_ENGINE
+        if (args is ["--verify-ai-engine", var isolated]) return DebugEngine.Probe(isolated);
+#endif
         if (args is ["--verify-combat-model"])
             return VerifyCombatModel();
         if (args is ["--verify-active-models"])
@@ -469,6 +472,9 @@ internal static class Program
                 try { new RadarNpcDatabase(workspace.Paths.CampNpcs, workspace.Logger).ImportBuiltIn(); }
                 catch (Exception error) { workspace.Logger.Error("radar.npc.builtin_import_failed", error); }
             }
+#if WOW_LOCAL_ENGINE
+            using var engine = args is ["--hardware"] ? null : new DebugEngine(paths.Root);
+#endif
             using var form = CreateForm(workspace, hardwareOnly: args is ["--hardware"]);
             using var modelUpdates = new ModelUpdates(workspace.Logger);
             if(args.Length==0) modelUpdates.Start();
@@ -599,6 +605,9 @@ internal static class Program
                 }
                 if (!Authorized())
                     throw new InvalidOperationException(UiText.Get("主界面的授权会话已结束。"));
+#if WOW_LOCAL_ENGINE
+                using var engine = new DebugEngine(paths.Root);
+#endif
                 var initialStamp = WorkerLiveSettings.Stamp(paths);
                 var account = accounts.Load().SingleOrDefault(profile => profile.Id == id);
                 var plans = new WeeklyRestPlanStore(paths.Workers, TimeProvider.System);

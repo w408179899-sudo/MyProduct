@@ -108,5 +108,14 @@
            Text="Missing or invalid daily hunt model %(_DailyHuntHash.LogicalName)." />
     <Message Importance="High" Text="Verified combat and hunt models @(_DailyHuntResource->'%(LogicalName)') in $(TargetDir)$(TargetName).exe" />
   </Target>
+  <PropertyGroup Condition="'$(Configuration)' == 'Debug' and '$(_IsPublishing)' != 'true' and '$(WowFreeReleaseProtection)' != 'true'">
+    <DefineConstants>$(DefineConstants);WOW_LOCAL_ENGINE</DefineConstants>
+    <EngineRoot Condition="'$(EngineRoot)' == ''">$(MSBuildProjectDirectory)\..\..\AIEngine</EngineRoot>
+    <_LocalEngine>true</_LocalEngine>
+  </PropertyGroup>
+  <Target Name="StageDebugEngine" AfterTargets="Build"
+          Condition="'$(_LocalEngine)' == 'true' and '$(DesignTimeBuild)' != 'true' and Exists('$(EngineRoot)\AIEngine.Learning\AIEngine.Learning.csproj')">
+    <Exec Command="dotnet publish &quot;$(MSBuildProjectDirectory)\..\Build\WowAI\WowAI.csproj&quot; -c Release -p:EngineRoot=&quot;$(EngineRoot)&quot; -p:ArtifactsPath=&quot;$(TargetDir)..\engine-build&quot; -p:NuGetAudit=false -o &quot;$(TargetDir)AIEngine&quot; -v:q" />
+  </Target>
   <Import Project="../Build/LocalFeatures.props" />
 </Project>

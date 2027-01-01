@@ -1,0 +1,13 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net8.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <EngineRoot Condition="'$(EngineRoot)' == ''">$(MSBuildThisFileDirectory)..\..\..\AIEngine</EngineRoot>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="$(EngineRoot)\AIEngine.Adapters.Wow\AIEngine.Adapters.Wow.csproj" />
+    <ProjectReference Include="$(EngineRoot)\AIEngine.Learning\AIEngine.Learning.csproj" />
+  </ItemGroup>
+</Project>

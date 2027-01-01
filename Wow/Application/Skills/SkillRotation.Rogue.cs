@@ -4,6 +4,8 @@ namespace Wow.Application.Skills;
 
 internal sealed partial class SkillRotation
 {
+    private readonly AIIntegration.CombatExport? _export = AIIntegration.CombatExport.Open();
+
     private sealed record RogueAttempt(SkillCombatFrame Baseline, RogueDecision Decision, long Sent,
         int Presses = 1, TimeSpan? RepeatAfter = null, uint LastPressTick = 0);
 
@@ -120,6 +122,7 @@ internal sealed partial class SkillRotation
                     RogueAction.Expose or RogueAction.Unknown or RogueAction.Backstab) &&
                     unchecked((int)(frame.GameTick - previous.GameTick)) >= 1800)
                 {
+                    _export?.Finish("no_effect", frame, pending.Presses);
                     Learning?.Feedback(frame, pending.Decision.SpellId, "no_effect");
                     LogRogue(frame, pending.Decision with { Reason = "no_effect" }, pending.Sent);
                     _spentUtility = (_spentUtility ?? []).Add(pending.Decision.SpellId);
@@ -143,6 +146,7 @@ internal sealed partial class SkillRotation
                     {
                         // Always settle the attempt, including the last allowed miss. Otherwise
                         // a later kill could turn a known failure into a pending kill receipt.
+                        _export?.Finish("no_effect", frame, pending.Presses);
                         Learning?.Feedback(frame, pending.Decision.SpellId, "no_effect");
                         var misses = _rogueMisses ??= new(current.Points);
                         misses.Tick = frame.GameTick;
@@ -164,6 +168,7 @@ internal sealed partial class SkillRotation
             if (pending.Decision.Action is RogueAction.Unknown or RogueAction.Expose)
                 _spentUtility = (_spentUtility ?? []).Add(pending.Decision.SpellId);
             _rogueMisses = null;
+            _export?.Finish("confirmed", frame, pending.Presses);
             Learning?.Feedback(frame, pending.Decision.SpellId, "confirmed");
             LogRogue(frame, pending.Decision with { Reason = "confirmed" }, pending.Sent);
             _roguePending = null;
@@ -222,6 +227,8 @@ internal sealed partial class SkillRotation
         _unchangedSince = null;
         _observedGlobalCooldown = false;
         _roguePending = new(baseline, decision, _clock.GetTimestamp());
+        _export?.Submitted(baseline, _attack, CombatStyle with { SpentUtility = _spentUtility, Advice = null },
+            decision, style, allowed, session.LastCastAcknowledged);
         Learning?.CheckReceipt(baseline, session.LastCastAcknowledged);
         Learning?.RogueStep(baseline, _attack, preferences, decision, submitted: true);
         LogRogue(baseline, decision with { Reason = "submitted" });

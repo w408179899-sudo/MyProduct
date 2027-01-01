@@ -47,6 +47,7 @@ internal sealed partial class SkillRotation(AccountSkillSettings settings, ISkil
 
     private void Reset(string reason)
     {
+        _export?.Reset();
         LogRangedCancellation(reason);
         _engagement = null;
         _attempts.Clear();

@@ -396,3 +396,19 @@ RecentSkillLoss 在当前角色会话内复用近期统计。盗贼保留攒星�
 同一 Worker 10:11 复核。保存的优先列表为刺骨、凿击、邪恶攻击。已入库战斗的 Candidates 包含 6761、1758、5171、2764。切割 5171 已确认 4 次，刺骨 6761 尚无 confirmed。凿击 1776 不在 RoguePlanner.Identify 支持范围，本次未进入候选。
 
 同一 Worker 前 12 场 CombatTimeline.Skills 均显示快捷栏绑定 12 项，启用 4 项。凿击 1776 的 Learned、Bound 为 true，Role 为 Unknown，Enabled 为 false，SelectionSource 为 observe。确认启动目录包含凿击，生成盗贼候选时过滤。
+
+## 2027-01-01 · AIEngine 盗贼普通技能单向接入
+
+[构建、开关与测试说明](../../Build/WowAI/README.md)。WOWwow 基线 113f97c，AIEngine 5a7cc59。未更改采集通道、技能选择、发键或确认规则。只观察提交后的正式基线及原有反馈。新增导出模块纳入战斗学习架构边界测试。测试使用离线 Provider 夹具及记录键盘，没有客户端构建、偏移或现场效果结论。
+
+运行 Build/WowAI/Verify.ps1 -Regression，57/57 通过。临发复核示例目标生命从 95 变为 88，导出使用 88。成功样本各读取三次、仅提交一次 D2。禁用导出和输出路径故障时读取与执行一致。模拟写盘失败造成两条丢失计数。换目标后未知结果不计入训练。九个独立确认导出 72 条标准事件，复跑插入零条，模型摘要一致。影子回答五条，独立 Worker 复核十条记录，原提交序列未变。留出集仅两条，评价 insufficient。模拟错误来源、会话错配、重复证据、旧建议、重试、失败、回执否定、损坏行及末尾半行后只剩一条有效转移，未拟合模型。
+
+证据位于本机 .tmp/wow-ai-3c76f7f1e1274bccab89b3b5a594c33c 的 analysis、watch-report 和 excluded 目录。监听程序按批处理已提交事件，不具备输入接口。未部署，未实机操作。
+
+## 2027-01-01 · 日常 Debug 影子自进化部署
+
+已备份本机日常 Debug 程序到 .tmp/before-ai-20270101-165717 并部署。实际入口 Wow/bin/Debug/net8.0-windows/WOWwow.Hardware.exe。WOWwow.Hardware.dll 的 SHA256 为 94781B4865EC403A0DA8634A76563633D59D7013B060CC46F4D8625965BB5460。原有每日模型自检通过，product.json 内容未变。Debug 启动规则、关闭方式与评价门槛见 [WowAI 说明](../../Build/WowAI/README.md)。
+
+Build/WowAI/VerifyDebug.ps1 使用 -HostExe 指向上述程序，-Tests 指向隔离构建的 Wow.Tests.dll。独立临时目录和模拟输入，不打开真实账户或设备。两个进程各自产生画像并共用分析器。第一批九条可训练转移形成五个训练根组，第二批累计十八条、十个训练根组，影子版本 1 升到 2。第三批模拟分布变化，候选验证只命中 2/5，仍使用第 2 版。监督者切换、分析器故障重启、重复输入、停用和插件缺失均通过。验收数据未进入日常经验库。
+
+本机 .tmp/debug-proof-865b80343cf24792ab8ff7c7d5628640/proof.json 保留进程测试与三轮指标，.tmp/missing-b2744bb92e1048a8980f2b04a0940641 为缺少引擎的隔离启动目录。最终回归 .tmp/wow-ai-05ce6888638b4ea6b88b825ec861439e，57/57 通过。没有执行实机游戏动作，尚无收益或拟人效果证据。
