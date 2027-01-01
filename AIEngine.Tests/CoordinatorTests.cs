@@ -51,6 +51,54 @@ public sealed class CoordinatorTests : IDisposable
         }
     }
 
+    sealed class Teacher(string id) : ITeacher
+    {
+        public int Calls;
+        public string Suggest(Request r) { Calls++; return id; }
+    }
+    [Fact]
+    public async Task ArbitrationUsesPriorityDeadlineAndOrdinalThenRestrictsModel()
+    {
+        var winner = new Teacher("a");
+        var loser = new Teacher("b");
+        using var c = Open(new Probe());
+        Promote(c);
+        var batch = new ModuleBatch(c.State.Binding, "snap", "host", [
+            new("expired",99,0,1,loser,["b"]),
+            new("safety",0,99,3,loser,["b"]),
+            new("stage",1,0,3,loser,["b"]),
+            new("later",1,1,9999,loser,["b"]),
+            new("z",1,1,9998,loser,["b"]),
+            new("a",1,1,9998,winner,["a"])]);
+        Assert.Null(await c.DispatchAsync(batch with { SnapshotId = "expired" }));
+        Assert.Null(await c.DispatchAsync(batch with { Modules = [batch.Modules[1], batch.Modules[1]] }));
+        var result = await c.DispatchAsync(batch);
+        Assert.Equal("a", result?.Selected);
+        Assert.Equal(Choice.Mechanical, result?.Source);
+        Assert.Equal("a", host.Last);
+        Assert.Equal(1, winner.Calls);
+        Assert.Equal(0, loser.Calls);
+    }
+    [Fact]
+    public async Task EmergencyBatchPreemptsOccupiedSlotAndCannotRearm()
+    {
+        var slow = new Probe(true);
+        using var c = Open(slow, 8000);
+        Promote(c);
+        var batch = new ModuleBatch(c.State.Binding, "snap", "host", [
+            new("x",0,0,9000,host,["a","b"]),new("y",1,0,9000,host,["a","b"])]);
+        var pending = c.DispatchAsync(batch);
+        try
+        {
+            await slow.Entered.Task.WaitAsync(TimeSpan.FromSeconds(2));
+            Assert.Null(await c.DispatchAsync(batch with { EmergencyStop = true }));
+            Assert.Null(await pending.WaitAsync(TimeSpan.FromSeconds(1)));
+        }
+        finally { slow.Finish.TrySetResult(); }
+        Assert.Null(await c.DispatchAsync(batch));
+        Assert.True(c.State.Stopped);
+        Assert.Equal(0, host.Count);
+    }
     [Theory]
     [InlineData(FrameSource.Raw)]
     [InlineData(FrameSource.Training)]

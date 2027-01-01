@@ -2,6 +2,12 @@ using AIEngine.Core;
 
 namespace AIEngine.Sandbox.Host;
 
+// A host supplies all eligible modules for one mutually exclusive decision slot.
+public sealed record ModuleIntent(string Id, int SafetyPriority, int StagePriority, long DeadlineTick,
+    ITeacher Teacher, System.Collections.Immutable.ImmutableArray<string> Allowed);
+public sealed record ModuleBatch(Binding Scope, string SnapshotId, string Clock,
+    System.Collections.Immutable.ImmutableArray<ModuleIntent> Modules, bool EmergencyStop = false);
+
 public enum FrameSource { Unknown, Published, Training, Raw }
 public sealed record Frame(FrameSource Origin, Request Request);
 public sealed record Submission(string ActionId, string Selected, Choice Source, string Status, Reject Reason, Binding Scope);
@@ -142,7 +148,15 @@ public sealed class Coordinator : IDisposable
         }
     }
 
-    public async Task<Submission?> TickAsync(ITeacher teacher, CancellationToken stop = default)
+    public Task<Submission?> TickAsync(ITeacher teacher, CancellationToken stop = default) => DecideAsync(teacher, null, stop);
+
+    public Task<Submission?> DispatchAsync(ModuleBatch batch, CancellationToken stop = default)
+    {
+        if (batch.EmergencyStop) { Stop(); return Task.FromResult<Submission?>(null); }
+        return DecideAsync(null, batch, stop);
+    }
+
+    async Task<Submission?> DecideAsync(ITeacher? teacher, ModuleBatch? batch, CancellationToken stop)
     {
         if (Interlocked.CompareExchange(ref deciding, 1, 0) != 0) return null;
         try
@@ -169,7 +183,27 @@ public sealed class Coordinator : IDisposable
             if (frame is not { Origin: FrameSource.Published }) return null;
             var r = frame.Request;
             if (r.Scope != captured.Binding || !AdvisorSlot.Valid(r) || clock() < r.State.Tick || clock() >= r.DeadlineTick || linked.IsCancellationRequested) return null;
-            var baseline = teacher.Suggest(r);
+            if (batch != null)
+            {
+                if (batch.Scope != r.Scope || batch.SnapshotId != r.State.Id || batch.Clock != r.State.Clock ||
+                    batch.Modules.IsDefaultOrEmpty || batch.Modules.Any(m => m == null || string.IsNullOrWhiteSpace(m.Id) ||
+                    m.Teacher == null || m.Allowed.IsDefaultOrEmpty || m.SafetyPriority < 0 || m.StagePriority < 0) ||
+                    batch.Modules.Select(m => m.Id).Distinct(StringComparer.Ordinal).Count() != batch.Modules.Length) return null;
+                var now = clock();
+                var winner = batch.Modules.Where(m => m.DeadlineTick > now)
+                    .OrderByDescending(m => m.SafetyPriority).ThenByDescending(m => m.StagePriority)
+                    .ThenBy(m => m.DeadlineTick).ThenBy(m => m.Id, StringComparer.Ordinal).FirstOrDefault();
+                if (winner == null) return null;
+                teacher = winner.Teacher;
+                r = r with
+                {
+                    DeadlineTick = Math.Min(r.DeadlineTick, winner.DeadlineTick),
+                    Candidates = [.. r.Candidates.Where(c => winner.Allowed.Contains(c.Id))]
+                };
+                if (!AdvisorSlot.Valid(r)) return null;
+            }
+            var baseline = teacher!.Suggest(r);
+            if (linked.IsCancellationRequested || Volatile.Read(ref stopping) != 0 || clock() >= r.DeadlineTick) return null;
             var answer = model != null && captured.Level >= Level.Shadow ?
                 await slot.Ask(model, r, clock, budget, captured.Level == Level.Shadow, captured.Level == Level.Shadow ? generation : linked.Token).ConfigureAwait(false)
                 : new AdvisoryResult(null, Reject.Disabled);

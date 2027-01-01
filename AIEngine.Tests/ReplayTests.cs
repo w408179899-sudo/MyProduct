@@ -19,6 +19,20 @@ public sealed class ReplayTests : IDisposable
         return path;
     }
     [Fact]
+    public void SameIdsAndSegmentGenerationAreIndependentAcrossProjects()
+    {
+        using var db = new ExperienceStore(dir);
+        var a = Segment(lines);
+        var b = Segment(lines.Select(x => x.Replace("sandbox", "other").Replace("\"costMs\":120", "\"costMs\":140")));
+        Assert.Equal(10, db.Import("sandbox", manifest, a, "same").Inserted);
+        Assert.Equal(10, db.Import("other", manifest.Replace("sandbox", "other"), b, "same").Inserted);
+        Assert.Equal(120, Assert.Single(db.Replay("sandbox", "s", "ep1").Samples).CostMs);
+        Assert.Equal(140, Assert.Single(db.Replay("other", "s", "ep1").Samples).CostMs);
+        Assert.Equal(10, db.Import("sandbox", manifest, a, "second").Duplicate);
+        Assert.Throws<InvalidDataException>(() => db.Import("sandbox", manifest.Replace("cell", "meter"), a, "third"));
+        Assert.Throws<InvalidDataException>(() => db.Import("other", manifest, b));
+    }
+    [Fact]
     public void GoldenTwice()
     {
         using var s = new ExperienceStore(dir);
