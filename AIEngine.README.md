@@ -12,6 +12,8 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\AIEngine.Verify.ps1
 
 本机已有锁定包缓存时可加 -Offline，仅该模式关闭联网依赖审计。每次在 artifacts/verify-随机值 下隔离输出。脚本检查锁定还原、Release 构建、单元测试、金样重复导入和回放、四种机械执行路径、训练和重载、自动训练重启、独立发布目录物理拔插。grid 子目录含探索记录、Q 表和配对报告。PASS 表示程序验证通过，策略晋升需独立证据。
 
+每次通过后可在输出目录查看 acceptance.json 和 tests/offline.trx。前者记录种子、输入摘要、数据水位、评估、拔插路线与 [T01 至 T38 证据范围](docs/acceptance.csv)。每项关联至少一项实际通过的测试。未覆盖的组合条件列在 limit 中。检查独立目录时 revision 为 isolated-export，在仓库内运行使用 HEAD，未提交的差异须另行核对。
+
 ## 运行自己的离线实验
 
 ~~~powershell

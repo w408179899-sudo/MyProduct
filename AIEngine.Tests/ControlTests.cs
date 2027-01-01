@@ -67,6 +67,40 @@ public sealed class ControlTests : IDisposable
         Assert.NotEqual(first.Id, other.ProfileForLaunch("second", "i", "launch").Id);
     }
     [Fact]
+    public void RestoreDoesNotResetExternalUnknownOrBridgeClocks()
+    {
+        var root = Path.Combine(dir, "experience");
+        var ledger = Path.Combine(dir, "host");
+        using var data = new AIEngine.Data.ExperienceStore(root);
+        string Fixture(string name) => Path.Combine(AppContext.BaseDirectory, "Fixtures", name);
+        var log = Path.Combine(root, "domain.jsonl");
+        var rows = File.ReadAllLines(Fixture("golden.jsonl"));
+        rows[5] = rows[5].Replace("\"c1\"", "\"after-reboot\"");
+        File.WriteAllLines(log, rows);
+        data.Import("sandbox", File.ReadAllText(Fixture("m1.json")), log);
+        var lease = data.Claim("sandbox", data.Enqueue("sandbox", "next", "{}"), "owner", 1, 100)!;
+        var archive = data.BackupSnapshot(Path.Combine(dir, "backup"));
+        var live = scope with { Epoch = 2 };
+        var req = new Request("r", live, new("s1", 0, 1, "old", "{}", true), [new("a", "move", "{}", ["movement"], true)], 30);
+        Advice Answer(Request r) => new(r.Id, r.Scope, "s1", "a", Reject.None, null, null);
+        using (var first = new ControlStore(ledger))
+        {
+            first.Bind(scope, Level.Shadow);
+            Assert.True(first.Register(Ticket, new(1, 1, "baseline", "stop", "test"), 0));
+            first.Change(scope, Cap(), 1, Ticket);
+            Assert.True(first.TryClaim(req, Answer(req), "pending", () => 2));
+        }
+        var target = Path.Combine(dir, "restored");
+        AIEngine.Data.ExperienceStore.RestoreSnapshot(archive, target);
+        using var recovered = new AIEngine.Data.ExperienceStore(target);
+        Assert.Equal(0, recovered.Replay("sandbox", "s", "ep1").Transitions);
+        Assert.False(recovered.Step(lease, 2, "Evaluating", "old"));
+        using var second = new ControlStore(ledger);
+        second.Bind(scope with { Session = "reboot" }, Level.Shadow);
+        Assert.Equal("Unknown", second.Pending("p", "i")["pending"]);
+        Assert.False(second.TryClaim(req, Answer(req), "retry", () => 2));
+    }
+    [Fact]
     public void CrashDuringSubmissionRequiresOriginalScopeAndAcknowledgedCancellation()
     {
         var live = scope with { Epoch = 2 };

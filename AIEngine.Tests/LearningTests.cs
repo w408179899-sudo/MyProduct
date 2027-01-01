@@ -219,6 +219,33 @@ public sealed class LearningTests : IDisposable
         Assert.Throws<IOException>(() => ExperienceStore.RestoreIsolated(backup, target));
     }
     [Fact]
+    public void RevisedFeedbackLeavesFrozenPartitionsUnchanged()
+    {
+        using var db = new ExperienceStore(dir);
+        Populate(db);
+        var schema = db.ManifestSource("sandbox", "m1");
+        var lines = File.ReadAllLines(Fixture("golden.jsonl"));
+        var original = lines[6];
+        lines[6] = original.Replace("confirmed", "unknown");
+        void Add(params string[] input)
+        {
+            string path = Path.Combine(dir, Guid.NewGuid() + ".jsonl");
+            File.WriteAllLines(path, input);
+            db.Import("sandbox", schema, path);
+        }
+        Add(lines);
+        Assert.Equal(5, db.Freeze("sandbox", "m1", "before").Rows.Length);
+        string Fix(int n) => original.Replace("ev7", "revision" + n).Replace("\"seq\":7", "\"seq\":" + n)
+            .Replace("\"costMs\"", "\"supersedes\":\"ev7\",\"costMs\"");
+        Add(Fix(11), Fix(11));
+        Assert.Equal(6, db.Freeze("sandbox", "m1", "after").Rows.Length);
+        Add(Fix(12));
+        Assert.Throws<InvalidDataException>(() => db.Freeze("sandbox", "m1", "fork"));
+        int Size(string id) => new[] { "train", "validation", "test" }.Sum(p => db.Partition("sandbox", id, p).Rows.Length);
+        Assert.Equal(5, Size("before"));
+        Assert.Equal(6, Size("after"));
+    }
+    [Fact]
     public async Task FullSnapshotRestoresVerifiedBundleAndFencesJobs()
     {
         using var store = new ExperienceStore(dir);
@@ -240,7 +267,14 @@ public sealed class LearningTests : IDisposable
         Assert.False(b.Step(lease, 2, "Evaluating", "obsolete"));
         var schema = b.ManifestSource("sandbox", "m1");
         var knowledge = b.Knowledge("sandbox", "m1");
-        await Runtime.CountAdvisor.LoadForHostAsync(restored, rev, new(schema), knowledge);
+        using var control = new AIEngine.Sandbox.Host.ControlStore(restored);
+        var launch = control.ProfileForLaunch("sandbox", "character", "one", 17);
+        var policy = await Runtime.CountAdvisor.LoadForHostAsync(restored, rev, new(schema), knowledge);
+        var next = control.ProfileForLaunch("sandbox", "character", "two", 18);
+        Assert.NotEqual(launch.Id, next.Id);
+        var again = b.Knowledge("sandbox", "m1");
+        Assert.Equal(System.Text.Json.JsonSerializer.Serialize(knowledge), System.Text.Json.JsonSerializer.Serialize(again));
+        Assert.Equal(policy.PolicyId, (await Runtime.CountAdvisor.LoadForHostAsync(restored, rev, new(schema), again)).PolicyId);
         Assert.Throws<InvalidDataException>(() => { _ = Runtime.CountAdvisor.LoadForHostAsync(restored, rev, new(schema.Replace("cell", "meters")), knowledge); });
         Assert.Throws<InvalidDataException>(() => { _ = Runtime.CountAdvisor.LoadForHostAsync(restored, rev, new(schema), knowledge with { Revision = 1 }); });
         await Runtime.CountAdvisor.LoadBundleAsync(restored, rev, "sandbox", "grid-v1", "m1");

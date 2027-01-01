@@ -13,7 +13,19 @@ try {
     if ($Offline) { $options = @('--source', "$HOME/.nuget/packages", '-p:NuGetAudit=false') }
     Invoke-CheckedDotnet restore AIEngine.sln --locked-mode @options -v:q
     Invoke-CheckedDotnet build AIEngine.sln -c Release --no-restore -v:q
-    Invoke-CheckedDotnet test AIEngine.Tests -c Release --no-build -v:q
+    $results = Join-Path $PSScriptRoot "$root/tests"
+    Invoke-CheckedDotnet test AIEngine.Tests -c Release --no-build -v:q --logger 'trx;LogFileName=offline.trx' --results-directory $results
+    [xml]$trx = Get-Content -LiteralPath "$results/offline.trx" -Raw -Encoding UTF8
+    $cases = Import-Csv docs/acceptance.csv -Encoding UTF8
+    if ($cases.Count -ne 38) { throw 'Acceptance map incomplete' }
+    $evidence = foreach ($i in 1..38) {
+        $case = $cases[$i-1]
+        if ($case.case -ne ('T{0:D2}' -f $i)) { throw 'Invalid case order' }
+        $pattern = '\.' + [regex]::Escape($case.test) + '(\(|$)'
+        $runs = @($trx.TestRun.Results.UnitTestResult | Where-Object { $_.testName -match $pattern })
+        if (!$runs.Count -or ($runs | Where-Object { $_.outcome -ne 'Passed' })) { throw "Missing or failed evidence $($case.test)" }
+        $case | Select-Object *, @{Name='passedRelatedTests'; Expression={$runs.Count}}
+    }
     $comparison = Invoke-CheckedDotnet $worker compare-wow --manifest docs/implementation-v1/wow-shadow-v1.json --input docs/implementation-v1/combat-shadow.jsonl | ConvertFrom-Json
     if ($comparison.input -ne 3 -or $comparison.exclusions.unpublished -ne 1 -or $comparison.shadow.rows -ne 2 -or
         $comparison.shadow.disagreements -ne 1 -or $comparison.shadow.differentFromMechanical -ne 0 -or
@@ -137,5 +149,16 @@ try {
         if ($simulation -and !$simulation.HasExited) { Stop-Process -Id $simulation.Id }
         $env:AIENGINE_PIPE_INSTANCE = $priorPipe
     }
+    $revision = if (Test-Path .git) { git rev-parse HEAD } else { 'isolated-export' }
+    $inputHashes = Get-ChildItem docs/implementation-v1 -File -Filter '*.json*' | ForEach-Object {
+        [ordered]@{ file=$_.Name; sha256=(Get-FileHash -LiteralPath $_.FullName).Hash }
+    }
+    [ordered]@{
+        revision=$revision; protocol=1; sdk=(dotnet --version); architecture=$env:PROCESSOR_ARCHITECTURE
+        seed=17; tests=$trx.TestRun.ResultSummary.Counters.passed; evidence=$evidence
+        inputs=$inputHashes; importWatermark=$day.watermark; evaluation=$score; gridVerdict=$grid.verdict
+        disabled=$off; trial=$on; offlineShadow=$comparison
+        scope='Related tests only. No live deployment, benchmark rerun, human validation or promotion.'
+    } | ConvertTo-Json -Depth 10 | Set-Content -Encoding UTF8 "$root/acceptance.json"
     Write-Output "PASS $root"
 } finally { Pop-Location }
