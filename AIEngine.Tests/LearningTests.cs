@@ -1,4 +1,5 @@
 using AIEngine.Sandbox.Host;
+using AIEngine.Host;
 using AIEngine.Data;
 using AIEngine.Learning;
 using AIEngine.Sandbox;
@@ -297,7 +298,7 @@ public sealed class LearningTests : IDisposable
         Assert.False(b.Step(lease, 2, "Evaluating", "obsolete"));
         var schema = b.ManifestSource("sandbox", "m1");
         var knowledge = b.Knowledge("sandbox", "m1");
-        using var control = new AIEngine.Sandbox.Host.ControlStore(restored);
+        using var control = new AIEngine.Host.ControlStore(restored);
         var launch = control.ProfileForLaunch("sandbox", "character", "one", 17);
         var policy = await Runtime.CountAdvisor.LoadForHostAsync(restored, rev, new(schema), knowledge);
         var next = control.ProfileForLaunch("sandbox", "character", "two", 18);

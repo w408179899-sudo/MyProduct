@@ -199,6 +199,7 @@ try {
         if ($simulation -and !$simulation.HasExited) { Stop-Process -Id $simulation.Id }
         $env:AIENGINE_PIPE_INSTANCE = $priorPipe
     }
+    & "$PSScriptRoot/AIEngine.Pack.ps1" -Destination "$root/sdk" -Offline:$Offline
     $revision = if (Test-Path .git) { git rev-parse HEAD } else { 'isolated-export' }
     $inputHashes = Get-ChildItem docs/implementation-v1 -File -Filter '*.json*' | ForEach-Object {
         [ordered]@{ file=$_.Name; sha256=(Get-FileHash -LiteralPath $_.FullName).Hash }

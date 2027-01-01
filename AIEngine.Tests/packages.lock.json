@@ -161,6 +161,14 @@
           "SQLitePCLRaw.bundle_e_sqlite3": "[2.1.12, 2.1.12]"
         }
       },
+      "aiengine.host": {
+        "type": "Project",
+        "dependencies": {
+          "AIEngine.Core": "[1.0.0, )",
+          "Microsoft.Data.Sqlite.Core": "[10.0.12, 10.0.12]",
+          "SQLitePCLRaw.bundle_e_sqlite3": "[2.1.12, 2.1.12]"
+        }
+      },
       "aiengine.learning": {
         "type": "Project",
         "dependencies": {
@@ -178,7 +186,8 @@
         "type": "Project",
         "dependencies": {
           "AIEngine.Core": "[1.0.0, )",
-          "AIEngine.Data": "[1.0.0, )"
+          "AIEngine.Data": "[1.0.0, )",
+          "AIEngine.Host": "[1.0.0, )"
         }
       }
     }

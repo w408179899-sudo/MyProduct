@@ -3,7 +3,7 @@ using Microsoft.Data.Sqlite;
 using AIEngine.Runtime;
 using System.Text.Json;
 
-namespace AIEngine.Sandbox.Host;
+namespace AIEngine.Host;
 
 public record Authority(long Epoch, Level Level, long Revision);
 public record Permit(string Id, Binding Binding, Level From, Level To, long Until);
@@ -165,7 +165,7 @@ public sealed class ControlStore : IDisposable
             var result = Read(tx, b); tx.Commit(); return result;
         }
     }
-    // Only the trusted simulator calls this entry point. Neither the pipe nor a model receives the store.
+    // Only the trusted host calls this entry point. Neither the pipe nor a model receives the store.
     public bool Register(Permit permit, TrialReview review, long now)
     {
         var b = permit.Binding;

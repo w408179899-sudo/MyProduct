@@ -1,3 +1,4 @@
+using AIEngine.Host;
 using System.Diagnostics;
 using System.IO.Pipes;
 using System.Runtime.Loader;

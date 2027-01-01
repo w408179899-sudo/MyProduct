@@ -1,6 +1,6 @@
 using AIEngine.Core;
 
-namespace AIEngine.Sandbox.Host;
+namespace AIEngine.Host;
 
 // A host supplies all eligible modules for one mutually exclusive decision slot.
 public sealed record ModuleIntent(string Id, int SafetyPriority, int StagePriority, long DeadlineTick,

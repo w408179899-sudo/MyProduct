@@ -1,5 +1,5 @@
 using AIEngine.Core;
-using AIEngine.Sandbox.Host;
+using AIEngine.Host;
 using Xunit;
 
 namespace AIEngine.Tests;

@@ -2,6 +2,26 @@
 
 基于 MyProduct/main 的 1cdd684。使用 [实施手册](docs/AIEngine-开发实施与验收手册-V1.0.md) 和 [协议样本](docs/implementation-v1/golden.jsonl)。本分支保留原仓库文件，开发目录用 Git 稀疏检出。引擎自有项目均以 AIEngine. 开头。
 
+## 在另一个项目直接引用
+
+在仓库根目录执行下面的命令。首次构建需可用的 NuGet 源，已有锁定依赖缓存可加 -Offline。脚本只在本机打包，不向外部包源发布。
+
+~~~powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File .\AIEngine.Pack.ps1
+~~~
+
+每次生成独立的 artifacts/packages/版本 目录。feed 是本地 NuGet 源，packages.json 保存各包摘要。consumer 子目录示范一个独立的 .NET 8 队列调度程序。把 feed 和 consumer 的项目文件、Program.cs、NuGet.Config 放在另一目录下保持相对路径即可重建。离线生成的配置引用本机依赖缓存，换机器时需调整 dependencies 源。
+
+| 引用包 | 适用场景 |
+|---|---|
+| AIEngine.Core | 协议、候选、画像、日志清单与独立策略图 |
+| AIEngine.Host | 宿主协调器、授权、回执、未决动作和机械交接。依赖 Core 与 SQLite |
+| AIEngine.Runtime | 可选推理与模型包验证 |
+| AIEngine.Data | 可选日志落盘、导入、回放和经验库 |
+| AIEngine.Adapters.Wow | 可选离线影子比较 |
+
+从 [最小消费者](AIEngine.Consumer/Program.cs) 开始。只引用 Host 就能使用协调器，无需引入沙盒、训练器和 Runtime。宿主自行保留完整的机械入口并提供正式快照、最后核验和唯一执行器。Worker 与 Desktop 独立运行。示例没有授权 AI 执行，另见 [宿主生命周期](docs/host-lifecycle.md)。旧版试验代码中的 Coordinator 和 ControlStore 已移动到 AIEngine.Host 命名空间。
+
 ## 复验
 
 Windows PowerShell，安装 global.json 对应的 .NET SDK 11.0.1xx 和 .NET 8 Desktop Runtime。在本目录执行

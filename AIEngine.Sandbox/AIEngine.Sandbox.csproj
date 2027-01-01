@@ -12,5 +12,5 @@
     <ProjectReference Include="../AIEngine.Core/AIEngine.Core.csproj" />
     <ProjectReference Include="../AIEngine.Data/AIEngine.Data.csproj" />
   </ItemGroup>
-<ItemGroup><EmbeddedResource Include="../docs/implementation-v1/002-host.sql" LogicalName="host.sql" /></ItemGroup>
+<ItemGroup><ProjectReference Include="../AIEngine.Host/AIEngine.Host.csproj" /></ItemGroup>
 </Project>
