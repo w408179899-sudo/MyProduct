@@ -8,7 +8,7 @@ public static class BundleWriter
     public static string Seal(string root, CountPolicy model, string digest, Dataset train, string source, Score metrics, RegistryState parent, long knowledgeRevision = 0)
     {
         var schema = new SchemaCatalog(source);
-        if (schema.Project != model.Project || schema.Id != model.Manifest || train.Project != model.Project ||
+        if (model.Encoder?.SpecDigest != FeatureMap.Digest(FeatureSpec.From(schema.Manifest)) || schema.Project != model.Project || schema.Id != model.Manifest || train.Project != model.Project ||
            train.Manifest != model.Manifest || train.Id != model.DatasetId || train.Rows.Length == 0 ||
            train.Rows.Any(r => !model.TrainingRoots.Contains(r.Root)))
             throw new InvalidDataException("Incompatible training context");

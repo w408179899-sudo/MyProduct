@@ -33,11 +33,11 @@ public sealed partial class CountPolicy
     public Dictionary<string, BinaryCell>? Risks { get; set; }
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public Dictionary<string, ReturnCell>? Returns { get; set; }
-    static string RiskKey(Example row, RiskOutcome label) => JsonSerializer.Serialize(new
+    string RiskKey(Example row, RiskOutcome label) => JsonSerializer.Serialize(new
     {
         label.Feature,
         label.WindowMs,
-        state = CountKey.Create(row.State, row.Candidates),
+        state = Key(row.State, row.Candidates),
         row.Action
     });
     static string ReturnKey(EpisodeOutcome result) => JsonSerializer.Serialize(new { result.Policy, result.Arm });

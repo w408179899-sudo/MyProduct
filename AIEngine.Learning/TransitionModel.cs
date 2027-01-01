@@ -49,7 +49,8 @@ public sealed partial class CountPolicy
         double avg = Times.Values.Sum(t => t.Count * t.Mean) / Times.Values.Sum(t => (double)t.Count);
         foreach (var row in held.Rows)
         {
-            var key = CountKey.Create(row.State, row.Candidates) + ":" + row.Action;
+            if (Key(row.State, row.Candidates) is not { } encoded) continue;
+            var key = encoded + ":" + row.Action;
             if (!Transitions.TryGetValue(key, out var fit) || fit.Roots.Count < MinGroups) continue;
             error.Add(Math.Abs(Times[key].Mean - row.CostMs));
             constant.Add(Math.Abs(avg - row.CostMs));

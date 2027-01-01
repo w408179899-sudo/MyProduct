@@ -41,10 +41,12 @@ public sealed class LearningTests : IDisposable
         var policy = CountPolicy.Fit(store.Partition("sandbox", "ds", "train"));
         var hash = policy.Save(dir);
         var advisor = new Runtime.CountAdvisor(CountPolicy.ModelPath(dir, "sandbox", "ds"), hash);
-        var b = new Core.Binding("sandbox", "i", "s", "ep1", "route", "m1", "p", hash, 1);
+        var b = new Core.Binding("sandbox", "i", "s", "ep1", "grid-v1", "m1", "p", hash, 1);
         var r = new Core.Request("d", b, new("s", 1, 1000, "c", "{\"goalX\":3,\"x\":0}", true),
             [new("wait", "wait", "{}", [], true), new("right", "right", "{}", [], true)], 5);
         Assert.Equal("right", (await advisor.DecideAsync(r, CancellationToken.None)).Id);
+        Assert.Equal(Core.Reject.Stale, (await advisor.DecideAsync(r with { Scope = b with { Scenario = "other" } }, default)).Reason);
+        Assert.Equal(Core.Reject.Uncovered, (await advisor.DecideAsync(r with { Candidates = [r.Candidates[0], r.Candidates[1] with { ParametersJson = "{\"distance\":1}" }] }, default)).Reason);
         Core.RecordedDecision[] tape = [new(r, "wait", "wait"), new(r with { Id = "d2" }, "right", "right")];
         var off = await Core.ShadowAdapter.CompareAsync(tape, null, TimeSpan.FromSeconds(1));
         var on = await Core.ShadowAdapter.CompareAsync(tape, advisor, TimeSpan.FromSeconds(1));

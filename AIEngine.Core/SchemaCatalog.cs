@@ -68,6 +68,9 @@ public sealed class SchemaCatalog
             f.Value.S("unit");
             var kind = f.Value.S("type");
             if (kind is not ("int" or "number" or "string" or "bool")) throw new InvalidDataException(f.Name + ":type");
+            _ = FeatureMap.Cuts(f.Value);
+            if (string.IsNullOrWhiteSpace(f.Name) || f.Name is "suggestion" or "reward" or "nextSnapshot" or "terminal" or "actionId" or "decisionId" or "traceId")
+                throw new InvalidDataException("Reserved or empty feature");
             features.Add(f.Name, kind);
             if (f.Value.TryGetProperty("knownBy", out _)) masks.Add(f.Name, f.Value.S("knownBy"));
         }

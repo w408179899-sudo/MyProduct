@@ -32,7 +32,8 @@ public sealed partial class CountPolicy
         {
             if (row.Lineage.Length < 4 || previous != null && (row.Root != previous.Root || previous.Lineage[3] != row.Lineage[0]))
                 return Stop("discontinuous");
-            string key = CountKey.Create(JsonSerializer.Serialize(predicted), row.Candidates) + ":" + row.Action;
+            if (Key(JsonSerializer.Serialize(predicted), row.Candidates) is not { } encoded) return Stop("unsupported-feature");
+            string key = encoded + ":" + row.Action;
             if (!row.Candidates.Contains(row.Action) || !Transitions.TryGetValue(key, out var fit) ||
                fit.Roots.Count < MinGroups || !Times.TryGetValue(key, out var time)) return Stop("uncovered");
             var observed = Wire.Parse(row.Next);

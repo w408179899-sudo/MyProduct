@@ -9,7 +9,7 @@ public sealed record Example(string Root, string Episode, string Source, string 
     [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] RiskOutcome? Risk = null,
     [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] EpisodeOutcome? Outcome = null);
 public sealed record Discovery(string JobId, string Status, string? Dataset, string[] Missing);
-public sealed record Dataset(string Id, string Project, string Manifest, Example[] Rows);
+public sealed record Dataset(string Id, string Project, string Manifest, Example[] Rows, FeatureSpec? Features = null);
 
 public sealed partial class ExperienceStore
 {
@@ -155,12 +155,12 @@ public sealed partial class ExperienceStore
                 return null;
             }
             id = "auto-" + Hash(knowledge.Revision == 0
-                ? JsonSerializer.SerializeToUtf8Bytes(new { project, manifestId, recipe = "clone-v1", data })
-                : JsonSerializer.SerializeToUtf8Bytes(new { project, manifestId, recipe = "clone-v1", knowledge.Revision, data }));
+                ? JsonSerializer.SerializeToUtf8Bytes(new { project, manifestId, recipe = "clone-v1/encoding-1", data })
+                : JsonSerializer.SerializeToUtf8Bytes(new { project, manifestId, recipe = "clone-v1/encoding-1", knowledge.Revision, data }));
             if (Scalar(tx, "SELECT 1 FROM evaluations WHERE project=$p0 AND dataset=$p1 AND scope=$p2",
                     project, id, "clone-v1/" + manifestId) != null) return null;
             if (Scalar(tx, "SELECT 1 FROM datasets WHERE project=$p0 AND dataset=$p1", project, id) != null)
-                return new(id, project, manifestId, data.ToArray());
+                return new(id, project, manifestId, data.ToArray(), FeatureSpec.From(descriptor));
         }
         Execute(tx, "INSERT INTO datasets VALUES($p0,$p1,$p2,$p3)", project, id, manifestId, DateTimeOffset.UtcNow.ToString("O"));
         int train = Math.Clamp(groups.Length * 6 / 10, 1, groups.Length - 2);
@@ -176,7 +176,7 @@ public sealed partial class ExperienceStore
             if (row.Outcome is { } outcome) evidence = evidence.Append(outcome.TerminalEvent).Concat(outcome.Rewards.Select(x => x.EventId));
             foreach (var eid in evidence.Distinct()) Execute(tx, "INSERT INTO lineage VALUES($p0,$p1,$p2,$p3)", project, id, row.Episode, eid);
         }
-        return new(id, project, manifestId, data.ToArray());
+        return new(id, project, manifestId, data.ToArray(), FeatureSpec.From(descriptor));
     }
 
     public string ResolveProject(string dataset)
@@ -196,6 +196,7 @@ public sealed partial class ExperienceStore
         using var tx = db.BeginTransaction(deferred: true);
         var manifest = Scalar(tx, "SELECT manifest FROM datasets WHERE project=$p0 AND dataset=$p1", project, id) as string
             ?? throw new InvalidDataException("Unknown dataset");
+        var features = FeatureSpec.From(Wire.Parse((string)Scalar(tx, "SELECT content FROM manifests WHERE project=$p0 AND manifest=$p1", project, manifest)!));
         using var q = Cmd(tx, """
             SELECT s.label_json FROM samples s JOIN splits p USING(project,dataset,root_id)
             WHERE s.project=$p0 AND s.dataset=$p1 AND p.part=$p2 ORDER BY s.sample
@@ -203,6 +204,6 @@ public sealed partial class ExperienceStore
         using var reader = q.ExecuteReader();
         List<Example> list = [];
         while (reader.Read()) { if (list.Count % 128 == 0) check?.Invoke(); list.Add(JsonSerializer.Deserialize<Example>(reader.GetString(0))!); }
-        return new(id, project, manifest, list.ToArray());
+        return new(id, project, manifest, list.ToArray(), features);
     }
 }

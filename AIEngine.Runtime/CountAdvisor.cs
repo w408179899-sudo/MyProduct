@@ -8,7 +8,7 @@ public sealed class CountAdvisor : IVersionedAdvisor
 {
     public string PolicyId => policy;
     public string? CompatibilityId { get; private set; }
-    sealed record Model(string Project, string Manifest, int MinGroups, Dictionary<string, Cell> Cells);
+    sealed record Model(string Project, string Manifest, int MinGroups, Dictionary<string, Cell> Cells, FeatureMap? Encoder = null);
     readonly Model model;
     readonly string policy;
     public CountAdvisor(string path, string digest)
@@ -32,7 +32,14 @@ public sealed class CountAdvisor : IVersionedAdvisor
             if (Bundle.Digest(bytes) != spec.Files[section + ".json"].Digest)
                 throw new InvalidDataException("Incompatible " + section);
         }
-        return LoadBundleAsync(root, revision, catalog.Project, catalog.Manifest.S("environment"), catalog.Id, stop);
+        return WithEncoding();
+        async Task<CountAdvisor> WithEncoding()
+        {
+            var loaded = await LoadBundleAsync(root, revision, catalog.Project, catalog.Manifest.S("environment"), catalog.Id, stop).ConfigureAwait(false);
+            if (loaded.model.Encoder?.SpecDigest != FeatureMap.Digest(FeatureSpec.From(catalog.Manifest)))
+                throw new InvalidDataException("Incompatible feature encoder. Retrain on a new dataset.");
+            return loaded;
+        }
     }
     public static async Task<CountAdvisor> LoadBundleAsync(string root, string revision, string project,
         string scenario, string manifest, CancellationToken stop = default)
@@ -75,8 +82,20 @@ public sealed class CountAdvisor : IVersionedAdvisor
         if (!r.State.Valid || (scenario != null && scenario != r.Scope.Scenario) || r.Scope.Project != model.Project || r.Scope.Manifest != model.Manifest || r.Scope.Policy != policy)
             return Reply(Reject.Stale);
         var actions = r.Candidates.Select(x => x.Id).ToArray();
-        if (actions.Length < 2 || actions.Distinct().Count() != actions.Length ||
-            !model.Cells.TryGetValue(CountKey.Create(r.State.DataJson, actions), out var cell) ||
+        if (model.Encoder != null && model.Encoder.Environment != r.Scope.Scenario) return Reply(Reject.Stale);
+        string? key;
+        try
+        {
+            foreach (var c in r.Candidates)
+            {
+                var parameters = Wire.Parse(c.ParametersJson);
+                if (parameters.ValueKind != JsonValueKind.Object || parameters.EnumerateObject().Any()) return Reply(Reject.Uncovered);
+            }
+            key = model.Encoder == null ? CountKey.Create(r.State.DataJson, actions) : model.Encoder.Key(r.State.DataJson, actions);
+        }
+        catch (Exception e) when (e is JsonException or InvalidDataException or InvalidOperationException) { return Reply(Reject.Illegal); }
+        if (key == null || actions.Length < 2 || actions.Distinct().Count() != actions.Length ||
+            !model.Cells.TryGetValue(key, out var cell) ||
             cell.Roots.Count < model.MinGroups) return Reply(Reject.Uncovered);
         string answer = actions.OrderByDescending(x => cell.Counts.GetValueOrDefault(x)).ThenBy(x => x, StringComparer.Ordinal).First();
         if (!cell.Counts.TryGetValue(answer, out long count)) return Reply(Reject.Uncovered);

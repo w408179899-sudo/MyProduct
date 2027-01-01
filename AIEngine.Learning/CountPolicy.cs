@@ -25,6 +25,9 @@ public sealed partial class CountPolicy
     public required string Manifest { get; init; }
     public required string Project { get; init; }
     public required string DatasetId { get; init; }
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public FeatureMap? Encoder { get; init; }
+    string? Key(string raw, string[] actions) => Encoder == null ? CountKey.Create(raw, actions) : Encoder.Key(raw, actions);
     public int MinGroups { get; init; } = 2;
     public HashSet<string> TrainingRoots { get; init; } = new();
     public Dictionary<string, Cell> Cells { get; init; } = new();
@@ -33,7 +36,7 @@ public sealed partial class CountPolicy
     public static CountPolicy Fit(Dataset data, int minGroups = 2, Action? check = null)
     {
         if (minGroups < 1) throw new ArgumentOutOfRangeException(nameof(minGroups));
-        var model = new CountPolicy { Manifest = data.Manifest, Project = data.Project, DatasetId = data.Id, MinGroups = minGroups };
+        var model = new CountPolicy { Encoder = data.Features == null ? null : FeatureMap.Fit(data.Features, data.Rows.Select(r => r.State), check), Manifest = data.Manifest, Project = data.Project, DatasetId = data.Id, MinGroups = minGroups };
         int processed = 0;
         foreach (var ex in data.Rows)
         {
@@ -41,7 +44,7 @@ public sealed partial class CountPolicy
             if (!ex.Candidates.Contains(ex.Action) || ex.CostMs < 0) throw new InvalidDataException("Bad labels");
             model.TrainingRoots.Add(ex.Root);
             if (ex.Ancestor != null) model.TrainingRoots.Add(ex.Ancestor);
-            var key = CountKey.Create(ex.State, ex.Candidates);
+            var key = model.Key(ex.State, ex.Candidates) ?? throw new InvalidDataException("Incompatible training state");
             var timing = key + ":" + ex.Action;
             if (!model.Times.TryGetValue(timing, out var t)) model.Times[timing] = t = new();
             t.Add(ex.CostMs);
@@ -58,7 +61,8 @@ public sealed partial class CountPolicy
     }
     public Estimate Predict(string state, string[] candidates)
     {
-        string key = CountKey.Create(state, candidates);
+        var key = Key(state, candidates);
+        if (key == null) return new(null, null, null);
         if (candidates.Length < 2 || candidates.Distinct().Count() != candidates.Length ||
             !Cells.TryGetValue(key, out var cell) || cell.Roots.Count < MinGroups) return new(null, null, null);
         var action = candidates.OrderByDescending(c => cell.Counts.GetValueOrDefault(c)).ThenBy(x => x, StringComparer.Ordinal).First();
