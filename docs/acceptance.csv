@@ -6,7 +6,7 @@ T04,B02,LaunchReconnectRestoresExactParameters,重连沿用原画像,本地宿�
 T05,C03,DiversityExtremes,单候选与等频熵,合成分布
 T06,C03,NoEvidenceLeavesOutcomesAndCostUnknown,无独立人类证据,拟人性未验证
 T07,B01,UnknownOutcomeBlocksRetriesEvenAfterRemoval,未知操作不重发,模拟执行器
-T08,D01,FailedLoadKeepsModelAndSuccessfulReplacementFencesInflightCalls,坏包保留旧版本和切换隔离,自动退化切回仍需联测
+T08,D01,FaultingTrialRevokesAuthorityAndRestoresOnlyCompatibleShadow,推理退化撤权并回到兼容影子或机械且另测发布回滚和停止 Worker,隔离宿主
 T09,C03,PairedGateChecksIndependentGroupsCoverageAndLosses,独立分组和退化门槛,收益未证实
 T10,A02,RejectsMismatchedUnitsMasksAndActions,两套清单与适配器边界,第二宿主使用合成导出
 T11,E02,RejectsUnpublishedFrames,拒绝非正式观测和训练来源,无现场操作

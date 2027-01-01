@@ -12,7 +12,7 @@ public record WorkItem(string Kind, string Name, string Status, long Revision, s
 public record AdminReply(Guid Id, bool Success, string Json);
 public record InstanceHealth(string Instance, string Session, long Epoch, string Level, string Profile, string Active,
     string? Desired, string? Error, int Pending, long Decisions, long ShadowAnswers, string Status);
-public interface IVersionedAdvisor : IAdvisor { string PolicyId { get; } }
+public interface IVersionedAdvisor : IAdvisor { string PolicyId { get; } string? CompatibilityId => null; }
 public interface IBundleLoader
 {
     Task<IAdvisor> LoadAsync(string root, string bundle, SchemaCatalog schema, KnowledgeState knowledge, CancellationToken stop);

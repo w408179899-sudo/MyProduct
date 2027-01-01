@@ -88,6 +88,13 @@ try {
             $health = Invoke-CheckedDotnet $worker @query --method health | ConvertFrom-Json
         } while ($health.ShadowAnswers -lt 1 -and [DateTime]::UtcNow -lt $until)
         if ($health.Level -ne 'Shadow' -or $health.Active -ne $result.digest -or $health.ShadowAnswers -lt 1) { throw "Host failed to load trained model $($health.Error)" }
+        $server = Start-Process -FilePath dotnet -ArgumentList "$worker serve --data-root $root/lab" -WindowStyle Hidden -PassThru
+        $null = Invoke-CheckedDotnet $worker manage --project sandbox --method overview
+        Stop-Process -Id $server.Id
+        $server.WaitForExit()
+        Start-Sleep -Milliseconds 350
+        $independent = Invoke-CheckedDotnet $worker @query --method health | ConvertFrom-Json
+        if ($independent.Active -ne $health.Active -or $independent.Decisions -le $health.Decisions -or $independent.ShadowAnswers -le $health.ShadowAnswers) { throw 'Host stopped with worker' }
         $disable = @('--method','disable','--revision', $health.Epoch,'--session', $health.Session,'--command',[guid]::NewGuid().ToString())
         $receipt = Invoke-CheckedDotnet $worker @query @disable | ConvertFrom-Json
         $duplicate = Invoke-CheckedDotnet $worker @query @disable | ConvertFrom-Json

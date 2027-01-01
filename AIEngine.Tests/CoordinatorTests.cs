@@ -99,6 +99,93 @@ public sealed class CoordinatorTests : IDisposable
         Assert.True(c.State.Stopped);
         Assert.Equal(0, host.Count);
     }
+    sealed class Version(string id, string contract, bool fault) : IVersionedAdvisor
+    {
+        public string PolicyId => id;
+        public string? CompatibilityId => contract;
+        public int Calls;
+        public ValueTask<Advice> DecideAsync(Request request, CancellationToken stop)
+        {
+            Interlocked.Increment(ref Calls);
+            if (fault) throw new IOException();
+            return ValueTask.FromResult(new Advice(request.Id, request.Scope, request.State.Id, "b", Reject.None, null, null));
+        }
+    }
+    [Fact]
+    public async Task DisableFencesConcurrentLoaderAndFutureRefreshes()
+    {
+        using var c = Open(new Probe());
+        var live = c.State.Binding;
+        var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var model = new TaskCompletionSource<IAdvisor>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var loading = c.SwitchAsync("pending", _ => { started.TrySetResult(); return model.Task; }, expected: live);
+        await started.Task.WaitAsync(TimeSpan.FromSeconds(2));
+        var command = new AdminRequest(Guid.NewGuid(), "disable", live.Project, Session: live.Session, Instance: live.Instance,
+            ExpectedRevision: live.Epoch, CommandId: Guid.NewGuid());
+        Assert.Equal("OK", c.Disable(command).Code);
+        model.SetResult(new Probe());
+        Assert.False(await loading);
+        Assert.False(await c.SwitchAsync("late", _ => model.Task, expected: live));
+        Assert.Equal(Level.Off, c.State.Level);
+        Assert.Equal("mechanical", c.State.Binding.Policy);
+        Assert.Equal(Choice.Mechanical, (await c.TickAsync(host))!.Source);
+    }
+    [Theory]
+    [InlineData("v1", "p1")]
+    [InlineData("v2", "mechanical")]
+    public async Task FaultingTrialRevokesAuthorityAndRestoresOnlyCompatibleShadow(string schema, string expected)
+    {
+        var stable = new Version("p1", "v1", false);
+        using var c = Open(stable);
+        var broken = new Version("p2", schema, true);
+        Assert.True(await c.SwitchAsync("bundle-2", _ => Task.FromResult<IAdvisor>(broken)));
+        Promote(c);
+        var stale = c.State.Binding;
+        for (int i = 0; i < 3; i++)
+        {
+            var action = Assert.IsType<Submission>(await c.TickAsync(host));
+            Assert.Equal(Choice.Mechanical, action.Source);
+            Assert.Equal(Reject.Fault, action.Reason);
+            Assert.True(store.Record(stale, action.ActionId, "ack" + i, "Confirmed", "{}"));
+        }
+        var next = Assert.IsType<Submission>(await c.TickAsync(host));
+        Assert.Equal(expected, next.Scope.Policy);
+        Assert.True(next.Scope.Epoch > stale.Epoch);
+        Assert.Equal(Choice.Mechanical, next.Source);
+        Assert.Equal("rollback:Fault", c.State.LastError);
+        Assert.Equal("bundle-2", c.State.DesiredPolicy);
+        Assert.Equal(3, broken.Calls);
+        Assert.False(c.Degrade(stale, "obsolete"));
+        if (schema == "v1")
+        {
+            Assert.Equal(Level.Shadow, c.State.Level);
+            Assert.True(SpinWait.SpinUntil(() => c.LastDiagnostic?.Epoch == next.Scope.Epoch, 2000));
+            Assert.Equal(Reject.None, c.LastDiagnostic!.Reason);
+            Assert.Equal(1, stable.Calls);
+            Assert.True(c.Degrade(next.Scope, "loss"));
+        }
+        Assert.Equal(Level.Off, c.State.Level);
+        Assert.Equal("mechanical", c.State.Binding.Policy);
+    }
+    [Fact]
+    public async Task ShadowFailuresRollBackOnceAndCannotResurrectAfterDisable()
+    {
+        using var c = Open(new Version("p1", "v1", false));
+        var broken = new Version("broken", "v1", true);
+        Assert.True(await c.SwitchAsync("bad", _ => Task.FromResult<IAdvisor>(broken)));
+        for (int n = 1; n <= 3; n++)
+        {
+            var action = Assert.IsType<Submission>(await c.TickAsync(host));
+            Assert.True(store.Record(action.Scope, action.ActionId, "ok" + n, "Confirmed", "{}"));
+            Assert.True(SpinWait.SpinUntil(() => c.LastDiagnostic?.ConsecutiveFailures == n, 2000));
+        }
+        var restored = Assert.IsType<Submission>(await c.TickAsync(host));
+        Assert.Equal("p1", restored.Scope.Policy);
+        c.Unplug();
+        Assert.False(c.Degrade(restored.Scope, "late"));
+        Assert.Equal(Level.Off, c.State.Level);
+    }
+
     [Theory]
     [InlineData(FrameSource.Raw)]
     [InlineData(FrameSource.Training)]

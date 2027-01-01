@@ -1,3 +1,4 @@
+using AIEngine.Sandbox.Host;
 using AIEngine.Data;
 using AIEngine.Learning;
 using AIEngine.Sandbox;
@@ -7,6 +8,15 @@ namespace AIEngine.Tests;
 
 public sealed class LearningTests : IDisposable
 {
+    sealed class GridTestPort : IPublishedHost, Core.ITeacher
+    {
+        int count;
+        public Frame CapturePublished(Core.Binding live) => new(FrameSource.Published, new("request" + count++, live,
+            new("state", 1, 1000, "clock", "{\"goalX\":3,\"x\":0}", true), [new("right", "move", "{}", ["move"], true), new("wait", "wait", "{}", [], true)], 9000));
+        public bool StillLegal(Core.Request r, Core.Candidate c) => true;
+        public bool TrySubmit(string id, Core.Candidate c) => true;
+        public string Suggest(Core.Request r) => "right";
+    }
     readonly string dir = Directory.CreateTempSubdirectory("learn-").FullName;
     public void Dispose() => Directory.Delete(dir, true);
     static string Fixture(string f) => Path.Combine(AppContext.BaseDirectory, "Fixtures", f);
@@ -153,7 +163,7 @@ public sealed class LearningTests : IDisposable
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
-    public void LeaseAndPublish(bool invalidate)
+    public async Task LeaseAndPublish(bool invalidate)
     {
         using var a = new ExperienceStore(dir);
         Populate(a);
@@ -194,7 +204,22 @@ public sealed class LearningTests : IDisposable
             Assert.Equal("mechanical", a.ReadRelease("sandbox", scope).Bundle);
             return;
         }
+        var binding = new Core.Binding("sandbox", "host", "s", "ep", "grid-v1", "m1", "fixed", "mechanical", 1);
+        using var controls = new ControlStore(Path.Combine(dir, "host"));
+        var port = new GridTestPort();
+        using var host = new Coordinator(controls, port, binding, () => 1, TimeSpan.FromSeconds(1));
+        var follower = new ReleaseFollower(host, dir, scope, () => new Runtime.BundleLoader());
+        Assert.True(await follower.Refresh(default));
+        Assert.Equal(Core.Level.Off, host.State.Level);
         Assert.True(b.Publish(current, 13, "r2", scope, "ds", revision, 0));
+        Assert.True(await follower.Refresh(default));
+        Assert.Equal(Core.Level.Shadow, host.State.Level);
+        Assert.Equal(revision, host.State.DesiredPolicy);
+        Assert.Equal(model.Save(dir), host.State.Binding.Policy);
+        var action = Assert.IsType<Submission>(await host.TickAsync(port));
+        Assert.True(controls.Record(action.Scope, action.ActionId, "ack", "Confirmed", "{}"));
+        Assert.True(SpinWait.SpinUntil(() => host.LastDiagnostic?.Suggestion == "right", 2000));
+        var secondFollower = new ReleaseFollower(host, dir, scope, () => new Runtime.BundleLoader());
         Assert.Equal(revision, a.ReadRelease("sandbox", scope).Bundle);
         Assert.False(a.Rollback("sandbox", scope, 0));
         var rollback = new Core.AdminRequest(Guid.NewGuid(), "rollback", "sandbox", Scope: scope, ExpectedRevision: 1, CommandId: Guid.NewGuid());
@@ -203,6 +228,11 @@ public sealed class LearningTests : IDisposable
         Assert.Equal("OK", a.Command(rollback).Code);
         Assert.Equal("OK", b.Command(rollback with { Id = Guid.NewGuid() }).Code);
         Assert.Equal("Conflict", a.Command(rollback with { CommandId = Guid.NewGuid() }).Code);
+        Assert.True(await follower.Refresh(default));
+        Assert.Equal(Core.Level.Off, host.State.Level);
+        Assert.Equal("mechanical", host.State.Binding.Policy);
+        Assert.False(await secondFollower.Refresh(default));
+        Assert.Equal(Core.Choice.Mechanical, (await host.TickAsync(port))!.Source);
         Assert.Equal(2, b.ReadRelease("sandbox", scope).Revision);
         Assert.Equal("mechanical", b.ReadRelease("sandbox", scope).Bundle);
     }

@@ -7,6 +7,7 @@ namespace AIEngine.Runtime;
 public sealed class CountAdvisor : IVersionedAdvisor
 {
     public string PolicyId => policy;
+    public string? CompatibilityId { get; private set; }
     sealed record Model(string Project, string Manifest, int MinGroups, Dictionary<string, Cell> Cells);
     readonly Model model;
     readonly string policy;
@@ -53,6 +54,15 @@ public sealed class CountAdvisor : IVersionedAdvisor
             if (advice.Id != item.Answer || advice.Score != item.Probability ||
                advice.Reason != (item.Answer == null ? Reject.Uncovered : Reject.None)) throw new InvalidDataException("Golden prediction mismatch");
         }
+        advisor.CompatibilityId = Bundle.Digest(JsonSerializer.SerializeToUtf8Bytes(new
+        {
+            project,
+            scenario,
+            manifest,
+            spec.KnowledgeRevision,
+            features = spec.Files["features.json"].Digest,
+            actions = spec.Files["actions.json"].Digest
+        }));
         advisor.scenario = scenario;
         return advisor;
     }

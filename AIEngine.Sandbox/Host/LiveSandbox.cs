@@ -61,7 +61,7 @@ internal sealed class LiveSandbox : IPublishedHost, ITeacher
             state.LastError, pending, Interlocked.Read(ref decisions), Interlocked.Read(ref answers),
             pending > 0 ? "Reconciling" : state.Level == Level.Off ? "Mechanical" : "Shadow");
     }
-    public async Task<int> Run(string root, string instance, string? source, string? candidate, CancellationToken shutdown)
+    public async Task<int> Run(string root, string instance, string? source, string? candidate, CancellationToken shutdown, string? follow = null)
     {
         string session = Guid.NewGuid().ToString("N");
         const string project = "sandbox";
@@ -72,18 +72,25 @@ internal sealed class LiveSandbox : IPublishedHost, ITeacher
         var binding = new Binding(project, instance, session, "demo", "grid", "grid-off", profile.Id.ToString("N"), "mechanical", 1);
         using var coordinator = new Coordinator(store, this, binding, () => clock.ElapsedTicks, TimeSpan.FromMilliseconds(50));
         using var stop = CancellationTokenSource.CreateLinkedTokenSource(shutdown);
+        if (follow != null && (source == null || candidate != null)) throw new ArgumentException("Follow needs --source and excludes --bundle");
+        static IBundleLoader Loader()
+        {
+            var path = Path.Combine(AppContext.BaseDirectory, "AIEngine.Runtime.dll");
+            return (IBundleLoader)Activator.CreateInstance(AssemblyLoadContext.Default.LoadFromAssemblyPath(path).GetType("AIEngine.Runtime.BundleLoader", true)!)!;
+        }
         if (source != null && candidate != null)
         {
             await coordinator.SwitchAsync(candidate, async token =>
             {
-                var path = Path.Combine(AppContext.BaseDirectory, "AIEngine.Runtime.dll");
-                var loader = (IBundleLoader)Activator.CreateInstance(AssemblyLoadContext.Default.LoadFromAssemblyPath(path).GetType("AIEngine.Runtime.BundleLoader", true)!)!;
+                var loader = Loader();
                 if (!File.Exists(Path.Combine(source, "experience.db"))) throw new FileNotFoundException("Missing experience");
                 using var data = new ExperienceStore(source, readOnly: true);
                 var schema = new SchemaCatalog(data.ManifestSource(project, binding.Manifest));
                 return await loader.LoadAsync(source, candidate, schema, data.Knowledge(project, binding.Manifest), token);
             }, stop.Token);
         }
+        var follower = follow == null ? null : new ReleaseFollower(coordinator, source!, follow, Loader);
+        var watch = follower == null ? Task.CompletedTask : Task.Run(() => follower.Watch(stop.Token));
         var worker = Loop(coordinator, store, stop.Token);
         try
         {
@@ -116,7 +123,7 @@ internal sealed class LiveSandbox : IPublishedHost, ITeacher
         finally
         {
             stop.Cancel();
-            try { await worker; } catch (OperationCanceledException) when (stop.IsCancellationRequested) { }
+            try { await Task.WhenAll(worker, watch); } catch (OperationCanceledException) when (stop.IsCancellationRequested) { }
         }
         return 0;
     }

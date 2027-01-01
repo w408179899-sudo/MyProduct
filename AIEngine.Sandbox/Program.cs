@@ -7,7 +7,7 @@ if (args.FirstOrDefault() == "host")
     using var stop = new CancellationTokenSource();
     Console.CancelKeyPress += (_, e) => { e.Cancel = true; stop.Cancel(); };
     return await new AIEngine.Sandbox.Host.LiveSandbox().Run(opts["--data-root"], opts["--instance"],
-        opts.GetValueOrDefault("--source"), opts.GetValueOrDefault("--bundle"), stop.Token);
+        opts.GetValueOrDefault("--source"), opts.GetValueOrDefault("--bundle"), stop.Token, opts.GetValueOrDefault("--follow"));
 }
 
 if (args.Length == 2 && args[0] == "collect")

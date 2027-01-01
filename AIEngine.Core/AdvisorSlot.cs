@@ -4,14 +4,14 @@ using System.Text.Json;
 namespace AIEngine.Core;
 
 public sealed record AdvisoryResult(Advice? Advice, Reject Reason);
-public sealed record Diagnostic(string RequestId, long Epoch, Reject Reason, string? Suggestion, bool Shadow);
+public sealed record Diagnostic(string RequestId, long Epoch, Reject Reason, string? Suggestion, bool Shadow, int ConsecutiveFailures = 0, long CompletedAt = 0);
 
 // One slot per host instance. A timeout never releases capacity until the underlying call actually returns.
 public sealed class AdvisorSlot
 {
     int occupied;
     int failures;
-    long reopen;
+    long reopen, failureEpoch;
     Diagnostic? last;
     public Diagnostic? Last => Volatile.Read(ref last);
     public bool Busy => Volatile.Read(ref occupied) != 0;
@@ -53,7 +53,7 @@ public sealed class AdvisorSlot
         var tick = now();
         if (tick < r.State.Tick) return Refuse(Reject.Stale);
         if (limit <= TimeSpan.Zero || tick >= r.DeadlineTick) return Refuse(Reject.Timeout);
-        if (Stopwatch.GetTimestamp() < Interlocked.Read(ref reopen)) return Refuse(Reject.Disabled);
+        if (r.Scope.Epoch == Interlocked.Read(ref failureEpoch) && Stopwatch.GetTimestamp() < Interlocked.Read(ref reopen)) return Refuse(Reject.Disabled);
         if (Interlocked.CompareExchange(ref occupied, 1, 0) != 0) return Refuse(Reject.Busy);
         double ms = Math.Min(60000, Math.Min(limit.TotalMilliseconds, (r.DeadlineTick - tick) * 1000d / r.State.Hz));
         var call = Observe(advisor, r, now, TimeSpan.FromMilliseconds(ms), shadow, stop);
@@ -80,14 +80,19 @@ public sealed class AdvisorSlot
         catch (TimeoutException) { reason = Reject.Timeout; }
         catch (OperationCanceledException) when (stop.IsCancellationRequested) { reason = Reject.Disabled; }
         catch (Exception) { reason = Reject.Fault; }
-        if (reason is Reject.Timeout or Reject.Fault)
+        if (Interlocked.Exchange(ref failureEpoch, r.Scope.Epoch) != r.Scope.Epoch)
+        {
+            Interlocked.Exchange(ref failures, 0);
+            Interlocked.Exchange(ref reopen, 0);
+        }
+        if (reason is Reject.Timeout or Reject.Fault or Reject.Illegal or Reject.Stale)
         {
             if (Interlocked.Increment(ref failures) >= 3)
                 Interlocked.Exchange(ref reopen, Stopwatch.GetTimestamp() + Stopwatch.Frequency * 5);
         }
-        else if (reason == Reject.None) Interlocked.Exchange(ref failures, 0);
+        else Interlocked.Exchange(ref failures, 0);
         if (reason != Reject.None) advice = null;
-        Volatile.Write(ref last, new Diagnostic(r.Id, r.Scope.Epoch, reason, advice?.Id, shadow));
+        Volatile.Write(ref last, new Diagnostic(r.Id, r.Scope.Epoch, reason, advice?.Id, shadow, failures, Stopwatch.GetTimestamp()));
         if (pending.IsCompleted)
         {
             _ = pending.Exception;
