@@ -47,6 +47,7 @@ public sealed partial class CountPolicy
             t.Add(ex.CostMs);
             if (!model.Transitions.TryGetValue(timing, out var dynamics)) model.Transitions[timing] = dynamics = new();
             dynamics.Add(ex);
+            model.AddOutcome(ex);
             if (ex.Source is not ("mechanical" or "human")) continue;
             if (!model.Cells.TryGetValue(key, out var cell)) model.Cells[key] = cell = new();
             cell.Roots.Add(ex.Ancestor ?? ex.Root);

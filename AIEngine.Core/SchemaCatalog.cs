@@ -81,6 +81,13 @@ public sealed class SchemaCatalog
                 x.ValueKind != JsonValueKind.String || !features.ContainsKey(x.GetString()!) || !seen.Add(x.GetString()!)))
                 throw new InvalidDataException("trainingRequires:invalid feature");
         }
+        if (Manifest.TryGetProperty("risk", out var risk) && (risk.S("definition") != "latched" ||
+            features.GetValueOrDefault(risk.S("feature")) != "bool" || masks.ContainsValue(risk.S("feature")) ||
+            !risk.TryGetProperty("windowMs", out var window) || window.ValueKind != JsonValueKind.Number ||
+            !window.TryGetInt64(out var ms) || ms < 1 || ms > 86400000)) throw new InvalidDataException("risk:definition");
+        if (Manifest.TryGetProperty("authorizedHumanSessions", out var authorized) &&
+            (authorized.ValueKind != JsonValueKind.Array || authorized.EnumerateArray().Any(x => x.ValueKind != JsonValueKind.String || string.IsNullOrWhiteSpace(x.GetString()))))
+            throw new InvalidDataException("authorizedHumanSessions:invalid");
         if (actions.Count == 0 || features.Count == 0) throw new InvalidDataException("manifest:empty");
     }
 

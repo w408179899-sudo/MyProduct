@@ -92,6 +92,18 @@ dotnet "$root/host/AIEngine.Sandbox.dll" learned-trial --source "$root/lab" --bu
 
 只在固定格网使用三次 L3 试验授权，不改变发布指针。teacher 使用原机械路线，recovery 使用同图上的另一套合法机械策略。每次重跑建立独立目录，包含本次清单、日志、经验库与宿主账本。模型接管只认实际提交和正式反馈。输出 savedSteps 为机械单独运行步数减混合运行步数。当前模型在第一组打平，在第二组多走两步。该地图用于功能检查，不能作为独立晋升证据。
 
+### 风险与整场结果
+
+清单可以预登记 `"risk":{"feature":"danger","definition":"latched","windowMs":120}`。danger 必须是同一任务中发生后保持为真的布尔值。重复切换的瞬时状态不符合此定义。以实际提交为窗口起点，只有提交前已知为假、窗口内明确观察到变真的记录可标正例。负例需要窗口结束时或之后仍为假的观察。跨时钟、截断、锁存值回退及首次阳性过晚均不能推断相应标签。未配置的清单没有风险标签。
+
+完整任务按 policy 和 trialArm 保存一次终局结果、成本、整场奖励及实际选择概率。未闭合、未知分配概率及未审核示范不生成整场标签。清单中的 authorizedHumanSessions 仅用于声明已获许可的人工示范会话。原始日志中的 human 字样不能自动授权示范。
+
+~~~powershell
+dotnet $w outcomes --data-root $dataRoot --project sandbox --dataset lab --digest $digest --partition test
+~~~
+
+命令读取冻结分区和已保存的模型摘要。risk 按前置状态、候选与实际动作统计观察风险。return 按策略和组统计失败与耗时。概率采用加一平滑，训练独立根数量不足时拒答。报告覆盖、Brier 和时长平均绝对误差。没有风险证据时对应分数为 null。实测关联不能代替配对收益证据。
+
 ### 自动训练等待与恢复
 
 watch 首次扫描也会登记空目录，按项目、清单与算法保存等待作业。独立轨迹根不足三个会显示 WaitingForData。清单可选增加 `"trainingRequires":["energy"]`。列表中的字段须已声明，动作前后均已知才纳入训练。缺失值仍可回放，有效零值保留。因缺少这些字段而无法得到足够样本时显示 WaitingForCapability 和 missing。知识状态未就绪也会阻止训练。清单内容变化需新 ID 和对应事件。

@@ -5,7 +5,9 @@ namespace AIEngine.Data;
 
 public sealed record Example(string Root, string Episode, string Source, string State, string[] Candidates,
     string Action, long CostMs, string Next, string[] Lineage,
-    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] string? Ancestor = null);
+    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] string? Ancestor = null,
+    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] RiskOutcome? Risk = null,
+    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] EpisodeOutcome? Outcome = null);
 public sealed record Discovery(string JobId, string Status, string? Dataset, string[] Missing);
 public sealed record Dataset(string Id, string Project, string Manifest, Example[] Rows);
 
@@ -111,6 +113,8 @@ public sealed partial class ExperienceStore
             var leaf = starts[0].GetProperty("payload").S("root");
             var root = Origin(leaf);
             var replay = Correlator.Build(rows, window);
+            var labels = new OutcomeLabels(descriptor, rows, replay);
+            int offset = data.Count;
             var payload = rows.ToDictionary(e => e.S("eid"), e => e.GetProperty("payload"));
             foreach (var sample in replay.Samples)
             {
@@ -125,8 +129,12 @@ public sealed partial class ExperienceStore
                     if (unknown.Length > 0) { absent.UnionWith(unknown); continue; }
                 }
                 var candidates = decision.GetProperty("candidates").EnumerateArray().Select(e => e.GetString()!).Order(StringComparer.Ordinal).ToArray();
-                data.Add(new(root, ids[1], decision.S("source"), payload[ids[0]].GetProperty("state").GetRawText(),
-                    candidates, sample.Action, sample.CostMs, payload[ids[3]].GetProperty("state").GetRawText(), ids, root == leaf ? null : root));
+                data.Add(new(root, ids[1], labels.Source(ids[1]), payload[ids[0]].GetProperty("state").GetRawText(),
+                    candidates, sample.Action, sample.CostMs, payload[ids[3]].GetProperty("state").GetRawText(), ids, root == leaf ? null : root, labels.Risk(ids)));
+            }
+            if (data.Count - offset == replay.Decisions && labels.Return() is { } outcome)
+            {
+                data[offset] = data[offset] with { Outcome = outcome };
             }
         }
         var groups = data.Select(x => x.Root).Distinct().Order(StringComparer.Ordinal).ToArray();
@@ -163,7 +171,10 @@ public sealed partial class ExperienceStore
         {
             Execute(tx, "INSERT INTO samples VALUES($p0,$p1,$p2,$p3,'transition','confirmed',$p4)",
                 project, id, row.Episode, row.Root, JsonSerializer.Serialize(row));
-            foreach (var eid in row.Lineage) Execute(tx, "INSERT INTO lineage VALUES($p0,$p1,$p2,$p3)", project, id, row.Episode, eid);
+            var evidence = row.Lineage.AsEnumerable();
+            if (row.Risk is { } risk) evidence = evidence.Append(risk.Observation);
+            if (row.Outcome is { } outcome) evidence = evidence.Append(outcome.TerminalEvent).Concat(outcome.Rewards.Select(x => x.EventId));
+            foreach (var eid in evidence.Distinct()) Execute(tx, "INSERT INTO lineage VALUES($p0,$p1,$p2,$p3)", project, id, row.Episode, eid);
         }
         return new(id, project, manifestId, data.ToArray());
     }

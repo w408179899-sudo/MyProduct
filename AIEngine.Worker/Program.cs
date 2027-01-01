@@ -54,7 +54,7 @@ try
         Console.WriteLine("{\"restored\":true}"); return 0;
     }
     using var store = new ExperienceStore(Arg("data-root"));
-    var project = command is "train" or "evaluate" or "transitions" && !pairs.ContainsKey("--project")
+    var project = command is "train" or "evaluate" or "transitions" or "outcomes" && !pairs.ContainsKey("--project")
         ? store.ResolveProject(Arg("dataset")) : Arg("project");
     using var resources = new TrainingResources(Arg("data-root"), budget);
     if (command == "measure-fit")
@@ -177,6 +177,7 @@ try
         var part = Arg("partition");
         if (part is not ("validation" or "test")) throw new ArgumentException("Expected validation or test");
         var held = store.Partition(project, dataset, part);
+        if (command == "outcomes") return model.EvaluateOutcomes(held);
         if (command == "forecast")
         {
             var limits = JsonSerializer.Deserialize<Dictionary<string, double>>(File.ReadAllText(Arg("limits"))) ?? throw new ArgumentException("Missing limits");
@@ -202,7 +203,7 @@ try
         "backup" => new { path = store.BackupSnapshot(Arg("destination")) },
         "freeze" => Freeze(),
         "train" => Train(),
-        "evaluate" or "transitions" or "forecast" => Evaluate(),
+        "evaluate" or "transitions" or "forecast" or "outcomes" => Evaluate(),
         "import" => store.Import(project, File.ReadAllText(Arg("manifest")), Arg("input"), pairs.GetValueOrDefault("--generation")),
         "replay" => store.Replay(project, Arg("session"), Arg("episode"), pairs.GetValueOrDefault("--instance")),
         _ => throw new ArgumentException("Expected import, replay, overview, freeze, pipeline, train, evaluate, day, reports, backup, restore, serve or audit-wow")

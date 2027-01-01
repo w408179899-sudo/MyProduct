@@ -53,6 +53,8 @@ try {
     $score = Invoke-CheckedDotnet $worker evaluate --candidate $train.artifactId --baseline mechanical --dataset lab --objective imitation --data-root "$root/lab" | ConvertFrom-Json
     if (!$score.reportId -or $score.hits -ne 38 -or $score.verdict -ne 'insufficient') { throw 'Evaluation contract mismatch' }
     Invoke-CheckedDotnet $worker evaluate @lab --digest $result.digest --partition test
+    $outcomes = Invoke-CheckedDotnet $worker outcomes @lab --digest $result.digest --partition test | ConvertFrom-Json
+    if ($outcomes.return.eligible -ne 4 -or $outcomes.return.answered -ne 4 -or $outcomes.risk.eligible -ne 0 -or $null -ne $outcomes.risk.brier) { throw 'Frozen task outcome mismatch' }
     Invoke-CheckedDotnet $worker transitions @lab --digest $result.digest --partition test
     $forecast = Invoke-CheckedDotnet $worker forecast @lab --digest $result.digest --partition test --limits docs/implementation-v1/grid-limits.json --horizon 12 --time-limit 0 | ConvertFrom-Json
     if ($forecast.trajectories -ne 4 -or $forecast.accepted -le 0) { throw 'Forecast partition mismatch' }
@@ -200,7 +202,7 @@ try {
     [ordered]@{
         revision=$revision; protocol=1; sdk=(dotnet --version); architecture=$env:PROCESSOR_ARCHITECTURE
         seed=17; tests=$trx.TestRun.ResultSummary.Counters.passed; evidence=$evidence
-        inputs=$inputHashes; importWatermark=$day.watermark; evaluation=$score; gridVerdict=$grid.verdict
+        inputs=$inputHashes; importWatermark=$day.watermark; evaluation=$score; outcomes=$outcomes; gridVerdict=$grid.verdict
         disabled=$off; trial=$on; learnedTrial=$trained; alternateTrial=$alternate; offlineShadow=$comparison
         scope='Related tests only. No live deployment, benchmark rerun, human validation or promotion.'
     } | ConvertTo-Json -Depth 10 | Set-Content -Encoding UTF8 "$root/acceptance.json"
