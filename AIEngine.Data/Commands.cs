@@ -57,7 +57,7 @@ public sealed partial class ExperienceStore
                     WHERE project=$p0 AND id=$p1 AND generation=$p2 AND status IN ('Ready','Running','Evaluating','Retry')
                     """,
                 "resume" => """
-                    UPDATE jobs SET generation=generation+1,status='Ready',owner=NULL,lease_until=NULL
+                    UPDATE jobs SET generation=generation+1,status='Ready',attempt=0,owner=NULL,lease_until=NULL
                     WHERE project=$p0 AND id=$p1 AND generation=$p2 AND status IN ('Paused','Retry')
                     """,
                 _ => """
@@ -77,14 +77,17 @@ public sealed partial class ExperienceStore
         return result;
     }
 
-    public (string Id, JobConfig Task)? NextReady(long now)
+    public (string Id, JobConfig Task)? NextReady(long now, string autoProject = "", string autoManifest = "")
     {
         using var tx = db.BeginTransaction(deferred: true);
         using var q = Cmd(tx, """
-            SELECT id,config FROM jobs WHERE (status='Ready' OR (status IN ('Running','Evaluating') AND lease_until<=$p0))
+            SELECT id,config FROM jobs WHERE (status='Ready' OR (status IN ('Running','Evaluating','Retry') AND lease_until<=$p0))
             AND json_extract(CASE WHEN json_valid(config) THEN config ELSE '{}' END,'$.algorithm')='clone-v1'
+            AND ($p1='' OR (project=$p1 AND EXISTS(
+                SELECT 1 FROM datasets d WHERE d.project=jobs.project AND d.manifest=$p2 AND d.dataset LIKE 'auto-%'
+                AND d.dataset=json_extract(CASE WHEN json_valid(config) THEN config ELSE '{}' END,'$.id'))))
             ORDER BY rowid LIMIT 1
-            """, now);
+            """, now, autoProject, autoManifest);
         using var r = q.ExecuteReader();
         return r.Read() ? (r.GetString(0), JsonSerializer.Deserialize<JobConfig>(r.GetString(1))!) : null;
     }

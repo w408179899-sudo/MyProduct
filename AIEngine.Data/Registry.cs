@@ -20,14 +20,16 @@ public sealed partial class ExperienceStore
         return result;
     }
 
-    public Lease? Claim(string project, string job, string owner, long now, long until)
+    public Lease? Claim(string project, string job, string owner, long now, long until, int maxActive = int.MaxValue)
     {
         using var tx = db.BeginTransaction();
         using var q = Cmd(tx, """
            UPDATE jobs SET owner=$p2,generation=generation+1,attempt=attempt+1,status='Running',lease_until=$p4
            WHERE project=$p0 AND id=$p1 AND $p4>$p3 AND
-           (status='Ready' OR (status IN ('Running','Evaluating') AND lease_until<=$p3)) RETURNING generation
-           """, project, job, owner, now, until);
+           (status='Ready' OR (status IN ('Running','Evaluating','Retry') AND lease_until<=$p3))
+           AND (SELECT count(*) FROM jobs WHERE status IN ('Running','Evaluating') AND lease_until>$p3)<$p5
+           RETURNING generation
+           """, project, job, owner, now, until, maxActive);
         if (q.ExecuteScalar() is not long generation) return null;
         tx.Commit();
         return new(project, job, owner, generation);

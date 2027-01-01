@@ -109,7 +109,7 @@ public sealed partial class ExperienceStore
         return result;
     }
 
-    public Dataset Partition(string project, string id, string part)
+    public Dataset Partition(string project, string id, string part, Action? check = null)
     {
         if (part is not ("train" or "validation" or "test")) throw new ArgumentException("Unknown partition");
         using var tx = db.BeginTransaction(deferred: true);
@@ -121,7 +121,7 @@ public sealed partial class ExperienceStore
             """, project, id, part);
         using var reader = q.ExecuteReader();
         List<Example> list = [];
-        while (reader.Read()) list.Add(JsonSerializer.Deserialize<Example>(reader.GetString(0))!);
+        while (reader.Read()) { if (list.Count % 128 == 0) check?.Invoke(); list.Add(JsonSerializer.Deserialize<Example>(reader.GetString(0))!); }
         return new(id, project, manifest, list.ToArray());
     }
 }

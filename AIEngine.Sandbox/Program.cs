@@ -1,6 +1,14 @@
 using AIEngine.Sandbox;
 using System.Text.Json;
 if (args.FirstOrDefault() == "measure") return await LoadProbe.Run(args);
+if (args.FirstOrDefault() == "host")
+{
+    var opts = args.Skip(1).Chunk(2).ToDictionary(p => p[0], p => p[1]);
+    using var stop = new CancellationTokenSource();
+    Console.CancelKeyPress += (_, e) => { e.Cancel = true; stop.Cancel(); };
+    return await new AIEngine.Sandbox.Host.LiveSandbox().Run(opts["--data-root"], opts["--instance"],
+        opts.GetValueOrDefault("--source"), opts.GetValueOrDefault("--bundle"), stop.Token);
+}
 
 if (args.Length == 2 && args[0] == "collect")
 {

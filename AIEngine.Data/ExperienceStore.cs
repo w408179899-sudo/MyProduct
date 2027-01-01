@@ -11,12 +11,13 @@ public sealed partial class ExperienceStore : IDisposable
 {
     static readonly UTF8Encoding Utf8 = new(false, true);
     readonly SqliteConnection db;
-    public ExperienceStore(string root)
+    public ExperienceStore(string root, bool readOnly = false)
     {
-        Directory.CreateDirectory(root);
+        if (!readOnly) Directory.CreateDirectory(root);
         db = new SqliteConnection(new SqliteConnectionStringBuilder
         {
             DataSource = Path.Combine(root, "experience.db"),
+            Mode = readOnly ? SqliteOpenMode.ReadOnly : SqliteOpenMode.ReadWriteCreate,
             ForeignKeys = true,
             Pooling = false,
             DefaultTimeout = 5
@@ -27,7 +28,8 @@ public sealed partial class ExperienceStore : IDisposable
             using var cmd = db.CreateCommand();
             cmd.CommandText = "PRAGMA user_version";
             long v = (long)cmd.ExecuteScalar()!;
-            if (v is not (0 or 3)) throw new InvalidDataException("Unsupported DB version");
+            if (v is not (0 or 3) || readOnly && v != 3) throw new InvalidDataException("Unsupported DB version");
+            if (readOnly) return;
             cmd.CommandText = "PRAGMA journal_mode=WAL";
             cmd.ExecuteNonQuery();
             using var tx = db.BeginTransaction();

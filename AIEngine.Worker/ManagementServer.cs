@@ -4,29 +4,30 @@ using AIEngine.Core;
 using AIEngine.Data;
 internal static class ManagementServer
 {
-    static async Task Schedule(string root, CancellationToken stop)
+    static async Task Schedule(string root, TrainingResources resources, CancellationToken stop)
     {
         using var worker = new ExperienceStore(root);
         while (!stop.IsCancellationRequested)
         {
             try
             {
-                if (worker.NextReady(DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()) is { } task)
-                    TrainingJob.Run(worker, root, task.Task.project, task.Task.id, stop, task.Task.seed, task.Id);
+                if (resources.Sample().Allowed && worker.NextReady(DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()) is { } task)
+                    TrainingJob.Run(worker, root, task.Task.project, task.Task.id, stop, task.Task.seed, task.Id, resources);
             }
             catch (Exception ex) { Console.Error.WriteLine(ex.Message); }
             await Task.Delay(500, stop);
         }
     }
     public sealed record Source(string Project, string Manifest, string Root, string Index);
-    public static async Task<int> Run(string root, CancellationToken cancel, Source? source = null)
+    public static async Task<int> Run(string root, CancellationToken cancel, ResourceBudget budget, Source? source = null)
     {
         using var stop = CancellationTokenSource.CreateLinkedTokenSource(cancel);
-        var scheduler = Task.Run(() => Schedule(root, stop.Token));
-        try { return await Serve(root, stop.Token, source); }
+        using var resources = new TrainingResources(root, budget);
+        var scheduler = Task.WhenAll(Enumerable.Range(0, budget.Concurrency).Select(_ => Task.Run(() => Schedule(root, resources, stop.Token))));
+        try { return await Serve(root, stop.Token, source, resources); }
         finally { stop.Cancel(); try { await scheduler; } catch (OperationCanceledException) { } }
     }
-    static async Task<int> Serve(string root, CancellationToken cancel, Source? source)
+    static async Task<int> Serve(string root, CancellationToken cancel, Source? source, TrainingResources resources)
     {
         using var store = new ExperienceStore(root);
         while (!cancel.IsCancellationRequested)
@@ -48,6 +49,7 @@ internal static class ManagementServer
                         "knowledge-preview" when source?.Project == r.Project => store.InspectKnowledge(r.Project, source.Manifest, source.Root, source.Index),
                         "knowledge-apply" or "knowledge-test" or "knowledge-verify" or "knowledge-dispute" when source?.Project == r.Project =>
                             store.KnowledgeCommand(r, source.Manifest, source.Root, source.Index),
+                        "budget" => resources.Sample(),
                         "work" => store.Work(r.Project),
                         "submit" or "pause" or "resume" or "rollback" => store.Command(r),
                         "overview" => store.Overview(r.Project),

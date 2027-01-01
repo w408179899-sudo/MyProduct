@@ -55,11 +55,26 @@ try {
     $off = Invoke-CheckedDotnet $hostDll handoff "$root/off" | ConvertFrom-Json
     Copy-Item AIEngine.Runtime/bin/Release/net8.0/AIEngine.Runtime.dll "$root/host/"
     $on = Invoke-CheckedDotnet $hostDll handoff "$root/on" | ConvertFrom-Json
-    if ($off.mode -ne 'mechanical' -or $on.mode -ne 'sandbox-trial' -or $on.late -ne $false -or $on.final -ne 'Off') { throw 'Handoff mismatch' }
+    if ($off.mode -ne 'mechanical' -or $off.route -ne 'RLURRRRD' -or $on.mode -ne 'sandbox-trial' -or $on.route -ne 'URRRRD' -or $on.late -ne $false -or $on.final -ne 'Off') { throw 'Handoff mismatch' }
     $priorPipe = $env:AIENGINE_PIPE_INSTANCE
     $env:AIENGINE_PIPE_INSTANCE = [guid]::NewGuid().ToString()
     $server = $null
+    $simulation = $null
     try {
+        $simulation = Start-Process -FilePath dotnet -ArgumentList "$hostDll host --instance demo --data-root $root/simulation --source $root/lab --bundle $($result.bundle)" -WindowStyle Hidden -PassThru -RedirectStandardError "$root/host-errors.txt"
+        $query = @('manage','--project','sandbox','--instance','demo')
+        $until = [DateTime]::UtcNow.AddSeconds(8)
+        do {
+            Start-Sleep -Milliseconds 200
+            $health = Invoke-CheckedDotnet $worker @query --method health | ConvertFrom-Json
+        } while ($health.ShadowAnswers -lt 1 -and [DateTime]::UtcNow -lt $until)
+        if ($health.Level -ne 'Shadow' -or $health.Active -ne $result.digest -or $health.ShadowAnswers -lt 1) { throw "Host failed to load trained model $($health.Error)" }
+        $disable = @('--method','disable','--revision', $health.Epoch,'--session', $health.Session,'--command',[guid]::NewGuid().ToString())
+        $receipt = Invoke-CheckedDotnet $worker @query @disable | ConvertFrom-Json
+        $duplicate = Invoke-CheckedDotnet $worker @query @disable | ConvertFrom-Json
+        if ($receipt.Code -ne 'OK' -or $duplicate.Revision -ne $receipt.Revision) { throw 'Host disable replay mismatch' }
+        $after = Invoke-CheckedDotnet $worker @query --method health | ConvertFrom-Json
+        if ($after.Level -ne 'Off' -or $after.Epoch -ne $receipt.Revision -or $after.Decisions -le $health.Decisions) { throw 'Mechanical continuation failed' }
         $knowledge = @('--data-root', "$root/recovered", '--project', 'sandbox', '--manifest-id', 'grid-off', '--source-root', '.', '--index', 'docs/implementation-v1/grid-knowledge.json')
         $preview = Invoke-CheckedDotnet $worker knowledge-preview @knowledge | ConvertFrom-Json
         if ($preview.added.Count -ne 2 -or $preview.missingFields.Count -ne 0) { throw 'Knowledge preview mismatch' }
@@ -86,7 +101,16 @@ try {
                 if ($review.code -ne 'OK') { throw 'Knowledge review mismatch' }
             }
         }
-        $server = Start-Process -FilePath dotnet -ArgumentList $serveArgs -WindowStyle Hidden -PassThru
+        $server = Start-Process -FilePath dotnet -ArgumentList "$serveArgs --max-memory-mib 1" -WindowStyle Hidden -PassThru
+        $low = Invoke-CheckedDotnet $worker @endpoint --method budget | ConvertFrom-Json
+        if ($low.Allowed -or $low.Reason -ne 'memory') { throw 'Resource limit did not defer admission' }
+        Start-Sleep -Milliseconds 650
+        $work = Invoke-CheckedDotnet $worker @endpoint --method work | ConvertFrom-Json
+        $ready = $work | Where-Object Name -eq $waiting.jobId
+        if ($ready.Status -ne 'Ready') { throw 'Job consumed under pressure' }
+        Stop-Process -Id $server.Id
+        $server.WaitForExit()
+        $server = Start-Process -FilePath dotnet -ArgumentList "$serveArgs --concurrency 2" -WindowStyle Hidden -PassThru
         $until = [DateTime]::UtcNow.AddSeconds(15)
         do {
             Start-Sleep -Milliseconds 200
@@ -97,6 +121,7 @@ try {
         Invoke-CheckedDotnet AIEngine.Desktop/bin/Release/net8.0-windows/AIEngine.Desktop.dll --probe
     } finally {
         if ($server -and !$server.HasExited) { Stop-Process -Id $server.Id }
+        if ($simulation -and !$simulation.HasExited) { Stop-Process -Id $simulation.Id }
         $env:AIENGINE_PIPE_INSTANCE = $priorPipe
     }
     Write-Output "PASS $root"

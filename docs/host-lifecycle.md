@@ -1,0 +1,36 @@
+# 沙盒宿主和后台作业
+
+运行 AIEngine.Verify.ps1 后可以重现实际模型包加载、影子决策和停用。脚本把可选 Runtime DLL 放进独立的 host 发布目录。启动以下命令只运行格网模拟器，默认不开游戏或键鼠接口。
+
+~~~powershell
+$dir = (Get-ChildItem artifacts/verify-* -Directory | Where-Object {Test-Path "$($_.FullName)/host/AIEngine.Runtime.dll"} | Sort-Object LastWriteTime -Descending | Select-Object -First 1).FullName
+$worker = 'AIEngine.Worker/bin/Release/net8.0/AIEngine.Worker.dll'
+$trained = dotnet $worker train --task clone-v1 --seed 17 --dataset lab --data-root "$dir/lab" | ConvertFrom-Json
+dotnet "$dir/host/AIEngine.Sandbox.dll" host --data-root "$dir/interactive" --instance demo --source "$dir/lab" --bundle $trained.artifactId
+~~~
+
+在另一窗口运行桌面端，项目填 sandbox，进入「实例控制」，用 demo 查询。实例控制使用本机当前用户独立管道，Worker 退出后仍能查宿主。训练报告和预算仍需另开 Worker serve。宿主进程窗口按 Ctrl+C 退出。命令行也能查看和停用。
+
+~~~powershell
+$worker = 'AIEngine.Worker/bin/Release/net8.0/AIEngine.Worker.dll'
+$q = @('manage','--project','sandbox','--instance','demo')
+$s = dotnet $worker @q --method health | ConvertFrom-Json
+$id = [guid]::NewGuid().ToString()
+dotnet $worker @q --method disable --session $s.Session --revision $s.Epoch --command $id
+dotnet $worker @q --method health
+~~~
+
+停用只撤销可选模型，机械循环仍运行。命令按项目、命令 ID 保存原回执，内容不同拒绝复用。以最新 health 的会话、等级和待对账数量判断实际状态。连接超时表示未知。宿主管道只有 health、disable，不能发起动作、晋升或换包。源目录在加载时只读核验，模型变化由宿主显式调用 SwitchAsync，在安全边界重新绑定。该演示不自动订阅后续模型与知识变化。
+
+## 调用和控制权
+
+- 由宿主实现 IPublishedHost，提交前取正式状态复核目标、用户停止、资源和权限。模拟器用格网状态。生产宿主必须从自身可信的正式快照构造 Frame，枚举值本身不证明来源。教师为只读本地逻辑，需自行满足时限。
+- 一个实例一个协调器。影子只记诊断，试验等待不超过宿主截止值和本地预算。一个推理未返回时不再排队。连续三次异常或超时后冷却五秒。忽略取消的调用只能隔离，不能强行结束。停用与切换作废旧请求，旧会话退出不能撤销后来取得控制权的会话。
+- 模拟器只有在本地受信任调用方登记许可、配置修订一致、时限有效、上一等级正确时才可逐级提升。试验预算在账本事务中扣除，失败回滚，耗尽后下一次调用退回机械。更高等级需要配对评价和交接证据。证据及授权由宿主核对，演示只授权一次隔离试验。正式项目没有获得授权。
+- 先登记 Submitting，再尝试一次提交。提交抛错保留 Unknown。Cancelled 必须来自明确终止回执。记录反馈使用 Submission.Scope，切换后仍可按原会话和 epoch 对账。没有回执时禁止自动重发。
+
+## 调度
+
+serve、watch、pipeline 支持 --max-memory-mib 512、--min-free-mib 256、--cpu-percent 80 和 --concurrency 1。上述为本地开发默认值。serve 最多开 8 个调度循环，训练领取还受同库活跃租约数限制。每个进程按自身配置执行，不共享系统级 CPU 配额。manage --method budget --project sandbox 或桌面「训练预算」显示当前读数。
+
+采样用 Worker 工作集、数据盘可用空间、进程 CPU 占全部逻辑核的百分比和单调时钟。超限时暂缓领取，连续两个相隔至少 500 毫秒的正常样本方可恢复。训练在读分区、拟合、验证等阶段检查预算，长循环按 128 行检查。预算是协作式检查，单次序列化或磁盘写入期间可能暂时超过。时钟跳变时暂停接替。瞬时 IO 错误和训练期间的资源压力按 1、2、4 秒退避，超过三次转 Paused；实际领取还取决于轮询间隔。输入摘要在分区加载完成后产生，计数模型恢复时从头计算，不继承中间权重。

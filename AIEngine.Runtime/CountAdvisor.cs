@@ -4,8 +4,9 @@ using System.Text.Json;
 
 namespace AIEngine.Runtime;
 
-public sealed class CountAdvisor : IAdvisor
+public sealed class CountAdvisor : IVersionedAdvisor
 {
+    public string PolicyId => policy;
     sealed record Model(string Project, string Manifest, int MinGroups, Dictionary<string, Cell> Cells);
     readonly Model model;
     readonly string policy;

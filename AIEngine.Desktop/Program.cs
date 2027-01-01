@@ -20,6 +20,10 @@ static class Program
             using var operations = new JobForm("sandbox");
             dashboard.PerformLayout();
             operations.PerformLayout();
+            using var instance = new InstanceForm("sandbox");
+            using var knowledge = new KnowledgeForm("sandbox");
+            instance.PerformLayout();
+            knowledge.PerformLayout();
             return report.RootElement.TryGetProperty("totals", out _) && JsonSerializer.Deserialize<WorkItem[]>(jobs) != null ? 0 : 1;
         }
         Application.Run(new MainForm());
@@ -77,6 +81,12 @@ public sealed class MainForm : Form
         var knowledge = new Button { Text = "知识包", AutoSize = true, FlatStyle = FlatStyle.Flat, BackColor = Color.White, Margin = new(10, 1, 0, 0) };
         knowledge.Click += (_, _) => { using var form = new KnowledgeForm(project.Text.Trim()); form.ShowDialog(this); };
         header.Controls.Add(knowledge);
+        var instance = new Button { Text = "实例控制", AutoSize = true, FlatStyle = FlatStyle.Flat, BackColor = Color.White, Margin = new(10, 1, 0, 0) };
+        instance.Click += (_, _) => { using var form = new InstanceForm(project.Text.Trim()); form.ShowDialog(this); };
+        header.Controls.Add(instance);
+        var resources = new Button { Text = "训练预算", AutoSize = true, FlatStyle = FlatStyle.Flat, BackColor = Color.White, Margin = new(10, 1, 0, 0) };
+        resources.Click += async (_, _) => await LoadView("budget");
+        header.Controls.Add(resources);
         list.Columns.Add("会话", 245); list.Columns.Add("任务", 95); list.Columns.Add("事件", 65); list.Columns.Add("实例", 110);
         list.DoubleClick += async (_, _) => await LoadView("replay");
         var split = new SplitContainer { Dock = DockStyle.Fill, Width = 1140, SplitterDistance = 520, Padding = new(12), SplitterWidth = 10 };

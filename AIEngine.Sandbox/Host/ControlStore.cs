@@ -7,6 +7,8 @@ namespace AIEngine.Sandbox.Host;
 
 public record Authority(long Epoch, Level Level, long Revision);
 public record Permit(string Id, Binding Binding, Level From, Level To, long Until);
+public sealed record TrialReview(long ExpectedRevision, int MaxSubmissions, string Baseline, string AbortCondition,
+    string EvidenceId, GatePlan? Plan = null, OutcomePair[]? Outcomes = null, string? HandoffReceipt = null);
 public record Limits(Level User, Level Verified, Level Environment, Level Health)
 {
     public Level Cap => new[] { User, Verified, Environment, Health }.Min(v => Enum.IsDefined(v) ? v : Level.Off);
@@ -47,6 +49,11 @@ public sealed class ControlStore : IDisposable
         CREATE TABLE IF NOT EXISTS held(project TEXT,instance TEXT,resource TEXT,action_id TEXT,
           PRIMARY KEY(project,instance,resource));
         CREATE TABLE IF NOT EXISTS bindings(project TEXT,scope TEXT,description TEXT,PRIMARY KEY(project,scope));
+        CREATE TABLE IF NOT EXISTS host_commands(project TEXT,command TEXT,input TEXT,result TEXT,PRIMARY KEY(project,command));
+        CREATE TABLE IF NOT EXISTS approvals(project TEXT,permit TEXT,scope TEXT,revision INTEGER,body TEXT,evidence TEXT,
+            PRIMARY KEY(project,permit));
+        CREATE TABLE IF NOT EXISTS active_budget(project TEXT,scope TEXT,epoch INTEGER,remaining INTEGER,expires INTEGER,
+            PRIMARY KEY(project,scope));
         CREATE TABLE IF NOT EXISTS launch_profiles(project TEXT,instance TEXT,launch TEXT,parameters TEXT NOT NULL,
             PRIMARY KEY(project,instance,launch));
         """;
@@ -111,12 +118,41 @@ public sealed class ControlStore : IDisposable
         }
     }
 
-    public Authority Bind(Binding b, Level start = Level.Off)
+    internal AdminResult Disable(Binding live, AdminRequest r)
+    {
+        if (r.Id == Guid.Empty || r.Protocol != 1 || r.Method != "disable" || r.CommandId == Guid.Empty ||
+            r.Project != live.Project || r.Instance != live.Instance) throw new ArgumentException("Invalid host command");
+        lock (sync)
+        {
+            using var tx = db.BeginTransaction();
+            var input = JsonSerializer.Serialize(r with { Id = Guid.Empty });
+            var key = r.CommandId.ToString("N");
+            var previous = Get(tx, "SELECT input FROM host_commands WHERE project=$0 AND command=$1", live.Project, key);
+            if (previous is string prior)
+                return prior != input ? new("Conflict", live.Epoch, "", "Command ID reused") :
+                    JsonSerializer.Deserialize<AdminResult>((string)Get(tx, "SELECT result FROM host_commands WHERE project=$0 AND command=$1", live.Project, key)!)!;
+            var current = Read(tx, live);
+            var response = new AdminResult("Conflict", current.Epoch, "", "Read host state again");
+            if (r.Session == live.Session && r.ExpectedRevision == live.Epoch && current.Epoch == live.Epoch && Matches(tx, live))
+            {
+                Write(tx, "UPDATE control SET level=0,epoch=epoch+1,config_rev=config_rev+1 WHERE project=$0 AND scope=$1", live.Project, Scope(live));
+                Write(tx, "UPDATE bindings SET description=$2 WHERE project=$0 AND scope=$1", live.Project, Scope(live), Description(live with { Policy = "mechanical" }));
+                response = new("OK", live.Epoch + 1, "Off", "");
+            }
+            Write(tx, "INSERT INTO host_commands VALUES($0,$1,$2,$3)", live.Project, key, input, JsonSerializer.Serialize(response));
+            tx.Commit(); return response;
+        }
+    }
+
+    public Authority Bind(Binding b, Level start = Level.Off) => BindIfCurrent(b, start, null)!;
+    internal Authority? BindIfCurrent(Binding b, Level start, Binding? expected)
     {
         if (!Enum.IsDefined(start) || start > Level.Shadow) throw new ArgumentOutOfRangeException(nameof(start));
         lock (sync)
         {
             using var tx = db.BeginTransaction();
+            if (expected != null && (expected.Project != b.Project || Scope(expected) != Scope(b) ||
+                !Matches(tx, expected) || Read(tx, expected).Epoch != expected.Epoch)) return null;
             Write(tx, """
             INSERT INTO control VALUES($0,$1,1,$2,1)
             ON CONFLICT(project,scope) DO UPDATE SET epoch=epoch+1,level=$2,config_rev=config_rev+1
@@ -126,34 +162,93 @@ public sealed class ControlStore : IDisposable
             var result = Read(tx, b); tx.Commit(); return result;
         }
     }
-    public Authority Change(Binding b, Limits limits, long now, Permit? trusted = null)
+    // Only the trusted simulator calls this entry point. Neither the pipe nor a model receives the store.
+    public bool Register(Permit permit, TrialReview review, long now)
+    {
+        var b = permit.Binding;
+        if (string.IsNullOrWhiteSpace(permit.Id) || permit.Until <= now || permit.From < Level.Shadow || permit.To > Level.Control ||
+           (int)permit.To != (int)permit.From + 1 || review.MaxSubmissions < 1 ||
+           string.IsNullOrWhiteSpace(review.Baseline) || string.IsNullOrWhiteSpace(review.AbortCondition) ||
+           string.IsNullOrWhiteSpace(review.EvidenceId)) return false;
+        if (permit.To >= Level.Lead && (review.Plan == null || review.Outcomes == null || review.Plan.Expires < permit.Until ||
+            PairedGate.Assess(review.Plan, review.Outcomes, now).Verdict != "pass")) return false;
+        if (permit.To == Level.Control && string.IsNullOrWhiteSpace(review.HandoffReceipt)) return false;
+        lock (sync)
+        {
+            using var tx = db.BeginTransaction();
+            var current = Read(tx, b);
+            if (current.Epoch != b.Epoch || current.Level != permit.From || current.Revision != review.ExpectedRevision || !Matches(tx, b)) return false;
+            if (Write(tx, "INSERT OR IGNORE INTO approvals VALUES($0,$1,$2,$3,$4,$5)",
+                b.Project, permit.Id, Scope(b), current.Revision, JsonSerializer.Serialize(permit), JsonSerializer.Serialize(review)) != 1) return false;
+            tx.Commit(); return true;
+        }
+    }
+    public Authority Change(Binding b, Limits limits, long now, Permit? trusted = null) => ChangeIfCurrent(b, limits, now, trusted, false)!;
+    internal Authority? ChangeIfCurrent(Binding b, Limits limits, long now, Permit? trusted, bool strict = true)
     {
         lock (sync)
         {
             using var tx = db.BeginTransaction();
             var current = Read(tx, b);
-            if (current.Epoch != b.Epoch || !Matches(tx, b)) return current;
+            if (current.Epoch != b.Epoch || !Matches(tx, b)) return strict ? null : current;
             var cap = limits.Cap;
             var next = current.Level > cap ? cap : current.Level;
             if (next < cap && trusted is { } p && p.Binding == b && p.Until > now &&
                 p.From == current.Level && (int)p.To == (int)p.From + 1 && !string.IsNullOrWhiteSpace(p.Id) &&
+                Get(tx, "SELECT evidence FROM approvals WHERE project=$0 AND permit=$1 AND scope=$2 AND revision=$3 AND body=$4",
+                    b.Project, p.Id, Scope(b), current.Revision, JsonSerializer.Serialize(p)) is string evidence &&
                 Write(tx, "INSERT OR IGNORE INTO consumed_permits VALUES($0,$1,$2,$3)", b.Project, p.Id, Scope(b), b.Epoch) == 1)
+            {
                 next = p.To;
+                var review = JsonSerializer.Deserialize<TrialReview>(evidence)!;
+                Write(tx, "INSERT OR REPLACE INTO active_budget VALUES($0,$1,$2,$3,$4)", b.Project, Scope(b), b.Epoch + 1, review.MaxSubmissions, p.Until);
+            }
+            if (next < current.Level && next >= Level.Trial)
+                Write(tx, "UPDATE active_budget SET epoch=$2 WHERE project=$0 AND scope=$1 AND epoch=$3", b.Project, Scope(b), b.Epoch + 1, b.Epoch);
             if (next != current.Level)
                 Write(tx, "UPDATE control SET level=$2,epoch=epoch+1 WHERE project=$0 AND scope=$1",
                     b.Project, Scope(b), (int)next);
             var result = Read(tx, b); tx.Commit(); return result;
         }
     }
-    public bool TryClaim(Request r, Advice a, string actionId, Func<long> clock)
+    public Authority? Inspect(Binding b)
     {
+        lock (sync)
+        {
+            using var tx = db.BeginTransaction(deferred: true);
+            return Matches(tx, b) ? Read(tx, b) : null;
+        }
+    }
+    internal bool Eligible(Binding b, long now)
+    {
+        lock (sync)
+        {
+            using var tx = db.BeginTransaction(deferred: true);
+            return Matches(tx, b) && Get(tx, """
+                SELECT 1 FROM active_budget JOIN control USING(project,scope,epoch)
+                WHERE project=$0 AND scope=$1 AND epoch=$2 AND remaining>0 AND expires>$3
+                """, b.Project, Scope(b), b.Epoch, now) != null;
+        }
+    }
+    public bool TryClaim(Request r, Advice a, string actionId, Func<long> clock) =>
+        Claim(r, a, actionId, clock, false);
+    internal bool ClaimMechanical(Request r, string choice, string actionId, Func<long> clock) =>
+        Claim(r, new Advice(r.Id, r.Scope, r.State.Id, choice, Reject.None, null, null), actionId, clock, true);
+
+    bool Claim(Request r, Advice a, string actionId, Func<long> clock, bool mechanical)
+    {
+        if (string.IsNullOrWhiteSpace(actionId) || !AdvisorSlot.Valid(r)) return false;
         lock (sync)
         {
             using var tx = db.BeginTransaction();
             var b = r.Scope;
             var current = Read(tx, b);
-            if (current.Epoch != b.Epoch || current.Level < Level.Trial || !Matches(tx, b) ||
+            if (current.Epoch != b.Epoch || !mechanical && current.Level < Level.Trial || !Matches(tx, b) ||
                Guard.Check(r, a, b, clock()) != Reject.None) return false;
+            if (!mechanical && Write(tx, """
+                UPDATE active_budget SET remaining=remaining-1
+                WHERE project=$0 AND scope=$1 AND epoch=$2 AND remaining>0 AND expires>$3
+                """, b.Project, Scope(b), b.Epoch, clock()) != 1) return false;
             var selected = r.Candidates.Single(c => c.Id == a.Id);
             foreach (var resource in selected.Resources.Distinct().Order(StringComparer.Ordinal))
                 if (Write(tx, "INSERT OR IGNORE INTO held VALUES($0,$1,$2,$3)", b.Project, b.Instance, resource, actionId) != 1) return false;
@@ -162,6 +257,10 @@ public sealed class ControlStore : IDisposable
               VALUES($0,$1,$2,$3,$4,$5,$6,$7,'Submitting')
               """, b.Project, b.Instance, b.Session, Scope(b), b.Epoch, r.Id, actionId,
                 System.Text.Json.JsonSerializer.Serialize(selected)) != 1 || clock() >= r.DeadlineTick) return false;
+            long final = clock();
+            if (final < r.State.Tick || final >= r.DeadlineTick || (!mechanical && Get(tx,
+                "SELECT 1 FROM active_budget WHERE project=$0 AND scope=$1 AND epoch=$2 AND expires>$3",
+                b.Project, Scope(b), b.Epoch, final) == null)) return false;
             tx.Commit(); return true;
         }
     }

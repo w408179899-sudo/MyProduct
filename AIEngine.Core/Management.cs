@@ -10,6 +10,13 @@ public record AdminResult(string Code, long Revision, string Payload, string Rea
 public record JobConfig(string project, string id, string algorithm = "clone-v1", int minGroups = 2, int seed = 17);
 public record WorkItem(string Kind, string Name, string Status, long Revision, string Detail);
 public record AdminReply(Guid Id, bool Success, string Json);
+public record InstanceHealth(string Instance, string Session, long Epoch, string Level, string Profile, string Active,
+    string? Desired, string? Error, int Pending, long Decisions, long ShadowAnswers, string Status);
+public interface IVersionedAdvisor : IAdvisor { string PolicyId { get; } }
+public interface IBundleLoader
+{
+    Task<IAdvisor> LoadAsync(string root, string bundle, SchemaCatalog schema, KnowledgeState knowledge, CancellationToken stop);
+}
 public static class Management
 {
     public static string Pipe => Guid.TryParse(Environment.GetEnvironmentVariable("AIENGINE_PIPE_INSTANCE"), out var id)
@@ -34,9 +41,15 @@ public static class Management
         await stream.ReadExactlyAsync(bytes, token);
         return JsonSerializer.Deserialize<T>(bytes) ?? throw new InvalidDataException("Empty message");
     }
+    public static string HostPipe(string project, string instance)
+    {
+        if (string.IsNullOrWhiteSpace(project) || string.IsNullOrWhiteSpace(instance)) throw new ArgumentException("Missing instance");
+        return Pipe + ".host." + Bundle.Digest(JsonSerializer.SerializeToUtf8Bytes(new[] { project, instance }));
+    }
     public static async Task<string> Query(AdminRequest req, CancellationToken cancel)
     {
-        using var client = new NamedPipeClientStream(".", Pipe, PipeDirection.InOut,
+        string name = req.Method is "health" or "disable" ? HostPipe(req.Project, req.Instance) : Pipe;
+        using var client = new NamedPipeClientStream(".", name, PipeDirection.InOut,
             PipeOptions.Asynchronous | PipeOptions.CurrentUserOnly);
         await client.ConnectAsync(1200, cancel);
         await Write(client, req, cancel);

@@ -1,0 +1,199 @@
+using AIEngine.Core;
+using AIEngine.Sandbox.Host;
+using Xunit;
+
+namespace AIEngine.Tests;
+
+public sealed class CoordinatorTests : IDisposable
+{
+    readonly string root = Directory.CreateTempSubdirectory("host-").FullName;
+    readonly ControlStore store;
+    readonly Port host = new();
+    readonly Binding b = new("project", "instance", "session", "ep", "demo", "v1", "random", "p1", 1);
+    readonly Limits cap = new(Level.Trial, Level.Trial, Level.Trial, Level.Trial);
+    public CoordinatorTests() => store = new ControlStore(root);
+    public void Dispose() { store.Dispose(); Directory.Delete(root, true); }
+    Coordinator Open(IAdvisor advisor, int ms = 2000) => new(store, host, b, () => 1, TimeSpan.FromMilliseconds(ms), advisor);
+    void Promote(Coordinator c)
+    {
+        var binding = c.State.Binding;
+        var permit = new Permit(Guid.NewGuid().ToString(), binding, Level.Shadow, Level.Trial, 100);
+        Assert.True(store.Register(permit, new(store.Inspect(binding)!.Revision, 3, "baseline", "after 3", "test"), 1));
+        Assert.Equal(Level.Trial, c.Configure(cap, permit).Level);
+    }
+    sealed class Port : IPublishedHost, ITeacher
+    {
+        public FrameSource Origin = FrameSource.Published;
+        public int Count, Checks, StopAt = int.MaxValue;
+        public bool Throw;
+        public string? Last;
+        public Frame CapturePublished(Binding live) => new(Origin, new("r" + Count, live, new("snap", 1, 1000, "host", "{}", true),
+            [new("a", "move", "{}", ["motion"], true), new("b", "move", "{}", ["motion"], true)], 10000));
+        public bool StillLegal(Request request, Candidate candidate) => ++Checks < StopAt;
+        public bool TrySubmit(string id, Candidate candidate)
+        {
+            Count++; Last = candidate.Id;
+            if (Throw) throw new IOException();
+            return true;
+        }
+        public string Suggest(Request request) => "a";
+    }
+    sealed class Probe(bool wait = false) : IAdvisor
+    {
+        public readonly TaskCompletionSource Entered = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public readonly TaskCompletionSource Finish = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public int Calls;
+        public async ValueTask<Advice> DecideAsync(Request request, CancellationToken stop)
+        {
+            Interlocked.Increment(ref Calls); Entered.TrySetResult();
+            if (wait) await Finish.Task;
+            return new(request.Id, request.Scope, request.State.Id, "b", Reject.None, null, null);
+        }
+    }
+
+    [Theory]
+    [InlineData(FrameSource.Raw)]
+    [InlineData(FrameSource.Training)]
+    [InlineData(FrameSource.Unknown)]
+    public async Task RejectsUnpublishedFrames(FrameSource source)
+    {
+        var probe = new Probe();
+        using var c = Open(probe);
+        Promote(c); host.Origin = source;
+        Assert.Null(await c.TickAsync(host));
+        Assert.Equal(0, probe.Calls); Assert.Equal(0, host.Count);
+    }
+    [Fact]
+    public async Task UncooperativeAdvisorCannotBlockStopOrSubmitAfterwards()
+    {
+        var slow = new Probe(true);
+        using var c = Open(slow, 8000);
+        Promote(c);
+        var pending = c.TickAsync(host);
+        try
+        {
+            await slow.Entered.Task.WaitAsync(TimeSpan.FromSeconds(2));
+            Assert.Null(await c.TickAsync(host));
+            c.Stop();
+            Assert.Null(await pending.WaitAsync(TimeSpan.FromSeconds(1)));
+            Assert.Equal(Level.Off, c.State.Level);
+            Assert.Null(await c.TickAsync(host));
+            Assert.Empty(store.Pending(b.Project, b.Instance));
+        }
+        finally { slow.Finish.TrySetResult(); }
+        Assert.Equal(0, host.Count);
+    }
+    [Fact]
+    public async Task TimeoutKeepsOneSlotAndMechanicalRechecks()
+    {
+        var slow = new Probe(true);
+        using var c = Open(slow, 100);
+        Promote(c);
+        try
+        {
+            var first = await c.TickAsync(host);
+            Assert.Equal(Reject.Timeout, first!.Reason);
+            Assert.Equal("a", host.Last);
+            Assert.True(store.Record(c.State.Binding, first.ActionId, "ok", "Confirmed", "{}"));
+            var next = await c.TickAsync(host);
+            Assert.Equal(Reject.Busy, next!.Reason);
+            Assert.Equal(1, slow.Calls);
+            Assert.Equal(2, host.Count);
+        }
+        finally { slow.Finish.TrySetResult(); }
+    }
+    [Fact]
+    public async Task ShadowIsImmediateAndLateAdviceIsDiagnosticOnly()
+    {
+        var slow = new Probe(true);
+        using var c = Open(slow);
+        var first = await c.TickAsync(host).WaitAsync(TimeSpan.FromSeconds(1));
+        Assert.Equal(Choice.Mechanical, first!.Source);
+        slow.Finish.TrySetResult();
+        for (int i = 0; i < 200 && c.LastDiagnostic == null; i++) await Task.Delay(5);
+        Assert.Equal("b", c.LastDiagnostic?.Suggestion);
+        Assert.Equal("a", host.Last);
+        Assert.Equal(1, host.Count);
+    }
+    [Fact]
+    public async Task FailedLoadKeepsModelAndSuccessfulReplacementFencesInflightCalls()
+    {
+        var slow = new Probe(true);
+        using var c = Open(slow);
+        Promote(c);
+        var live = c.State.Binding;
+        Assert.False(await c.SwitchAsync("broken", _ => throw new InvalidDataException()));
+        Assert.Equal(live, c.State.Binding);
+        var pending = c.TickAsync(host);
+        await slow.Entered.Task.WaitAsync(TimeSpan.FromSeconds(2));
+        try
+        {
+            Assert.True(await c.SwitchAsync("new", _ => Task.FromResult<IAdvisor>(new Probe())));
+            Assert.Null(await pending);
+            Assert.True(c.State.Binding.Epoch > live.Epoch);
+            Assert.Equal(Level.Shadow, c.State.Level);
+        }
+        finally { slow.Finish.TrySetResult(); }
+        c.Unplug();
+        Assert.Equal(Choice.Mechanical, (await c.TickAsync(host))!.Source);
+        Assert.Equal("a", host.Last);
+    }
+    [Fact]
+    public async Task RetiredCoordinatorCannotRevokeNewOwner()
+    {
+        using var old = Open(new Probe());
+        using var next = Open(new Probe());
+        Promote(next); old.Stop();
+        Assert.Equal(Choice.Ai, (await next.TickAsync(host))!.Source);
+        Assert.Equal("b", host.Last);
+    }
+    [Fact]
+    public async Task CheckAfterClaimCanCancelBeforeHostCall()
+    {
+        using var c = Open(new Probe());
+        Promote(c); host.StopAt = 2;
+        Assert.Equal("Cancelled", (await c.TickAsync(host))!.Status);
+        Assert.Empty(store.Pending(b.Project, b.Instance));
+        Assert.Equal(0, host.Count);
+    }
+    [Fact]
+    public async Task LastApprovedSubmissionReturnsToMechanicalNextTick()
+    {
+        using var c = Open(new Probe());
+        var ticket = new Permit("one", c.State.Binding, Level.Shadow, Level.Trial, 100);
+        Assert.True(store.Register(ticket, new(1, 1, "teacher", "single step", "demo"), 1));
+        c.Configure(cap, ticket);
+        var first = await c.TickAsync(host);
+        Assert.Equal(Choice.Ai, first!.Source);
+        Assert.True(store.Record(first.Scope, first.ActionId, "ok", "Confirmed", "{}"));
+        var next = await c.TickAsync(host);
+        Assert.Equal(Choice.Mechanical, next!.Source);
+        Assert.Equal(Level.Off, c.State.Level);
+    }
+    [Fact]
+    public async Task ConcurrentGrantAndReplayOnlyAdvanceOnce()
+    {
+        using var c = Open(new Probe());
+        var ticket = new Permit("grant", c.State.Binding, Level.Shadow, Level.Trial, 100);
+        Assert.True(store.Register(ticket, new(1, 1, "teacher", "single step", "demo"), 1));
+        using var other = new ControlStore(root);
+        var grants = await Task.WhenAll(Task.Run(() => store.Change(ticket.Binding, cap, 1, ticket)),
+            Task.Run(() => other.Change(ticket.Binding, cap, 1, ticket)));
+        Assert.All(grants, g => Assert.Equal(2, g.Epoch));
+        var live = ticket.Binding with { Epoch = 2 };
+        Assert.Equal(Level.Trial, store.Inspect(live)!.Level);
+        var forged = ticket with { From = Level.Trial, To = Level.Lead, Binding = live };
+        Assert.False(store.Register(forged, new(1, 1, "teacher", "stop", "missing-evaluation"), 1));
+        Assert.Equal(Level.Trial, other.Change(live, new(Level.Control, Level.Control, Level.Control, Level.Control), 2, forged).Level);
+    }
+    [Fact]
+    public async Task UnknownOutcomeBlocksRetriesEvenAfterRemoval()
+    {
+        using var c = Open(new Probe());
+        Promote(c); host.Throw = true;
+        Assert.Equal("Unknown", (await c.TickAsync(host))!.Status);
+        c.Unplug(); host.Throw = false;
+        Assert.Null(await c.TickAsync(host));
+        Assert.Equal(1, host.Count);
+    }
+}

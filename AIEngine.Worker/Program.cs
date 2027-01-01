@@ -10,13 +10,18 @@ try
     if (args.Length < 1 || args.Length % 2 == 0) throw new ArgumentException("import|replay --project ID --data-root DIR [--manifest FILE --input FILE | --session ID --episode ID]");
     var pairs = args.Skip(1).Chunk(2).ToDictionary(x => x[0], x => x[1]);
     string Arg(string name) => pairs.TryGetValue("--" + name, out var s) && !string.IsNullOrWhiteSpace(s) ? s : throw new ArgumentException("Missing --" + name);
+    int Limit(string name, int value) => pairs.TryGetValue("--" + name, out var v) ?
+        int.TryParse(v, out var n) ? n : throw new ArgumentException("Invalid limit " + name) : value;
+    var budget = new AIEngine.Core.ResourceBudget(Limit("max-memory-mib", 512), Limit("min-free-mib", 256),
+        Limit("cpu-percent", 80), Limit("concurrency", 1)).Validate();
     if (args[0] == "manage")
     {
         var method = Arg("method");
         var write = method is "submit" or "pause" or "resume" or "rollback";
         var request = new AIEngine.Core.AdminRequest(Guid.NewGuid(), method, Arg("project"), Scope: write ? Arg("scope") : "",
-            ExpectedRevision: write ? long.Parse(Arg("revision")) : 0, CommandId: write ? Guid.Parse(Arg("command")) : Guid.Empty,
-            Args: pairs.GetValueOrDefault("--reason", ""));
+            ExpectedRevision: write || method == "disable" ? long.Parse(Arg("revision")) : 0, CommandId: write || method == "disable" ? Guid.Parse(Arg("command")) : Guid.Empty,
+            Args: pairs.GetValueOrDefault("--reason", ""), Instance: method is "health" or "disable" ? Arg("instance") : "",
+            Session: method == "disable" ? Arg("session") : "");
         using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(5));
         var response = await AIEngine.Core.Management.Query(request, deadline.Token);
         Console.WriteLine(JsonSerializer.Serialize(AIEngine.Core.Wire.Parse(response), options));
@@ -27,7 +32,7 @@ try
         using var cancel = new CancellationTokenSource();
         Console.CancelKeyPress += (_, e) => { e.Cancel = true; cancel.Cancel(); };
         var source = pairs.ContainsKey("--source-root") ? new ManagementServer.Source(Arg("project"), Arg("manifest-id"), Arg("source-root"), Arg("index")) : null;
-        return await ManagementServer.Run(Arg("data-root"), cancel.Token, source);
+        return await ManagementServer.Run(Arg("data-root"), cancel.Token, budget, source);
     }
     if (args[0] == "audit-wow")
     {
@@ -44,6 +49,7 @@ try
     using var store = new ExperienceStore(Arg("data-root"));
     var project = command is "train" or "evaluate" or "transitions" && !pairs.ContainsKey("--project")
         ? store.ResolveProject(Arg("dataset")) : Arg("project");
+    using var resources = new TrainingResources(Arg("data-root"), budget);
     if (command == "measure-fit")
     {
         var data = store.Partition(project, Arg("dataset"), "train");
@@ -86,10 +92,22 @@ try
                 known[file.FullName] = stamp;
             }
             var revision = store.Knowledge(project, catalog.Id).Revision;
+            var health = resources.Sample();
+            if (!health.Allowed)
+            {
+                scan = true;
+                Console.WriteLine(JsonSerializer.Serialize(new { inserted, quarantined, health, training = (object?)null }, options));
+                if (seconds == 0) break;
+                await Task.Delay(TimeSpan.FromSeconds(seconds), cancel.Token);
+                continue;
+            }
             var data = known.Count == 0 || !(scan || revision != previousRevision || inserted > 0 || quarantined > 0) ? null : store.PendingTraining(project, catalog.Id);
             previousRevision = revision;
             scan = false;
-            var training = data == null ? null : TrainingJob.Run(store, Arg("data-root"), project, data.Id, CancellationToken.None);
+            object? training = null;
+            if (data != null) training = TrainingJob.Run(store, Arg("data-root"), project, data.Id, cancel.Token, resources: resources);
+            else if (store.NextReady(DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(), project, catalog.Id) is { } retry)
+                training = TrainingJob.Run(store, Arg("data-root"), project, retry.Task.id, cancel.Token, retry.Task.seed, retry.Id, resources);
             Console.WriteLine(JsonSerializer.Serialize(new { inserted, quarantined, training }, options));
             if (seconds == 0 || cancel.IsCancellationRequested) break;
             await Task.Delay(TimeSpan.FromSeconds(seconds), cancel.Token);
@@ -106,9 +124,10 @@ try
         if (pairs.ContainsKey("--task") || pairs.ContainsKey("--seed"))
         {
             if (Arg("task") != "clone-v1" || !int.TryParse(Arg("seed"), out int seed)) throw new ArgumentException("Expected --task clone-v1 --seed INT");
-            return TrainingJob.Run(store, Arg("data-root"), project, Arg("dataset"), CancellationToken.None, seed);
+            return TrainingJob.Run(store, Arg("data-root"), project, Arg("dataset"), CancellationToken.None, seed, resources: resources);
         }
-        var model = CountPolicy.Fit(store.Partition(project, Arg("dataset"), "train"));
+        resources.Check();
+        var model = CountPolicy.Fit(store.Partition(project, Arg("dataset"), "train", resources.Check), check: resources.Check);
         var digest = model.Save(Arg("data-root"));
         return new { model.DatasetId, model.Manifest, cells = model.Cells.Count, digest };
     }
@@ -161,7 +180,7 @@ try
     }
     object output = args[0] switch
     {
-        "pipeline" => TrainingJob.Run(store, Arg("data-root"), project, Arg("dataset"), CancellationToken.None),
+        "pipeline" => TrainingJob.Run(store, Arg("data-root"), project, Arg("dataset"), CancellationToken.None, resources: resources),
         "knowledge-preview" => store.InspectKnowledge(project, Arg("manifest-id"), Arg("source-root"), Arg("index")),
         "knowledge-apply" => store.InspectKnowledge(project, Arg("manifest-id"), Arg("source-root"), Arg("index"), Arg("digest")),
         "knowledge" => store.Knowledge(project, Arg("manifest-id")),

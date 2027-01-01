@@ -18,6 +18,9 @@ public sealed class ControlTests : IDisposable
     {
         using var h = new ControlStore(dir);
         h.Bind(scope, Level.Shadow);
+        Assert.Equal(Level.Shadow, h.Change(scope, Cap(), 10, Ticket).Level);
+        Assert.False(h.Register(Ticket, new(5, 1, "baseline", "stop", "test"), 1));
+        Assert.True(h.Register(Ticket, new(1, 1, "baseline", "stop", "test"), 1));
         Assert.Equal(Level.Shadow, h.Change(scope, Cap(), 20, Ticket).Level);
         Assert.Equal(Level.Shadow, h.Change(scope, Cap(), 19, Ticket with { Binding = scope with { Policy = "other" } }).Level);
         Assert.Equal(Level.Trial, h.Change(scope, Cap(), 19, Ticket).Level);
@@ -37,6 +40,7 @@ public sealed class ControlTests : IDisposable
         using (var h = new ControlStore(dir))
         {
             h.Bind(scope, Level.Shadow);
+            Assert.True(h.Register(Ticket, new(1, 2, "baseline", "stop", "test"), 1));
             h.Change(scope, Cap(), 10, Ticket);
             Assert.True(h.TryClaim(Req("d1"), Adv("d1"), "a1", () => 10));
             Assert.False(h.TryClaim(Req("d1"), Adv("d1"), "a2", () => 10));
@@ -72,6 +76,7 @@ public sealed class ControlTests : IDisposable
         using (var first = new ControlStore(dir))
         {
             first.Bind(scope, Level.Shadow);
+            Assert.True(first.Register(Ticket, new(1, 1, "baseline", "stop", "test"), 0));
             first.Change(scope, Cap(), 1, Ticket);
             var r = Req(live, "r");
             Assert.True(first.TryClaim(r, Answer(r), "initial", () => 2));
@@ -80,7 +85,9 @@ public sealed class ControlTests : IDisposable
         var next = live with { Policy = "new", Profile = "new", Session = "new" };
         next = next with { Epoch = second.Bind(next, Level.Shadow).Epoch };
         Assert.Equal("Unknown", second.Pending("p", "i")["initial"]);
-        next = next with { Epoch = second.Change(next, Cap(), 1, new("ticket2", next, Level.Shadow, Level.Trial, 20)).Epoch };
+        var ticket2 = new Permit("ticket2", next, Level.Shadow, Level.Trial, 20);
+        Assert.True(second.Register(ticket2, new(2, 1, "baseline", "stop", "test"), 0));
+        next = next with { Epoch = second.Change(next, Cap(), 1, ticket2).Epoch };
         var stale = Req(live, "stale");
         Assert.False(second.TryClaim(stale, Answer(stale), "old", () => 2));
         var fresh = Req(next, "r2");

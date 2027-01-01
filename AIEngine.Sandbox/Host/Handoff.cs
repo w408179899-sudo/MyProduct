@@ -22,36 +22,63 @@ public static class Handoff
             catch (Exception e) when (e is FileLoadException or BadImageFormatException or TypeLoadException or FileNotFoundException)
             { Console.Error.WriteLine(e.Message); }
         }
-        var mechanical = new Grid(5, 2);
-        if (advisor == null) return new { mode = "mechanical", route = mechanical.TeacherRoute };
-        // A controlled one-step trial followed by explicit withdrawal of authority.
+
         using var store = new ControlStore(root);
         var id = Guid.NewGuid().ToString("N");
         var profile = store.ProfileForLaunch("sandbox", id, id);
-        var b = new Binding("sandbox", id, id, "ep", "route", "grid", profile.Id.ToString("N"), "probe", 1);
-        var initial = store.Bind(b, Level.Shadow);
-        var level = store.Change(b, new(Level.Trial, Level.Trial, Level.Trial, Level.Trial), 1,
-            new Permit(id, b, initial.Level, Level.Trial, 50));
-        b = b with { Epoch = level.Epoch };
-        var legal = mechanical.Legal(mechanical.Width).ToArray();
-        var r = new Request("d1", b, new("s1", 0, 1000, "sim", JsonSerializer.Serialize(new { strategy = "U" }), true),
-            legal.Select(x => new Candidate(x.Action.ToString(), "move", "{}", ["motion"], false)).ToImmutableArray(), 50);
-        var advice = await advisor.DecideAsync(r, CancellationToken.None);
-        bool accepted = store.TryClaim(r, advice, id, () => 2);
-        if (!accepted) return new { mode = "mechanical", route = mechanical.TeacherRoute };
-        var action = legal.Single(x => x.Action.ToString() == advice.Id);
-        int pos = action.Next;
-        store.Record(b, id, id + "-submitted", "Submitted", "{}");
-        store.Record(b, id, id + "-confirmed", "Confirmed", "{}");
-        var disabled = store.Change(b, new(Level.Off, Level.Trial, Level.Trial, Level.Trial), 3);
-        var late = store.TryClaim(r with { Id = "late" }, advice with { RequestId = "late" }, id + "-late", () => 4);
-        string route = action.Action.ToString();
-        while (pos != mechanical.Goal && route.Length < 12)
+        var binding = new Binding("sandbox", id, id, "ep", "route", "grid", profile.Id.ToString("N"), advisor == null ? "mechanical" : "probe", 1);
+        var host = new GridPort();
+        using var coordinator = new Coordinator(store, host, binding, () => 2, TimeSpan.FromSeconds(1), advisor);
+        if (advisor != null)
         {
-            var next = mechanical.Recover(pos);
-            pos = mechanical.Legal(pos).Single(x => x.Action == next).Next; route += next;
+            // The fixture authorizes exactly one trial in the isolated simulator.
+            var ticket = new Permit(id, coordinator.State.Binding, Level.Shadow, Level.Trial, 10000);
+            if (!store.Register(ticket, new(1, 1, "grid-teacher", "unplug after first turn", "sandbox-handoff"), 1))
+                throw new InvalidOperationException("Missing trial approval");
+            coordinator.Configure(new(Level.Trial, Level.Trial, Level.Trial, Level.Trial), ticket);
         }
-        if (late || pos != mechanical.Goal || disabled.Level != Level.Off) throw new InvalidOperationException("Handoff failed");
-        return new { mode = "sandbox-trial", route, late, final = disabled.Level.ToString() };
+        bool late = false, adopted = false;
+        while (!host.Done && host.Route.Length < 12)
+        {
+            var scope = coordinator.State.Binding;
+            var action = await coordinator.TickAsync(host);
+            if (action is not { Status: "Submitted" } || !store.Record(scope, action.ActionId, action.ActionId + "-confirmed", "Confirmed", "{}"))
+                throw new InvalidOperationException("Missing simulated confirmation");
+            if (host.Route.Length == 1 && advisor != null)
+            {
+                adopted = action.Source == Choice.Ai;
+                coordinator.Unplug();
+                var stale = host.Last! with { Id = "late" };
+                late = store.TryClaim(stale, new(stale.Id, scope, stale.State.Id, action.Selected, Reject.None, null, null), id + "-late", () => 3);
+            }
+        }
+        if (late || !host.Done || coordinator.State.Level != Level.Off) throw new InvalidOperationException("Handoff failed");
+        return new { mode = adopted ? "sandbox-trial" : "mechanical", route = host.Route, late, final = coordinator.State.Level.ToString() };
+    }
+
+    sealed class GridPort : IPublishedHost, ITeacher
+    {
+        readonly Grid grid = new(5, 2);
+        int pos = 5;
+        public string Route { get; private set; } = "";
+        public bool Done => pos == grid.Goal;
+        public Request? Last { get; private set; }
+        public Frame CapturePublished(Binding live)
+        {
+            // The artificial probe reads the requested strategy from the fixture, never the teacher choice.
+            var state = new Snapshot("s" + Route.Length, 0, 1000, "sim", JsonSerializer.Serialize(new { pos, strategy = "U" }), true);
+            Last = new Request("d" + Route.Length, live, state, grid.Legal(pos).Select(a => new Candidate(a.Action.ToString(), "move", "{}", ["motion"], true)).ToImmutableArray(), 10000);
+            return new(FrameSource.Published, Last);
+        }
+        public string Suggest(Request request) => grid.TeacherRoute.StartsWith(Route, StringComparison.Ordinal)
+            ? grid.TeacherRoute[Route.Length].ToString() : grid.Recover(pos).ToString();
+        public bool StillLegal(Request request, Candidate intent) => request == Last && request.State.Id == "s" + Route.Length &&
+            grid.Legal(pos).Any(a => a.Action.ToString() == intent.Id);
+        public bool TrySubmit(string id, Candidate intent)
+        {
+            var action = grid.Legal(pos).Single(a => a.Action.ToString() == intent.Id);
+            pos = action.Next; Route += action.Action;
+            return true;
+        }
     }
 }

@@ -30,12 +30,14 @@ public sealed partial class CountPolicy
     public Dictionary<string, Cell> Cells { get; init; } = new();
     public Dictionary<string, Moments> Times { get; init; } = new();
 
-    public static CountPolicy Fit(Dataset data, int minGroups = 2)
+    public static CountPolicy Fit(Dataset data, int minGroups = 2, Action? check = null)
     {
         if (minGroups < 1) throw new ArgumentOutOfRangeException(nameof(minGroups));
         var model = new CountPolicy { Manifest = data.Manifest, Project = data.Project, DatasetId = data.Id, MinGroups = minGroups };
+        int processed = 0;
         foreach (var ex in data.Rows)
         {
+            if (processed++ % 128 == 0) check?.Invoke();
             if (!ex.Candidates.Contains(ex.Action) || ex.CostMs < 0) throw new InvalidDataException("Bad labels");
             model.TrainingRoots.Add(ex.Root);
             if (ex.Ancestor != null) model.TrainingRoots.Add(ex.Ancestor);
@@ -62,7 +64,7 @@ public sealed partial class CountPolicy
         return new(action, (cell.Counts[action] + 1d) / (cell.Counts.Values.Sum() + candidates.Length),
             Times.GetValueOrDefault(key + ":" + action)?.Mean);
     }
-    public Score Evaluate(Dataset held)
+    public Score Evaluate(Dataset held, Action? check = null)
     {
         if (held.Project != Project || held.Manifest != Manifest || held.Id != DatasetId ||
            held.Rows.Any(x => TrainingRoots.Contains(x.Root) || TrainingRoots.Contains(x.Ancestor ?? x.Root))) throw new InvalidDataException("Incompatible/overlapping evaluation set");
@@ -70,6 +72,7 @@ public sealed partial class CountPolicy
         var errors = new List<double>();
         foreach (var ex in held.Rows.Where(x => x.Source is "mechanical" or "human" && x.Candidates.Length >= 2))
         {
+            if (eligible % 128 == 0) check?.Invoke();
             eligible++;
             var est = Predict(ex.State, ex.Candidates);
             if (est.Action == null) continue;
