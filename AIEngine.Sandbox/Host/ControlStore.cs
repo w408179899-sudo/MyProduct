@@ -1,5 +1,7 @@
 using AIEngine.Core;
 using Microsoft.Data.Sqlite;
+using AIEngine.Runtime;
+using System.Text.Json;
 
 namespace AIEngine.Sandbox.Host;
 
@@ -45,6 +47,8 @@ public sealed class ControlStore : IDisposable
         CREATE TABLE IF NOT EXISTS held(project TEXT,instance TEXT,resource TEXT,action_id TEXT,
           PRIMARY KEY(project,instance,resource));
         CREATE TABLE IF NOT EXISTS bindings(project TEXT,scope TEXT,description TEXT,PRIMARY KEY(project,scope));
+        CREATE TABLE IF NOT EXISTS launch_profiles(project TEXT,instance TEXT,launch TEXT,parameters TEXT NOT NULL,
+            PRIMARY KEY(project,instance,launch));
         """;
         cmd.ExecuteNonQuery();
         tx.Commit();
@@ -71,6 +75,42 @@ public sealed class ControlStore : IDisposable
     bool Matches(SqliteTransaction tx, Binding b) => Equals(Description(b), Get(tx,
         "SELECT description FROM bindings WHERE project=$0 AND scope=$1", b.Project, Scope(b)));
 
+    // A launch survives communication reconnects; a new host start supplies a fresh launch ID.
+    public Profile ProfileForLaunch(string project, string instance, string launch, int? seed = null)
+    {
+        if (string.IsNullOrWhiteSpace(project) || string.IsNullOrWhiteSpace(instance) || string.IsNullOrWhiteSpace(launch))
+            throw new ArgumentException("Missing launch identity");
+        lock (sync)
+        {
+            using var tx = db.BeginTransaction();
+            var raw = Get(tx, "SELECT parameters FROM launch_profiles WHERE project=$0 AND instance=$1 AND launch=$2", project, instance, launch) as string;
+            if (raw != null)
+            {
+                var profile = JsonSerializer.Deserialize<Profile>(raw) ?? throw new InvalidDataException("Missing profile");
+                if (seed.HasValue && seed != profile.Seed) throw new InvalidOperationException("Cannot reseed a running instance");
+                if (profile.Weights.Length != 3 || profile.Weights.Any(w => !double.IsFinite(w) || w < 0) || Math.Abs(profile.Weights.Sum() - 1) > 1e-9)
+                    throw new InvalidDataException("Invalid persisted weights");
+                return profile;
+            }
+            var created = ProfileFactory.Create(seed);
+            Write(tx, "INSERT INTO launch_profiles VALUES($0,$1,$2,$3)", project, instance, launch, JsonSerializer.Serialize(created));
+            tx.Commit(); return created;
+        }
+    }
+
+    public Dictionary<string, string> Pending(string project, string instance)
+    {
+        lock (sync)
+        {
+            using var tx = db.BeginTransaction(deferred: true);
+            using var q = Command(tx, "SELECT action_id,status FROM ledger WHERE project=$0 AND instance=$1 AND status IN ('Submitting','Submitted','Unknown')", project, instance);
+            using var r = q.ExecuteReader();
+            var pending = new Dictionary<string, string>();
+            while (r.Read()) pending.Add(r.GetString(0), r.GetString(1));
+            return pending;
+        }
+    }
+
     public Authority Bind(Binding b, Level start = Level.Off)
     {
         if (!Enum.IsDefined(start) || start > Level.Shadow) throw new ArgumentOutOfRangeException(nameof(start));
@@ -81,6 +121,7 @@ public sealed class ControlStore : IDisposable
             INSERT INTO control VALUES($0,$1,1,$2,1)
             ON CONFLICT(project,scope) DO UPDATE SET epoch=epoch+1,level=$2,config_rev=config_rev+1
             """, b.Project, Scope(b), (int)start);
+            Write(tx, "UPDATE ledger SET status='Unknown',revision=revision+1 WHERE project=$0 AND scope=$1 AND status='Submitting'", b.Project, Scope(b));
             Write(tx, "INSERT OR REPLACE INTO bindings VALUES($0,$1,$2)", b.Project, Scope(b), Description(b));
             var result = Read(tx, b); tx.Commit(); return result;
         }
@@ -126,16 +167,18 @@ public sealed class ControlStore : IDisposable
     }
     public bool Record(Binding b, string action, string receipt, string state, string body)
     {
-        if (state is not ("Submitted" or "Unknown" or "Confirmed" or "Failed")) return false;
+        if (state is not ("Submitted" or "Unknown" or "Confirmed" or "Failed" or "Cancelled") ||
+            string.IsNullOrWhiteSpace(receipt) || string.IsNullOrWhiteSpace(body)) return false;
         lock (sync)
         {
             using var tx = db.BeginTransaction();
             if (Write(tx, """
               UPDATE ledger SET status=$4,revision=revision+1 WHERE project=$0 AND instance=$1 AND session=$2 AND action_id=$3
-              AND (status='Submitting' OR status='Submitted' AND $4!='Submitted' OR status='Unknown' AND $4 IN ('Confirmed','Failed'))
-              """, b.Project, b.Instance, b.Session, action, state) != 1) return false;
+              AND scope=$5 AND epoch=$6
+              AND (status='Submitting' OR status='Submitted' AND $4!='Submitted' OR status='Unknown' AND $4 IN ('Confirmed','Failed','Cancelled'))
+              """, b.Project, b.Instance, b.Session, action, state, Scope(b), b.Epoch) != 1) return false;
             if (Write(tx, "INSERT OR IGNORE INTO evidence VALUES($0,$1,$2,$3)", b.Project, receipt, action, body) != 1) return false;
-            if (state is "Confirmed" or "Failed")
+            if (state is "Confirmed" or "Failed" or "Cancelled")
                 Write(tx, "DELETE FROM held WHERE project=$0 AND action_id=$1", b.Project, action);
             tx.Commit(); return true;
         }

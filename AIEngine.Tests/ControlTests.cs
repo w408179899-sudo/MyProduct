@@ -50,6 +50,47 @@ public sealed class ControlTests : IDisposable
         Assert.True(next.TryClaim(Req("d2"), Adv("d2"), "a2", () => 10));
     }
     [Fact]
+    public void LaunchReconnectRestoresExactParameters()
+    {
+        Profile first;
+        using (var host = new ControlStore(dir)) first = host.ProfileForLaunch("p", "i", "launch", 17);
+        using var other = new ControlStore(dir);
+        var saved = other.ProfileForLaunch("p", "i", "launch");
+        Assert.Equal(first.Id, saved.Id);
+        Assert.Equal(first.Weights.AsEnumerable(), saved.Weights.AsEnumerable());
+        Assert.Throws<InvalidOperationException>(() => other.ProfileForLaunch("p", "i", "launch", 18));
+        Assert.NotEqual(first.Id, other.ProfileForLaunch("p", "i", "new-launch").Id);
+        Assert.NotEqual(first.Id, other.ProfileForLaunch("second", "i", "launch").Id);
+    }
+    [Fact]
+    public void CrashDuringSubmissionRequiresOriginalScopeAndAcknowledgedCancellation()
+    {
+        var live = scope with { Epoch = 2 };
+        Request Req(Binding b, string id) => new(id, b, new("s1", 0, 1, "clock", "{}", true),
+            [new("a", "move", "{}", ["movement"], true)], 30);
+        Advice Answer(Request r) => new(r.Id, r.Scope, "s1", "a", Reject.None, null, null);
+        using (var first = new ControlStore(dir))
+        {
+            first.Bind(scope, Level.Shadow);
+            first.Change(scope, Cap(), 1, Ticket);
+            var r = Req(live, "r");
+            Assert.True(first.TryClaim(r, Answer(r), "initial", () => 2));
+        }
+        using var second = new ControlStore(dir);
+        var next = live with { Policy = "new", Profile = "new", Session = "new" };
+        next = next with { Epoch = second.Bind(next, Level.Shadow).Epoch };
+        Assert.Equal("Unknown", second.Pending("p", "i")["initial"]);
+        next = next with { Epoch = second.Change(next, Cap(), 1, new("ticket2", next, Level.Shadow, Level.Trial, 20)).Epoch };
+        var stale = Req(live, "stale");
+        Assert.False(second.TryClaim(stale, Answer(stale), "old", () => 2));
+        var fresh = Req(next, "r2");
+        Assert.False(second.TryClaim(fresh, Answer(fresh), "new", () => 2));
+        Assert.False(second.Record(next, "initial", "bad", "Cancelled", "{}"));
+        Assert.True(second.Record(live, "initial", "receipt", "Cancelled", "{}"));
+        Assert.Empty(second.Pending("p", "i"));
+        Assert.True(second.TryClaim(fresh, Answer(fresh), "new", () => 2));
+    }
+    [Fact]
     public void PreferencesCannotOverrideConstraints()
     {
         var a = ProfileFactory.Create(10); var b = ProfileFactory.Create(10);

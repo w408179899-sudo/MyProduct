@@ -92,6 +92,53 @@ public sealed class LearningTests : IDisposable
     }
 
     [Fact]
+    public void DerivedEpisodesStayWithOriginalAcrossSplits()
+    {
+        using var store = new ExperienceStore(dir);
+        Populate(store);
+        var original = File.ReadAllText(Path.Combine(dir, "0.jsonl"));
+        string Child(string root, string parent)
+        {
+            var path = Path.Combine(dir, root + ".jsonl");
+            var copy = original.Replace("a0ev", root + "aev").Replace("b0ev", root + "bev").Replace("\"s0\"", "\"" + root + "\"")
+                .Replace("\"root\":\"map0\"", "\"root\":\"" + root + "\",\"ancestor\":\"" + parent + "\"");
+            File.WriteAllText(path, copy);
+            return path;
+        }
+        foreach (var path in new[] { Child("zz-child", "map0"), Child("zz-grandchild", "zz-child") })
+            Assert.Equal(10, store.Import("sandbox", File.ReadAllText(Fixture("m1.json")), path).Inserted);
+        store.Freeze("sandbox", "m1", "derived");
+        var train = store.Partition("sandbox", "derived", "train");
+        Assert.Equal(3, train.Rows.Count(r => r.Root == "map0"));
+        Assert.Equal(2, train.Rows.Count(r => r.Ancestor == "map0"));
+        Assert.DoesNotContain(store.Partition("sandbox", "derived", "test").Rows, r => r.Root == "map0");
+        var bad = Child("circular", "circular");
+        store.Import("sandbox", File.ReadAllText(Fixture("m1.json")), bad);
+        Assert.Throws<InvalidDataException>(() => store.Freeze("sandbox", "m1", "cycle"));
+    }
+    [Fact]
+    public void ForecastRejectsThirdStepAndSharedAncestor()
+    {
+        Example[] PathFor(string root) => Enumerable.Range(0, 4).Select(n => new Example(root, "d" + n, "mechanical",
+            "{\"x\":" + n + "}", ["move", "stop"], "move", 20, "{\"x\":" + (n + 1) + "}", ["s" + n, "d" + n, "a" + n, "s" + (n + 1)])).ToArray();
+        var train = new Dataset("d", "p", "m", [.. PathFor("a"), .. PathFor("b")]);
+        var model = CountPolicy.Fit(train);
+        var held = train with { Rows = PathFor("other") };
+        var limits = new Dictionary<string, double> { { "x", 0 } };
+        Assert.Equal(4, Assert.Single(model.ForecastPartition(held, 4, limits, 0)).Accepted.Length);
+        held.Rows[2] = held.Rows[2] with { Next = "{\"x\":99}" };
+        var report = model.ForecastSequence(held, 4, limits, 0);
+        Assert.Equal(2, report.Accepted.Length);
+        Assert.Equal(3, report.StoppedAt);
+        Assert.Equal("error:x", report.Reason);
+        var derived = CountPolicy.Fit(train with { Rows = train.Rows.Select(r => r with { Ancestor = "common" }).ToArray() });
+        Assert.Null(derived.Predict("{\"x\":0}", ["move", "stop"]).Action);
+        held.Rows[0] = held.Rows[0] with { Ancestor = "common" };
+        Assert.Throws<InvalidDataException>(() => derived.ForecastSequence(held, 4, limits, 0));
+        Assert.Throws<InvalidDataException>(() => derived.Evaluate(held));
+        Assert.Throws<InvalidDataException>(() => derived.EvaluateTransitions(held));
+    }
+    [Fact]
     public void EstimatesAndUnknown()
     {
         Example Row(int i) => new("root" + i, "id" + i, "mechanical", "{}", ["a", "b"], i == 3 ? "b" : "a", 100 + i * 20, "{}", []);

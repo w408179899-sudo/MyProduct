@@ -38,6 +38,7 @@ public sealed partial class CountPolicy
         {
             if (!ex.Candidates.Contains(ex.Action) || ex.CostMs < 0) throw new InvalidDataException("Bad labels");
             model.TrainingRoots.Add(ex.Root);
+            if (ex.Ancestor != null) model.TrainingRoots.Add(ex.Ancestor);
             var key = CountKey.Create(ex.State, ex.Candidates);
             var timing = key + ":" + ex.Action;
             if (!model.Times.TryGetValue(timing, out var t)) model.Times[timing] = t = new();
@@ -46,7 +47,7 @@ public sealed partial class CountPolicy
             dynamics.Add(ex);
             if (ex.Source is not ("mechanical" or "human")) continue;
             if (!model.Cells.TryGetValue(key, out var cell)) model.Cells[key] = cell = new();
-            cell.Roots.Add(ex.Root);
+            cell.Roots.Add(ex.Ancestor ?? ex.Root);
             cell.Counts[ex.Action] = cell.Counts.GetValueOrDefault(ex.Action) + 1;
         }
         if (model.Cells.Count == 0) throw new InvalidDataException("No confirmed demonstrations");
@@ -64,7 +65,7 @@ public sealed partial class CountPolicy
     public Score Evaluate(Dataset held)
     {
         if (held.Project != Project || held.Manifest != Manifest || held.Id != DatasetId ||
-           held.Rows.Any(x => TrainingRoots.Contains(x.Root))) throw new InvalidDataException("Incompatible/overlapping evaluation set");
+           held.Rows.Any(x => TrainingRoots.Contains(x.Root) || TrainingRoots.Contains(x.Ancestor ?? x.Root))) throw new InvalidDataException("Incompatible/overlapping evaluation set");
         int eligible = 0, hits = 0, answered = 0;
         var errors = new List<double>();
         foreach (var ex in held.Rows.Where(x => x.Source is "mechanical" or "human" && x.Candidates.Length >= 2))

@@ -138,6 +138,7 @@ public static class GridHost
                 Observe();
                 Emit("Feedback", new { actionId, decision = request.Id, outcome = "confirmed", nextSnapshot = "s" + step, costMs = 100 });
             }
+            Emit("Reward", new { scope = "episode", metric = "elapsed", value = tick, unit = "ms", refs = Enumerable.Range(0, step).Select(i => "a" + i) });
             Emit("EpisodeEnd", new { result = (x, y) == (grid.Width - 1, 1) ? "success" : "failure", elapsedMs = tick });
             Emit("SessionEnd", new { reason = "demo" });
         }

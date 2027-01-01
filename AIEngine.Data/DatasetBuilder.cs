@@ -4,7 +4,8 @@ using System.Text.Json;
 namespace AIEngine.Data;
 
 public sealed record Example(string Root, string Episode, string Source, string State, string[] Candidates,
-    string Action, long CostMs, string Next, string[] Lineage);
+    string Action, long CostMs, string Next, string[] Lineage,
+    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] string? Ancestor = null);
 public sealed record Dataset(string Id, string Project, string Manifest, Example[] Rows);
 
 public sealed partial class ExperienceStore
@@ -29,13 +30,33 @@ public sealed partial class ExperienceStore
            """, project, manifestId))
         using (var reader = q.ExecuteReader())
             while (reader.Read()) all.Add(Wire.Parse(reader.GetString(0)));
+        var parents = new Dictionary<string, string>();
+        foreach (var start in all.Where(e => e.S("event") == "EpisodeStart").Select(e => e.GetProperty("payload")))
+        {
+            if (!start.TryGetProperty("ancestor", out var ancestor)) continue;
+            var key = start.S("root");
+            string parent = ancestor.GetString()!;
+            if (!parents.TryAdd(key, parent) && parents[key] != parent) throw new InvalidDataException("Conflicting trajectory ancestry");
+        }
+        string Origin(string root)
+        {
+            var visited = new HashSet<string>();
+            while (parents.TryGetValue(root, out var parent))
+            {
+                if (!visited.Add(root)) throw new InvalidDataException("Cyclic trajectory ancestry");
+                root = parent;
+            }
+            foreach (var key in visited) parents[key] = root;
+            return root;
+        }
         var data = new List<Example>();
         foreach (var group in all.GroupBy(e => (e.S("instance"), e.S("session"), e.S("episode"))))
         {
             var rows = group.ToArray();
             var starts = rows.Where(e => e.S("event") == "EpisodeStart").ToArray();
             if (starts.Length != 1) continue;
-            var root = starts[0].GetProperty("payload").S("root");
+            var leaf = starts[0].GetProperty("payload").S("root");
+            var root = Origin(leaf);
             var replay = Correlator.Build(rows, window);
             var payload = rows.ToDictionary(e => e.S("eid"), e => e.GetProperty("payload"));
             foreach (var sample in replay.Samples)
@@ -44,7 +65,7 @@ public sealed partial class ExperienceStore
                 var decision = payload[ids[1]];
                 var candidates = decision.GetProperty("candidates").EnumerateArray().Select(e => e.GetString()!).Order(StringComparer.Ordinal).ToArray();
                 data.Add(new(root, ids[1], decision.S("source"), payload[ids[0]].GetProperty("state").GetRawText(),
-                    candidates, sample.Action, sample.CostMs, payload[ids[3]].GetProperty("state").GetRawText(), ids));
+                    candidates, sample.Action, sample.CostMs, payload[ids[3]].GetProperty("state").GetRawText(), ids, root == leaf ? null : root));
             }
         }
         var groups = data.Select(x => x.Root).Distinct().Order(StringComparer.Ordinal).ToArray();

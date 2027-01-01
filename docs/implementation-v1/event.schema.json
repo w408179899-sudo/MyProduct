@@ -127,6 +127,10 @@
               "type": "string",
               "minLength": 1
             },
+            "ancestor": {
+              "type": "string",
+              "minLength": 1
+            },
             "objective": {
               "type": "string",
               "minLength": 1

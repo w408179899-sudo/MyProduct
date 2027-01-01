@@ -44,6 +44,22 @@ try
     using var store = new ExperienceStore(Arg("data-root"));
     var project = command is "train" or "evaluate" or "transitions" && !pairs.ContainsKey("--project")
         ? store.ResolveProject(Arg("dataset")) : Arg("project");
+    if (command == "measure-fit")
+    {
+        var data = store.Partition(project, Arg("dataset"), "train");
+        if (!int.TryParse(Arg("seconds"), out var seconds) || seconds is < 1 or > 4000) throw new ArgumentException("Duration");
+        var clock = System.Diagnostics.Stopwatch.StartNew();
+        int iterations = 0;
+        using var process = System.Diagnostics.Process.GetCurrentProcess();
+        while (clock.Elapsed.TotalSeconds < seconds)
+        {
+            _ = CountPolicy.Fit(data);
+            iterations++;
+            if (iterations == 1) Console.WriteLine("ready");
+        }
+        Console.WriteLine(JsonSerializer.Serialize(new { iterations, cpuMs = process.TotalProcessorTime.TotalMilliseconds, peakBytes = process.PeakWorkingSet64 }));
+        return 0;
+    }
     if (args[0] == "watch")
     {
         using var cancel = new CancellationTokenSource();
@@ -135,6 +151,12 @@ try
         var part = Arg("partition");
         if (part is not ("validation" or "test")) throw new ArgumentException("Expected validation or test");
         var held = store.Partition(project, dataset, part);
+        if (command == "forecast")
+        {
+            var limits = JsonSerializer.Deserialize<Dictionary<string, double>>(File.ReadAllText(Arg("limits"))) ?? throw new ArgumentException("Missing limits");
+            var forecasts = model.ForecastPartition(held, int.Parse(Arg("horizon")), limits, double.Parse(Arg("time-limit"), System.Globalization.CultureInfo.InvariantCulture));
+            return new { trajectories = forecasts.Length, accepted = forecasts.Sum(f => f.Accepted.Length), forecasts };
+        }
         return args[0] == "transitions" ? model.EvaluateTransitions(held) : model.Evaluate(held);
     }
     object output = args[0] switch
@@ -152,7 +174,7 @@ try
         "backup" => new { path = store.BackupSnapshot(Arg("destination")) },
         "freeze" => Freeze(),
         "train" => Train(),
-        "evaluate" or "transitions" => Evaluate(),
+        "evaluate" or "transitions" or "forecast" => Evaluate(),
         "import" => store.Import(project, File.ReadAllText(Arg("manifest")), Arg("input"), pairs.GetValueOrDefault("--generation")),
         "replay" => store.Replay(project, Arg("session"), Arg("episode"), pairs.GetValueOrDefault("--instance")),
         _ => throw new ArgumentException("Expected import, replay, overview, freeze, pipeline, train, evaluate, day, reports, backup, restore, serve or audit-wow")

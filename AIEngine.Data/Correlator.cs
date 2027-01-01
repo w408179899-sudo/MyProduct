@@ -4,8 +4,10 @@ using System.Text.Json;
 namespace AIEngine.Data;
 
 public sealed record Transition(string Decision, string Action, string Before, string After, long CostMs, string[] EventIds);
+public sealed record AttributedReward(string EventId, string Scope, string Metric, double Value, string Unit, string[] ActionIds, string[] Decisions);
 public sealed record ReplayReport(int Decisions, int Matches, int Disagreements, int AiSelected, int Submitted,
-    int Confirmed, int Transitions, int TerminalLabels, int Incomplete, long ElapsedMs, Transition[] Samples);
+    int Confirmed, int Transitions, int TerminalLabels, int Incomplete, long ElapsedMs, Transition[] Samples,
+    AttributedReward[] Rewards, int PendingRewards);
 
 public static class Correlator
 {
@@ -90,7 +92,30 @@ public static class Correlator
         missing += actions.Values.Count(a => !decisions.ContainsKey(P(a).S("decision"))) + feedback.Count(g => !actions.ContainsKey(g.Key));
         var complete = ends.Length == 1 && P(ends[0]).S("result") != "truncated" &&
             Events("EpisodeStart").Count() == 1 && missing == 0 && !gap;
+        var valid = samples.Select(s => s.Decision).ToHashSet();
+        var rewards = new Dictionary<string, AttributedReward>();
+        int unresolved = 0;
+        foreach (var e in Events("Reward"))
+        {
+            var payload = P(e);
+            var scope = payload.S("scope");
+            var refs = payload.GetProperty("refs").EnumerateArray().Select(r => r.GetString()!).Order(StringComparer.Ordinal).ToArray();
+            if ((scope == "episode" && !complete) || gap || refs.Any(id => !actions.TryGetValue(id, out var action) || !valid.Contains(P(action).S("decision"))))
+            { unresolved++; continue; }
+            var related = refs.Select(a => P(actions[a]).S("decision")).ToArray();
+            var reward = new AttributedReward(e.S("eid"), scope, payload.S("metric"), payload.GetProperty("value").GetDouble(), payload.S("unit"), refs, related);
+            if (!double.IsFinite(reward.Value) || scope == "action" && refs.Length != 1) throw new InvalidDataException("reward:invalid");
+            // A terminal metric belongs to the entire episode, not to each referenced action.
+            var key = JsonSerializer.Serialize(new { scope, reward.Metric, window = scope == "episode" ? null : refs });
+            if (rewards.TryGetValue(key, out var prior))
+            {
+                if (prior.Value != reward.Value || prior.Unit != reward.Unit || !prior.ActionIds.SequenceEqual(refs))
+                    throw new InvalidDataException("reward:conflict");
+                continue;
+            }
+            rewards.Add(key, reward);
+        }
         return new(decisions.Count, matches, disagreements, ai, actions.Count, confirmed, samples.Count,
-            complete ? 1 : 0, missing, samples.Sum(t => t.CostMs), samples.ToArray());
+            complete ? 1 : 0, missing, samples.Sum(t => t.CostMs), samples.ToArray(), rewards.Values.ToArray(), unresolved);
     }
 }

@@ -27,7 +27,8 @@ public static class Handoff
         // A controlled one-step trial followed by explicit withdrawal of authority.
         using var store = new ControlStore(root);
         var id = Guid.NewGuid().ToString("N");
-        var b = new Binding("sandbox", id, id, "ep", "route", "grid", "fixture", "probe", 1);
+        var profile = store.ProfileForLaunch("sandbox", id, id);
+        var b = new Binding("sandbox", id, id, "ep", "route", "grid", profile.Id.ToString("N"), "probe", 1);
         var initial = store.Bind(b, Level.Shadow);
         var level = store.Change(b, new(Level.Trial, Level.Trial, Level.Trial, Level.Trial), 1,
             new Permit(id, b, initial.Level, Level.Trial, 50));

@@ -35,6 +35,9 @@ try {
     if (!$score.reportId -or $score.hits -ne 38 -or $score.verdict -ne 'insufficient') { throw 'Evaluation contract mismatch' }
     Invoke-CheckedDotnet $worker evaluate @lab --digest $result.digest --partition test
     Invoke-CheckedDotnet $worker transitions @lab --digest $result.digest --partition test
+    $forecast = Invoke-CheckedDotnet $worker forecast @lab --digest $result.digest --partition test --limits docs/implementation-v1/grid-limits.json --horizon 12 --time-limit 0 | ConvertFrom-Json
+    if ($forecast.trajectories -ne 4 -or $forecast.accepted -le 0) { throw 'Forecast partition mismatch' }
+    Write-Output "Forecast $($forecast.trajectories) trajectories with $($forecast.accepted) accepted steps"
     $watchArgs = @('--data-root', "$root/watch", '--project', 'sandbox', '--input', "$root/lab/events", '--manifest', "$root/lab/manifests/grid-off.json", '--interval', '0')
     $first = Invoke-CheckedDotnet $worker watch @watchArgs | ConvertFrom-Json
     $repeat = Invoke-CheckedDotnet $worker watch @watchArgs | ConvertFrom-Json

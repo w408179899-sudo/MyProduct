@@ -56,6 +56,38 @@ public sealed class ReplayTests : IDisposable
         Assert.Throws<InvalidDataException>(() => s.Replay("sandbox", "s", "ep1"));
     }
     [Fact]
+    public void TerminalRewardWaitsForCorrectionsAndCountsOnce()
+    {
+        using var s = new ExperienceStore(dir);
+        string Copy(int line, int seq, int tick, Action<System.Text.Json.Nodes.JsonObject> edit)
+        {
+            var node = System.Text.Json.Nodes.JsonNode.Parse(lines[line - 1])!.AsObject();
+            node["seq"] = seq; node["eid"] = "copy" + seq; node["mono"] = tick;
+            edit(node["payload"]!.AsObject());
+            return node.ToJsonString();
+        }
+        string Reward(int seq) => Copy(8, seq, 315, p => { p["scope"] = "episode"; p["value"] = 240; p["refs"] = new System.Text.Json.Nodes.JsonArray("a1", "a2"); });
+        var tail = new[]{
+            Copy(4,8,170,p=>{p["snapshot"]="s2";p["decision"]="d2";}),
+            Copy(5,9,180,p=>{p["actionId"]="a2";p["decision"]="d2";}),
+            Copy(6,10,300,p=>{p["snapshot"]="s3";p["state"]!["x"]=2;}),
+            Copy(7,11,310,p=>{p["decision"]="d2";p["actionId"]="a2";p["outcome"]="unknown";p["nextSnapshot"]=null;}),
+            Reward(12),Reward(13),Copy(9,14,320,p=>{p["result"]="success";p["elapsedMs"]=300;})};
+        Assert.Equal(14, s.Import("sandbox", manifest, Segment(lines.Take(7).Concat(tail))).Inserted);
+        var pending = s.Replay("sandbox", "s", "ep1");
+        Assert.Empty(pending.Rewards);
+        Assert.Equal(0, pending.TerminalLabels);
+        var fix = Copy(7, 15, 325, p => { p["decision"] = "d2"; p["actionId"] = "a2"; p["nextSnapshot"] = "s3"; p["supersedes"] = "copy11"; });
+        s.Import("sandbox", manifest, Segment([fix, fix]));
+        var replay = s.Replay("sandbox", "s", "ep1");
+        Assert.Equal(2, replay.Transitions);
+        Assert.Equal(1, replay.TerminalLabels);
+        var reward = Assert.Single(replay.Rewards);
+        Assert.Equal(240, reward.Value);
+        Assert.Equal(new[] { "d1", "d2" }, reward.Decisions);
+        Assert.Equal(0, replay.PendingRewards);
+    }
+    [Fact]
     public void PartialAndTruncated()
     {
         var file = Path.Combine(dir, "x.open");
@@ -81,9 +113,18 @@ public sealed class ReplayTests : IDisposable
     [Fact]
     public async Task QueueRefusesExcess()
     {
-        await using var w = new EventWriter(dir, bytes: 1);
-        Assert.False(w.TryAppend(lines[0]));
-        Assert.False(w.Healthy);
+        var w = new EventWriter(dir, bytes: 1);
+        await using (w)
+        {
+            foreach (var line in lines) Assert.False(w.TryAppend(line));
+            Assert.False(w.Healthy);
+        }
+        Assert.Equal(10, w.Dropped);
+        Assert.Equal(0, w.UnrecordedDrops);
+        var gap = new AIEngine.Core.SchemaCatalog(manifest).Validate(Assert.Single(File.ReadAllLines(w.Segment)));
+        Assert.Equal("Gap", gap.GetProperty("event").GetString());
+        Assert.Equal(1, gap.GetProperty("payload").GetProperty("first").GetInt32());
+        Assert.Equal(10, gap.GetProperty("payload").GetProperty("last").GetInt32());
     }
     [Fact]
     public async Task ShadowCannotChangeRoute()

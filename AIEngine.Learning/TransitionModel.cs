@@ -12,7 +12,7 @@ public sealed class TransitionCell
     public Dictionary<string, Moments> Binary { get; init; } = new();
     public void Add(Example row)
     {
-        Roots.Add(row.Root);
+        Roots.Add(row.Ancestor ?? row.Root);
         var before = Wire.Parse(row.State);
         foreach (var p in Wire.Parse(row.Next).EnumerateObject())
         {
@@ -41,7 +41,7 @@ public sealed partial class CountPolicy
     public TransitionScore EvaluateTransitions(Dataset held)
     {
         if (held.Project != Project || held.Manifest != Manifest || held.Id != DatasetId ||
-           held.Rows.Any(x => TrainingRoots.Contains(x.Root))) throw new InvalidDataException("Incompatible/overlapping evaluation set");
+           held.Rows.Any(x => TrainingRoots.Contains(x.Root) || TrainingRoots.Contains(x.Ancestor ?? x.Root))) throw new InvalidDataException("Incompatible/overlapping evaluation set");
         var delta = new Dictionary<string, Moments>();
         var baseline = new Dictionary<string, Moments>();
         var binary = new Dictionary<string, Moments>();

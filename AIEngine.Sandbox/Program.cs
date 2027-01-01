@@ -1,5 +1,6 @@
 using AIEngine.Sandbox;
 using System.Text.Json;
+if (args.FirstOrDefault() == "measure") return await LoadProbe.Run(args);
 
 if (args.Length == 2 && args[0] == "collect")
 {
