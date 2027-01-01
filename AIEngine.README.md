@@ -2,6 +2,8 @@
 
 基于 MyProduct/main 的 1cdd684。使用 [实施手册](docs/AIEngine-开发实施与验收手册-V1.0.md) 和 [协议样本](docs/implementation-v1/golden.jsonl)。本分支保留原仓库文件，开发目录用 Git 稀疏检出。引擎自有项目均以 AIEngine. 开头。
 
+[首版交付核对与验收入口](docs/delivery-audit.md)
+
 ## 在另一个项目直接引用
 
 在仓库根目录执行下面的命令。首次构建需可用的 NuGet 源，已有锁定依赖缓存可加 -Offline。脚本只在本机打包，不向外部包源发布。

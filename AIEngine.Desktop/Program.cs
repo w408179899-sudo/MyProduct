@@ -16,6 +16,9 @@ static class Program
             var text = Management.Query(new(Guid.NewGuid(), "overview", "sandbox"), CancellationToken.None).GetAwaiter().GetResult();
             using var report = JsonDocument.Parse(text);
             var jobs = Management.Query(new(Guid.NewGuid(), "work", "sandbox"), CancellationToken.None).GetAwaiter().GetResult();
+            var reports = Management.Query(new(Guid.NewGuid(), "reports", "sandbox"), CancellationToken.None).GetAwaiter().GetResult();
+            using var comparison = new ComparisonForm("sandbox", Wire.Parse(reports));
+            comparison.PerformLayout();
             using var dashboard = new MainForm();
             using var operations = new JobForm("sandbox");
             using var daily = new DayForm("sandbox");

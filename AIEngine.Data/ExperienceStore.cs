@@ -48,6 +48,29 @@ public sealed partial class ExperienceStore : IDisposable
         }
         catch { db.Dispose(); throw; }
     }
+    // A conflict may involve an event outside the four transition IDs, such as an episode boundary.
+    void InvalidateEpisode(SqliteTransaction tx, string project, string eid)
+    {
+        using var q = Cmd(tx, """
+            SELECT DISTINCT l.dataset FROM events e JOIN events t USING(project,instance,session,episode)
+            JOIN lineage l ON l.project=t.project AND l.eid=t.eid WHERE e.project=$p0 AND e.eid=$p1
+            """, project, eid);
+        var affected = new List<string>();
+        using (var r = q.ExecuteReader()) while (r.Read()) affected.Add(r.GetString(0));
+        foreach (var id in affected)
+        {
+            Execute(tx, "INSERT OR IGNORE INTO revisions VALUES($p0,'stale-dataset/' || $p1,1,$p2)", project, id, eid);
+            Execute(tx, """
+                UPDATE releases SET revision=revision+1,current_bundle='mechanical',previous_bundle=NULL
+                WHERE project=$p0 AND EXISTS(SELECT 1 FROM evaluations v WHERE v.project=$p0 AND v.dataset=$p1
+                    AND v.scope=releases.scope AND v.candidate=releases.current_bundle AND v.verdict='pass');
+                UPDATE releases SET revision=revision+1,previous_bundle=NULL
+                WHERE project=$p0 AND EXISTS(SELECT 1 FROM evaluations v WHERE v.project=$p0 AND v.dataset=$p1
+                    AND v.scope=releases.scope AND v.candidate=releases.previous_bundle AND v.verdict='pass');
+                UPDATE evaluations SET verdict='stale' WHERE project=$p0 AND dataset=$p1;
+                """, project, id);
+        }
+    }
     public void Dispose() => db.Dispose();
     SqliteCommand Cmd(SqliteTransaction tx, string sql, params object[] args)
     {
@@ -120,12 +143,16 @@ public sealed partial class ExperienceStore : IDisposable
                     {
                         if (existing != null) Execute(tx, "INSERT OR IGNORE INTO conflicts VALUES($p0,$p1)", project, eid);
                         if (other != null) Execute(tx, "INSERT OR IGNORE INTO conflicts VALUES($p0,$p1)", project, other);
+                        if (existing != null) InvalidateEpisode(tx, project, eid);
+                        if (other is string conflicting && conflicting != eid) InvalidateEpisode(tx, project, conflicting);
                         throw new InvalidDataException(existing != null ? "eid:conflict" : "seq:conflict");
                     }
                     Execute(tx, "INSERT INTO events VALUES($p0,$p1,$p2,$p3,$p4,$p5,$p6,$p7,$p8,$p9)",
                         project, eid, e.S("instance"), e.S("session"), e.S("stream"), e.GetProperty("seq").GetInt64(),
                         e.S("episode"), e.S("event"), raw, hash);
                     inserted++;
+                    if (e.S("event") is "Feedback" or "EpisodeEnd" or "Reward" or "Gap")
+                        InvalidateEpisode(tx, project, eid);
                     if (e.S("event") == "Gap") gaps++;
                     if (rules.Length > 0 && e.S("event") == "Observation")
                     {

@@ -73,6 +73,22 @@ public sealed class LearningTests : IDisposable
         Assert.Equal(10, store.Import("sandbox", File.ReadAllText(Fixture("m1.json")), file).Inserted);
         Assert.NotEqual(first.Id, store.PendingTraining("sandbox", "m1")!.Id);
     }
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void LateContradictionsInvalidateOnlyRelatedReports(bool conflict)
+    {
+        using var store = new ExperienceStore(dir);
+        Populate(store);
+        store.AddEvaluation("sandbox", "clone-v1/m1", "old", "ds", "candidate", 0, "insufficient", "{}");
+        var old = File.ReadLines(Path.Combine(dir, "0.jsonl")).Single(x => x.Contains("Feedback"));
+        string path = Path.Combine(dir, "late.jsonl");
+        File.WriteAllText(path, (conflict ? old.Replace("120", "121") :
+            old.Replace("b0ev7", "new-feedback").Replace("\"seq\":7", "\"seq\":11")) + "\n");
+        var import = store.Import("sandbox", File.ReadAllText(Fixture("m1.json")), path);
+        Assert.Equal(1, conflict ? import.Quarantined : import.Inserted);
+        Assert.Equal("stale", System.Text.Json.JsonSerializer.SerializeToElement(store.Reports("sandbox"))[0].GetProperty("verdict").GetString());
+    }
     [Fact]
     public void TrainAndReload()
     {
@@ -164,9 +180,10 @@ public sealed class LearningTests : IDisposable
         Assert.Null(p.Predict("{\"new\":1}", ["a", "b"]).Action);
     }
     [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public async Task LeaseAndPublish(bool invalidate)
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    public async Task LeaseAndPublish(bool invalidate, bool fork)
     {
         using var a = new ExperienceStore(dir);
         Populate(a);
@@ -229,6 +246,19 @@ public sealed class LearningTests : IDisposable
         Assert.True(SpinWait.SpinUntil(() => host.LastDiagnostic?.Suggestion == "right", 2000));
         var secondFollower = new ReleaseFollower(host, dir, scope, () => new Runtime.BundleLoader());
         Assert.Equal(revision, a.ReadRelease("sandbox", scope).Bundle);
+        if (fork)
+        {
+            var late = File.ReadLines(Path.Combine(dir, "0.jsonl")).Single(x => x.Contains("Feedback"))
+                .Replace("b0ev7", "fork").Replace("\"seq\":7", "\"seq\":11");
+            var path = Path.Combine(dir, "fork.jsonl");
+            File.WriteAllText(path, late + "\n");
+            Assert.Equal(1, a.Import("sandbox", File.ReadAllText(Fixture("m1.json")), path).Inserted);
+            Assert.Equal("mechanical", b.ReadRelease("sandbox", scope).Bundle);
+            Assert.False(b.Rollback("sandbox", scope, 2));
+            Assert.True(await follower.Refresh(default));
+            Assert.Equal(Core.Level.Off, host.State.Level);
+            return;
+        }
         Assert.False(a.Rollback("sandbox", scope, 0));
         var rollback = new Core.AdminRequest(Guid.NewGuid(), "rollback", "sandbox", Scope: scope, ExpectedRevision: 1, CommandId: Guid.NewGuid());
         Assert.Equal("Invalid", a.Command(rollback).Code);

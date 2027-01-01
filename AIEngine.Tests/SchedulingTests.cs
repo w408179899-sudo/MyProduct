@@ -21,7 +21,7 @@ public sealed class SchedulingTests : IDisposable
         {
             for (int n = first; n < first + 3; n++)
             {
-                var data = Read("golden.jsonl").Replace("map001", "map" + n).Replace("\"s\"", "\"s" + n + "\"")
+                var data = Read("golden.jsonl").Replace("2027-01-01", $"2027-01-{25 - n:00}").Replace("map001", "map" + n).Replace("\"s\"", "\"s" + n + "\"")
                     .Replace("\"eid\":\"ev", "\"eid\":\"copy" + n + "ev")
                     .Replace("\"state\":{", known ? "\"state\":{\"extra\":0,\"known\":true," : "\"state\":{\"known\":false,");
                 string path = Path.Combine(root, n + ".jsonl");
@@ -54,6 +54,15 @@ public sealed class SchedulingTests : IDisposable
         Assert.False(a.Step(old, 11, "Evaluating", "stale"));
         Assert.True(b.Step(live, 11, "Evaluating", "now"));
         Assert.Single(a.Work("sandbox"), w => w.Kind == "job");
+        Assert.Equal("map6", Assert.Single(a.Partition("sandbox", results[0]!.Dataset!, "train").Rows).Root);
+        Append(a, 7, true);
+        var obsolete = a.Discover(schema)!;
+        Append(b, 10, true);
+        var newest = b.Discover(schema)!;
+        Assert.Equal("Archived", a.Work("sandbox").Single(w => w.Name == obsolete.JobId).Status);
+        Assert.Equal("Evaluating", a.Work("sandbox").Single(w => w.Name == job).Status);
+        Assert.Equal(newest.JobId, Assert.Single(a.Work("sandbox"), w => w.Status == "Ready").Name);
+        Assert.Null(b.Claim("sandbox", obsolete.JobId, "C", 12, 30));
     }
 
     [Fact]

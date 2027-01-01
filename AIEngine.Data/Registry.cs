@@ -68,6 +68,8 @@ public sealed partial class ExperienceStore
             AND lease_until>$p4 AND status='Evaluating' AND checkpoint=$p5 AND config=$p6
             """, project, lease.Job, lease.Owner, lease.Generation, now, candidate, JsonSerializer.Serialize(plan)) == null)
             throw new InvalidOperationException("Comparison does not match the registered job");
+        if (Scalar(tx, "SELECT 1 FROM revisions WHERE project=$p0 AND scope='stale-dataset/' || $p1", project, spec.Dataset) != null)
+            throw new InvalidDataException("Stale dataset");
         var scope = spec.Algorithm + "/" + spec.Manifest;
         foreach (var root in pairs.Select(p => p.Root).Distinct())
             if (Scalar(tx, "SELECT 1 FROM splits WHERE project=$p0 AND dataset=$p1 AND root_id=$p2 AND part!='test'", project, spec.Dataset, root) != null)
@@ -126,6 +128,7 @@ public sealed partial class ExperienceStore
         var raw = Scalar(tx, """
             SELECT evidence FROM evaluations WHERE project=$p0 AND report=$p1 AND scope=$p2 AND dataset=$p3
             AND candidate=$p4 AND baseline_rev=$p5 AND verdict='pass'
+            AND NOT EXISTS(SELECT 1 FROM revisions WHERE project=$p0 AND scope='stale-dataset/' || $p3)
             AND NOT EXISTS(SELECT 1 FROM lineage l JOIN conflicts c USING(project,eid) WHERE l.project=$p0 AND l.dataset=$p3)
             """, lease.Project, report, scope, dataset, candidate, revision) as string;
         if (raw == null) return false;

@@ -57,8 +57,19 @@ public sealed partial class ExperienceStore
         if (data == null) { tx.Commit(); return null; }
         if (active == null)
         {
+            // Only supersede automatic, untouched queue entries. A claim or a user command fences this update.
+            Execute(tx, """
+                UPDATE jobs SET status='Archived',generation=generation+1
+                WHERE project=$p0 AND status='Ready' AND owner IS NULL AND attempt=0
+                AND EXISTS (SELECT 1 FROM revisions r WHERE r.project=jobs.project AND r.scope=$p1 || '/' || jobs.id
+                    AND r.manifest=jobs.id AND r.revision=jobs.generation)
+                """, project, key);
             if (waiting == null) Execute(tx, "INSERT INTO jobs(id,project,dedup,status,config) VALUES($p0,$p1,$p2,'Ready',$p2)", job, project, config!);
             else Execute(tx, "UPDATE jobs SET status='Ready',generation=generation+1,dedup=$p2,config=$p2 WHERE project=$p0 AND id=$p1", project, job, config!);
+            Execute(tx, """
+                INSERT INTO revisions(project,scope,revision,manifest)
+                SELECT project,$p2 || '/' || id,generation,id FROM jobs WHERE project=$p0 AND id=$p1
+                """, project, job, key);
         }
         else job = active;
         var status = (string)Scalar(tx, "SELECT status FROM jobs WHERE project=$p0 AND id=$p1", project, job)!;
@@ -104,7 +115,11 @@ public sealed partial class ExperienceStore
             foreach (var key in visited) parents[key] = root;
             return root;
         }
+        var firstSeen = all.Where(e => e.S("event") == "EpisodeStart")
+            .GroupBy(e => Origin(e.GetProperty("payload").S("root")))
+            .ToDictionary(g => g.Key, g => g.Min(e => e.GetProperty("utc").GetDateTimeOffset()));
         var data = new List<Example>();
+        var evidenceKeys = new List<string>();
         foreach (var group in all.GroupBy(e => (e.S("instance"), e.S("session"), e.S("episode"))))
         {
             var rows = group.ToArray();
@@ -113,6 +128,7 @@ public sealed partial class ExperienceStore
             var leaf = starts[0].GetProperty("payload").S("root");
             var root = Origin(leaf);
             var replay = Correlator.Build(rows, window);
+            if (replay.Transitions > 0) evidenceKeys.AddRange(rows.Select(e => e.S("eid")));
             var labels = new OutcomeLabels(descriptor, rows, replay);
             int offset = data.Count;
             var payload = rows.ToDictionary(e => e.S("eid"), e => e.GetProperty("payload"));
@@ -137,7 +153,7 @@ public sealed partial class ExperienceStore
                 data[offset] = data[offset] with { Outcome = outcome };
             }
         }
-        var groups = data.Select(x => x.Root).Distinct().Order(StringComparer.Ordinal).ToArray();
+        var groups = data.Select(x => x.Root).Distinct().OrderBy(x => firstSeen[x]).ThenBy(x => x, StringComparer.Ordinal).ToArray();
         if (groups.Length < 3)
         {
             missing = absent.Order(StringComparer.Ordinal).ToArray();
@@ -155,8 +171,8 @@ public sealed partial class ExperienceStore
                 return null;
             }
             id = "auto-" + Hash(knowledge.Revision == 0
-                ? JsonSerializer.SerializeToUtf8Bytes(new { project, manifestId, recipe = "clone-v1/encoding-1", data })
-                : JsonSerializer.SerializeToUtf8Bytes(new { project, manifestId, recipe = "clone-v1/encoding-1", knowledge.Revision, data }));
+                ? JsonSerializer.SerializeToUtf8Bytes(new { project, manifestId, recipe = "clone-v1/encoding-1/time-split-1", groups, evidenceKeys, data })
+                : JsonSerializer.SerializeToUtf8Bytes(new { project, manifestId, recipe = "clone-v1/encoding-1/time-split-1", groups, evidenceKeys, knowledge.Revision, data }));
             if (Scalar(tx, "SELECT 1 FROM evaluations WHERE project=$p0 AND dataset=$p1 AND scope=$p2",
                     project, id, "clone-v1/" + manifestId) != null) return null;
             if (Scalar(tx, "SELECT 1 FROM datasets WHERE project=$p0 AND dataset=$p1", project, id) != null)

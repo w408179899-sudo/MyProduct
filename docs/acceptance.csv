@@ -26,13 +26,13 @@ T24,E01,RenameAndDeleteOnlyInvalidateTransitiveDependencies,重命名与删除�
 T25,B02,SameIdsAndSegmentGenerationAreIndependentAcrossProjects,同名事件与游标隔离,本地库
 T26,D01,BackupRestoresEventsOnlyIntoFreshDirectory,隔离恢复及摘要拒绝,本地库
 T27,D01,IoBackoffSurvivesRestartAndEventuallyPauses,退避及暂停并复验调度器,进程软预算
-T28,B01,GrantAndRevoke,逐级授权撤销过期,本地控制库
+T28,B01,FullControlRequiresRealHandoffAndFreshReceipts,逐级授权与真实交接及未决回执拦截,本地控制库
 T29,B01,FailedLoadKeepsModelAndSuccessfulReplacementFencesInflightCalls,旧绑定回调隔离,模拟宿主
 T30,B01,ConcurrentGrantAndReplayOnlyAdvanceOnce,并发凭证只推进一次,本地控制库
 T31,A04,LateSnapshotRestoresOnlyOneSample,迟到快照恢复唯一转移,合成轨迹
 T32,A04,RevisedFeedbackLeavesFrozenPartitionsUnchanged,修正后新集去重旧集不变且分叉拒绝,合成轨迹
 T33,D01,ConcurrentClaimsAndStaleHeartbeatAreFenced,旧租约心跳失效,本地调度
-T34,D01,LeaseAndPublish,发布校验及版本竞争,本地注册表
+T34,D01,LeaseAndPublish,发布校验及版本竞争和反馈分叉撤回,本地注册表
 T35,C01,DerivedEpisodesStayWithOriginalAcrossSplits,派生任务共享祖先分区,合成轨迹
 T36,C03,GridComparisonExecutesFrozenCandidates,相同地图冻结策略比较,探索收益未证实
 T37,C03,MatchedContexts,相同上下文画像比较,不推断人类相似性
