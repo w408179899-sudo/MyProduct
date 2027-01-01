@@ -34,6 +34,11 @@ public sealed class ExperimentTests
         Assert.False(result.WithoutHistory.Success);
         Assert.Equal(6, result.BestCost);
         Assert.Equal(2, result.FrozenRoutes.Length);
+        Assert.Equal(800, result.Effect.Pairs);
+        Assert.True(result.Effect.ChangedChoices > 0);
+        Assert.Equal(0, result.Effect.MeanSaving);
+        Assert.Equal(0, result.Effect.FixedFailureRate);
+        Assert.Equal(0, result.Effect.IndependentFailureRate);
         Assert.Equal(0, result.Violations);
         Assert.Equal(0, result.Fixed.Diversity.Between);
         Assert.True(result.Independent.Diversity.Between > 0);

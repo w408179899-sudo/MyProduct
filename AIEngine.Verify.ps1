@@ -92,6 +92,10 @@ try {
     if ($recovered.hits -ne 38) { throw 'Recovered model mismatch' }
     $grid = Invoke-CheckedDotnet $sandbox run-experiment --suite grid --seed 17 --output "$root/grid" | ConvertFrom-Json
     if ($grid.violations -ne 0 -or $grid.groupReports.Independent.Successes -ne 800 -or $grid.verdict -ne 'insufficient') { throw 'Grid comparison mismatch' }
+    $library = "$root/grid/$($grid.runId)/strategies.json"
+    if ((Get-FileHash -LiteralPath $library).Hash -ne (Get-Content "$library.sha256") -or
+        $grid.groupReports.Effect.Pairs -ne 800 -or $grid.groupReports.Effect.ChangedChoices -le 0 -or
+        !(Test-Path "$root/grid/$($grid.runId)/profile-pairs.json")) { throw 'Missing strategy or profile evidence' }
     $grid | ConvertTo-Json -Depth 8 -Compress
     Invoke-CheckedDotnet publish AIEngine.Sandbox -c Release --no-restore -o "$root/host" -v:q
     $hostDll = "$root/host/AIEngine.Sandbox.dll"
@@ -202,7 +206,7 @@ try {
     [ordered]@{
         revision=$revision; protocol=1; sdk=(dotnet --version); architecture=$env:PROCESSOR_ARCHITECTURE
         seed=17; tests=$trx.TestRun.ResultSummary.Counters.passed; evidence=$evidence
-        inputs=$inputHashes; importWatermark=$day.watermark; evaluation=$score; outcomes=$outcomes; gridVerdict=$grid.verdict
+        inputs=$inputHashes; importWatermark=$day.watermark; evaluation=$score; outcomes=$outcomes; gridVerdict=$grid.verdict; profiles=$grid.groupReports.Effect; strategyDigest=(Get-FileHash -LiteralPath $library).Hash
         disabled=$off; trial=$on; learnedTrial=$trained; alternateTrial=$alternate; offlineShadow=$comparison
         scope='Related tests only. No live deployment, benchmark rerun, human validation or promotion.'
     } | ConvertTo-Json -Depth 10 | Set-Content -Encoding UTF8 "$root/acceptance.json"

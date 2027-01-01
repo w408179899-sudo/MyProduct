@@ -157,7 +157,7 @@ public static class ExperimentRunner
         }).ToArray();
         var gate = AIEngine.Core.PairedGate.Assess(plan, pairs, 0);
         var report = new Experiment(seed, train.Length * rounds, q.Count, trials.ToArray(), saves.Average(),
-            [boots[49], boots[1949]], gate.Verdict, "Related map variants; descriptive interval only. No promotion.", GridComparison.Run(seed), gate);
+            [boots[49], boots[1949]], gate.Verdict, "Related map variants; descriptive interval only. No promotion.", GridComparison.Run(seed, output), gate);
         File.WriteAllText(Path.Combine(output, "report.json"), JsonSerializer.Serialize(report, new JsonSerializerOptions { WriteIndented = true }));
         return report;
     }
