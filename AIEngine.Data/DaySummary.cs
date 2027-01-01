@@ -4,10 +4,18 @@ namespace AIEngine.Data;
 
 public sealed partial class ExperienceStore
 {
+    static GateResult? PairedSummary(string raw)
+    {
+        using var doc = JsonDocument.Parse(raw);
+        var e = doc.RootElement;
+        if (e.ValueKind != JsonValueKind.Object || !e.TryGetProperty("Pairs", out _) ||
+            !e.TryGetProperty("Plan", out _) || !e.TryGetProperty("Result", out var result)) return null;
+        return result.Deserialize<GateResult>();
+    }
     public object Reports(string project)
     {
         using var tx = db.BeginTransaction(deferred: true);
-        using var cmd = Cmd(tx, "SELECT dataset,scope,verdict,evidence FROM evaluations WHERE project=$p0 ORDER BY rowid DESC LIMIT 50", project);
+        using var cmd = Cmd(tx, "SELECT dataset,scope,verdict,evidence,report,candidate,baseline_rev FROM evaluations WHERE project=$p0 ORDER BY rowid DESC LIMIT 50", project);
         using var reader = cmd.ExecuteReader();
         var rows = new List<object>();
         while (reader.Read()) rows.Add(new
@@ -15,7 +23,10 @@ public sealed partial class ExperienceStore
             dataset = reader.GetString(0),
             scope = reader.GetString(1),
             verdict = reader.GetString(2),
-            metrics = JsonSerializer.Deserialize<JsonElement>(reader.GetString(3))
+            report = reader.GetString(4),
+            candidate = reader.GetString(5),
+            baseline = reader.GetInt64(6),
+            metrics = (object?)PairedSummary(reader.GetString(3)) ?? JsonSerializer.Deserialize<JsonElement>(reader.GetString(3))
         });
         return rows;
     }
@@ -59,12 +70,20 @@ public sealed partial class ExperienceStore
         }
         var reports = new List<object>();
         using (var q = Cmd(tx, """
-            SELECT v.report,v.verdict,m.digest FROM evaluations v JOIN datasets d ON d.project=v.project AND d.dataset=v.dataset
+            SELECT v.report,v.verdict,m.digest,v.candidate,v.baseline_rev,v.evidence FROM evaluations v JOIN datasets d ON d.project=v.project AND d.dataset=v.dataset
             JOIN manifests m ON m.project=d.project AND m.manifest=d.manifest WHERE v.project=$p0 ORDER BY v.rowid DESC
             """, project))
         using (var reader = q.ExecuteReader())
             while (reports.Count < 50 && reader.Read())
-                if (inputs.ContainsKey(reader.GetString(2))) reports.Add(new { reportDigest = Hash(Utf8.GetBytes(reader.GetString(0))), verdict = reader.GetString(1), manifest = reader.GetString(2) });
+                if (inputs.ContainsKey(reader.GetString(2))) reports.Add(new
+                {
+                    reportDigest = Hash(Utf8.GetBytes(reader.GetString(0))),
+                    verdict = reader.GetString(1),
+                    manifest = reader.GetString(2),
+                    candidateDigest = Hash(Utf8.GetBytes(reader.GetString(3))),
+                    baseline = reader.GetInt64(4),
+                    pairedSteps = PairedSummary(reader.GetString(5))
+                });
         var reviews = new List<JsonElement>();
         using (var q = Cmd(tx, """
             SELECT r.manifest,m.digest FROM revisions r

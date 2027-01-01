@@ -132,6 +132,21 @@ public sealed class ControlTests : IDisposable
         Assert.True(second.TryClaim(fresh, Answer(fresh), "new", () => 2));
     }
     [Fact]
+    public void FrozenBoundsIgnoreConstantsAndRespectHardQualityAndMainTolerance()
+    {
+        Ranked near = new("near", 10, [100, 0, 5], true);
+        Ranked far = new("far", 11, [0, 200, 5], true);
+        var rejected = new Ranked("bad", 1, [0, 0, -100], false);
+        var scale = PolicyScale.Fit([near, far, rejected]);
+        var profile = new Profile(Guid.NewGuid(), 7, [.6, .1, .3]);
+        Assert.Equal("near", scale.Choose(profile, [near, far, rejected], 0, "near"));
+        Assert.Equal("far", scale.Choose(profile, [near, far with { Costs = [0, 200, 1000] }, rejected], 1, "near"));
+        Assert.Equal("near", scale.Choose(profile, [near, far with { Costs = [] }], 1, "near"));
+        Assert.Null(scale.Choose(profile, [near, far with { Costs = [] }, rejected], 1, "bad"));
+        Assert.Equal("near", scale.Choose(profile, [near, rejected], 1, "bad"));
+        Assert.Equal(ProfileFactory.ConfigDigest, ProfileFactory.Create(9).ConfigDigest);
+    }
+    [Fact]
     public void PreferencesCannotOverrideConstraints()
     {
         var a = ProfileFactory.Create(10); var b = ProfileFactory.Create(10);

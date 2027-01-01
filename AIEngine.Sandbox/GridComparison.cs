@@ -99,6 +99,7 @@ public sealed record GridComparison(GridRoute A, GridRoute B, int ShadowDisagree
             return new(path, cursor.Finished ? path.Length : 13, cursor.Finished && pos == grid.Goal);
         }
         if (Follow(library.Strategies.Single(x => x.Fallback)) != a) throw new InvalidDataException("Recovery route changed");
+        var scale = PolicyScale.Fit([new("lower", 0, [0, 0, 0], true), new("upper", 0, [1, 1, 0], true)]);
         var paired = new List<(GridRoute Fixed, GridRoute Independent)>();
         var profiles = new List<Profile>();
         var baseline = new List<GridRoute>();
@@ -116,7 +117,7 @@ public sealed record GridComparison(GridRoute A, GridRoute B, int ShadowDisagree
                     double u = (j + .5) / 100;
                     var ranked = frozen.Select(path => new Ranked(path, path.Length,
                         path.First(x => x is 'U' or 'D') == 'U' ? [u, 0, 0] : [0, 1 - u, 0], true));
-                    var route = PolicySelector.Select(profile, ranked, 0);
+                    var route = scale.Choose(profile, ranked, 0, frozen[0]);
                     var outcome = Follow(library.Strategies.Single(x => x.Id == route));
                     if (random) paired.Add((baseline[outcomes.Count], outcome)); else baseline.Add(outcome);
                     outcomes.Add(outcome);
@@ -135,6 +136,7 @@ public sealed record GridComparison(GridRoute A, GridRoute B, int ShadowDisagree
         {
             seed,
             profiles,
+            scale,
             effect,
             records = paired.Select((p, i) => new { instance = i / 100, context = i % 100, p.Fixed, p.Independent })
         }));

@@ -15,7 +15,7 @@ public record Limits(Level User, Level Verified, Level Environment, Level Health
 }
 
 // The host, not the plugin, owns this connection. Never hold a transaction across execution.
-public sealed class ControlStore : IDisposable
+public sealed partial class ControlStore : IDisposable
 {
     readonly SqliteConnection db;
     readonly object sync = new();
@@ -46,6 +46,13 @@ public sealed class ControlStore : IDisposable
         }
         else if (version != 1) throw new InvalidDataException("Unknown host schema");
         cmd.CommandText = """
+        CREATE TABLE IF NOT EXISTS receipt_states(project TEXT,receipt TEXT,action_id TEXT,state TEXT,revision INTEGER,
+            PRIMARY KEY(project,receipt),FOREIGN KEY(project,receipt) REFERENCES evidence(project,receipt));
+        CREATE TABLE IF NOT EXISTS receipt_conflicts(project TEXT,receipt TEXT,action_id TEXT,state TEXT,digest TEXT,
+            PRIMARY KEY(project,receipt,action_id,state,digest));
+        CREATE TABLE IF NOT EXISTS action_origin(project TEXT,action_id TEXT,binding TEXT NOT NULL,origin TEXT NOT NULL,level INTEGER NOT NULL,confirmed_by TEXT,
+            PRIMARY KEY(project,action_id),FOREIGN KEY(project,action_id) REFERENCES ledger(project,action_id));
+        CREATE INDEX IF NOT EXISTS handoff_binding ON action_origin(project,binding,level,origin);
         CREATE TABLE IF NOT EXISTS wait_windows(project TEXT,instance TEXT,session TEXT,request TEXT,
             scope TEXT,epoch INTEGER,choice TEXT,source TEXT,clock TEXT,hz INTEGER,start_tick INTEGER,end_tick INTEGER,
             PRIMARY KEY(project,instance,session,request));
@@ -98,7 +105,9 @@ public sealed class ControlStore : IDisposable
             {
                 var profile = JsonSerializer.Deserialize<Profile>(raw) ?? throw new InvalidDataException("Missing profile");
                 if (seed.HasValue && seed != profile.Seed) throw new InvalidOperationException("Cannot reseed a running instance");
-                if (profile.Weights.Length != 3 || profile.Weights.Any(w => !double.IsFinite(w) || w < 0) || Math.Abs(profile.Weights.Sum() - 1) > 1e-9)
+                if (profile.Generator != "weights-v1" || profile.ConfigDigest != null && profile.ConfigDigest != ProfileFactory.ConfigDigest)
+                    throw new InvalidDataException("Incompatible profile generator");
+                if (profile.Weights.IsDefault || profile.Weights.Length != 3 || profile.Weights.Any(w => !double.IsFinite(w) || w < 0) || Math.Abs(profile.Weights.Sum() - 1) > 1e-9)
                     throw new InvalidDataException("Invalid persisted weights");
                 return profile;
             }
@@ -165,6 +174,19 @@ public sealed class ControlStore : IDisposable
             var result = Read(tx, b); tx.Commit(); return result;
         }
     }
+    bool HasHandoff(SqliteTransaction tx, Binding b, string receipt) => Get(tx, """
+        SELECT 1 FROM action_origin m JOIN action_origin a ON a.project=m.project AND a.binding=m.binding
+        JOIN ledger first ON first.project=a.project AND first.action_id=a.action_id
+        JOIN ledger last ON last.project=m.project AND last.action_id=m.action_id
+        WHERE m.project=$0 AND m.binding=$1 AND a.level=$2 AND m.level=$2 AND m.confirmed_by=$3
+        AND m.origin='mechanical' AND a.origin='ai' AND a.confirmed_by IS NOT NULL AND a.rowid<m.rowid
+        AND NOT EXISTS(SELECT 1 FROM receipt_conflicts c WHERE c.project=$0 AND
+            (c.action_id=a.action_id OR c.action_id=m.action_id OR c.receipt=a.confirmed_by OR c.receipt=m.confirmed_by))
+        AND first.status='Confirmed' AND last.status='Confirmed'
+        AND NOT EXISTS (SELECT 1 FROM ledger WHERE project=$0 AND instance=$4 AND status IN ('Submitting','Submitted','Unknown'))
+        LIMIT 1
+        """, b.Project, JsonSerializer.Serialize(b), (int)Level.Lead, receipt, b.Instance) != null;
+
     // Only the trusted host calls this entry point. Neither the pipe nor a model receives the store.
     public bool Register(Permit permit, TrialReview review, long now)
     {
@@ -181,6 +203,7 @@ public sealed class ControlStore : IDisposable
             using var tx = db.BeginTransaction();
             var current = Read(tx, b);
             if (current.Epoch != b.Epoch || current.Level != permit.From || current.Revision != review.ExpectedRevision || !Matches(tx, b)) return false;
+            if (permit.To == Level.Control && !HasHandoff(tx, b, review.HandoffReceipt!)) return false;
             if (Write(tx, "INSERT OR IGNORE INTO approvals VALUES($0,$1,$2,$3,$4,$5)",
                 b.Project, permit.Id, Scope(b), current.Revision, JsonSerializer.Serialize(permit), JsonSerializer.Serialize(review)) != 1) return false;
             tx.Commit(); return true;
@@ -200,6 +223,7 @@ public sealed class ControlStore : IDisposable
                 p.From == current.Level && (int)p.To == (int)p.From + 1 && !string.IsNullOrWhiteSpace(p.Id) &&
                 Get(tx, "SELECT evidence FROM approvals WHERE project=$0 AND permit=$1 AND scope=$2 AND revision=$3 AND body=$4",
                     b.Project, p.Id, Scope(b), current.Revision, JsonSerializer.Serialize(p)) is string evidence &&
+                (p.To != Level.Control || HasHandoff(tx, b, JsonSerializer.Deserialize<TrialReview>(evidence)!.HandoffReceipt ?? "")) &&
                 Write(tx, "INSERT OR IGNORE INTO consumed_permits VALUES($0,$1,$2,$3)", b.Project, p.Id, Scope(b), b.Epoch) == 1)
             {
                 next = p.To;
@@ -285,28 +309,12 @@ public sealed class ControlStore : IDisposable
               VALUES($0,$1,$2,$3,$4,$5,$6,$7,'Submitting')
               """, b.Project, b.Instance, b.Session, Scope(b), b.Epoch, r.Id, actionId,
                 System.Text.Json.JsonSerializer.Serialize(selected)) != 1 || clock() >= r.DeadlineTick) return false;
+            Write(tx, "INSERT INTO action_origin(project,action_id,binding,origin,level) VALUES($0,$1,$2,$3,$4)",
+                b.Project, actionId, JsonSerializer.Serialize(b), mechanical ? "mechanical" : "ai", (int)current.Level);
             long final = clock();
             if (final < r.State.Tick || final >= r.DeadlineTick || (!mechanical && Get(tx,
                 "SELECT 1 FROM active_budget WHERE project=$0 AND scope=$1 AND epoch=$2 AND expires>$3",
                 b.Project, Scope(b), b.Epoch, final) == null)) return false;
-            tx.Commit(); return true;
-        }
-    }
-    public bool Record(Binding b, string action, string receipt, string state, string body)
-    {
-        if (state is not ("Submitted" or "Unknown" or "Confirmed" or "Failed" or "Cancelled") ||
-            string.IsNullOrWhiteSpace(receipt) || string.IsNullOrWhiteSpace(body)) return false;
-        lock (sync)
-        {
-            using var tx = db.BeginTransaction();
-            if (Write(tx, """
-              UPDATE ledger SET status=$4,revision=revision+1 WHERE project=$0 AND instance=$1 AND session=$2 AND action_id=$3
-              AND scope=$5 AND epoch=$6
-              AND (status='Submitting' OR status='Submitted' AND $4!='Submitted' OR status='Unknown' AND $4 IN ('Confirmed','Failed','Cancelled'))
-              """, b.Project, b.Instance, b.Session, action, state, Scope(b), b.Epoch) != 1) return false;
-            if (Write(tx, "INSERT OR IGNORE INTO evidence VALUES($0,$1,$2,$3)", b.Project, receipt, action, body) != 1) return false;
-            if (state is "Confirmed" or "Failed" or "Cancelled")
-                Write(tx, "DELETE FROM held WHERE project=$0 AND action_id=$1", b.Project, action);
             tx.Commit(); return true;
         }
     }

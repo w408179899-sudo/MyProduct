@@ -353,6 +353,78 @@ public sealed class CoordinatorTests : IDisposable
     }
 
     [Fact]
+    public async Task ReceiptRevisionConflictAndCrashRecoveryNeverRepeatInput()
+    {
+        using var c = Open(new Probe());
+        Promote(c);
+        var action = Assert.IsType<Submission>(await c.TickAsync(host));
+        var key = action.Scope;
+        var id = action.ActionId;
+        var log = store.History(key, id)!;
+        Assert.Equal(1, log.Revision);
+        Assert.Equal("Submitted", Assert.Single(log.Evidence).Status);
+        Assert.Equal("Stale", store.RecordAt(key, id, "feedback", "Confirmed", "{}", 0).Code);
+        var result = store.RecordAt(key, id, "feedback", "Confirmed", "{\"next\":\"x\"}", 1);
+        Assert.Equal("Applied", result.Code);
+        Assert.Equal(2, result.Revision);
+        using var reopened = new ControlStore(root);
+        Assert.Equal("Duplicate", reopened.RecordAt(key, id, "feedback", "Confirmed", "{\"next\":\"x\"}", 1).Code);
+        Assert.Equal("Conflict", reopened.RecordAt(key, id, "feedback", "Failed", "{}", 2).Code);
+        Assert.Null(reopened.History(key with { Policy = "other" }, id));
+        var recovered = reopened.History(key, id)!;
+        Assert.Equal("b", recovered.Intent.Id);
+        Assert.Equal(2, recovered.Evidence.Length);
+        Assert.Equal("Confirmed", recovered.Status);
+        Assert.Equal("{\"next\":\"x\"}", recovered.Evidence[1].Body);
+        Assert.Equal(1, recovered.Conflicts);
+        Assert.Equal(1, host.Count);
+    }
+
+    [Fact]
+    public async Task FullControlRequiresRealHandoffAndFreshReceipts()
+    {
+        using var c = Open(new OneThenAbstain());
+        Promote(c);
+        var trial = c.State.Binding;
+        var caps = new Limits(Level.Control, Level.Control, Level.Control, Level.Control);
+        var lead = new Permit("lead", trial, Level.Trial, Level.Lead, 80);
+        var plan = new GatePlan(2, 12, .1, 0, .9, 17, 100);
+        OutcomePair[] pairs = [new("first", "test", 8, 6, true, true, true, false), new("second", "test", 8, 6, true, true, true, false)];
+        var review = new TrialReview(store.Inspect(trial)!.Revision, 5, "baseline", "stop", "gate", plan, pairs);
+        Assert.False(store.Register(lead, review with { Outcomes = [pairs[0]] }, 1));
+        Assert.True(store.Register(lead, review, 1));
+        Assert.Equal(Level.Lead, c.Configure(caps, lead).Level);
+        var live = c.State.Binding;
+        var control = new Permit("control", live, Level.Lead, Level.Control, 60);
+        Assert.False(store.Register(control, review with { HandoffReceipt = "invented" }, 1));
+        var ai = Assert.IsType<Submission>(await c.TickAsync(host));
+        Assert.Equal(Choice.Ai, ai.Source);
+        Assert.False(store.Record(live with { Profile = "wrong" }, ai.ActionId, "a", "Confirmed", "{}"));
+        Assert.True(store.Record(live, ai.ActionId, "a", "Confirmed", "{}"));
+        Assert.False(store.Register(control, review with { HandoffReceipt = "a" }, 1));
+        var back = Assert.IsType<Submission>(await c.TickAsync(host));
+        Assert.Equal(Choice.Mechanical, back.Source);
+        Assert.Equal(1, host.Rebuilds);
+        Assert.False(store.Register(control, review with { HandoffReceipt = "m" }, 1));
+        Assert.True(store.Record(live, back.ActionId, "m", "Confirmed", "{}"));
+        Assert.True(store.Register(control, review with { HandoffReceipt = "m" }, 1));
+        var pending = Assert.IsType<Submission>(await c.TickAsync(host));
+        Assert.Equal(Level.Lead, c.Configure(caps, control).Level);
+        Assert.True(store.Record(live, pending.ActionId, "ack", "Confirmed", "{}"));
+        Assert.Equal(Level.Control, c.Configure(caps, control).Level);
+        Assert.Equal(Level.Off, c.Configure(caps with { Health = (Level)99 }).Level);
+        Assert.Equal(Level.Off, c.Configure(caps, control).Level);
+    }
+    sealed class OneThenAbstain : IAdvisor
+    {
+        int calls;
+        public ValueTask<Advice> DecideAsync(Request r, CancellationToken stop)
+        {
+            bool first = Interlocked.Increment(ref calls) == 1;
+            return ValueTask.FromResult(new Advice(r.Id, r.Scope, r.State.Id, first ? "b" : null, first ? Reject.None : Reject.Uncovered, null, null));
+        }
+    }
+    [Fact]
     public async Task LastApprovedSubmissionReturnsToMechanicalNextTick()
     {
         using var c = Open(new Probe());

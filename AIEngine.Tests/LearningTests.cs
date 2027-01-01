@@ -190,6 +190,11 @@ public sealed class LearningTests : IDisposable
         Assert.Throws<InvalidOperationException>(() => b.CompareOutcomes(current, 12, "other", revision, plan with { Seed = 18 }, pairs));
         Assert.Throws<InvalidDataException>(() => b.CompareOutcomes(current, 12, "leak", revision, plan, [pairs[0] with { Root = train.Rows[0].Root }]));
         Assert.Equal("pass", b.CompareOutcomes(current, 12, "r2", revision, plan, pairs).Verdict);
+        var comparison = System.Text.Json.JsonSerializer.SerializeToElement(b.Reports("sandbox"))[0];
+        Assert.Equal("r2", comparison.GetProperty("report").GetString());
+        Assert.Equal(revision, comparison.GetProperty("candidate").GetString());
+        Assert.True(comparison.GetProperty("metrics").GetProperty("Lower").GetDouble() > 0);
+        Assert.DoesNotContain("Pairs", comparison.ToString());
         Assert.False(b.Publish(current, 16, "r2", scope, "ds", revision, 0));
         Assert.False(b.Publish(current, 13, "r2", scope, "ds", revision, 42));
         if (invalidate)

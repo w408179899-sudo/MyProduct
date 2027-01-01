@@ -310,7 +310,7 @@ public sealed class Coordinator : IDisposable
                     else status = host.TrySubmit(action, candidate) ? "Submitted" : "Failed";
                 }
                 catch (Exception) { status = "Unknown"; }
-                if (!controls.Record(r.Scope, action, action + "-submit", status, "{}")) status = "Unknown";
+                if (controls.RecordAt(r.Scope, action, action + "-submit", status, "{}", 0).Code != "Applied") status = "Unknown";
                 return new(action, candidate.Id, advice == null ? Choice.Mechanical : Choice.Ai, status, answer.Reason, r.Scope);
             }
         }

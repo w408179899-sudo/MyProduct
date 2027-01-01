@@ -70,7 +70,7 @@ internal sealed class LearnedTrial(bool alternate) : IPublishedHost, ITeacher, I
         doc["policy"] = loaded.Policy;
         doc["bundle"] = bundle;
         doc["trialArm"] = alternate ? "alternate-trial" : "sandbox-trial";
-        doc["profile"] = JsonSerializer.SerializeToNode(new { id = binding.Profile, generator = "fixed-v1", seed = profile.Seed, weights = profile.Weights });
+        doc["profile"] = JsonSerializer.SerializeToNode(new { id = binding.Profile, generator = profile.Generator, configDigest = profile.ConfigDigest, seed = profile.Seed, weights = profile.Weights });
         var text = doc.ToJsonString();
         File.WriteAllText(Path.Combine(root, "manifest.json"), text);
         var outputCatalog = new SchemaCatalog(text);
@@ -115,7 +115,7 @@ internal sealed class LearnedTrial(bool alternate) : IPublishedHost, ITeacher, I
                 var baseline = Baseline();
                 var executed = await host.TickAsync(this);
                 if (executed is not { Status: "Submitted" } || frame == null ||
-                   !controls.Record(executed.Scope, executed.ActionId, executed.ActionId + "-end", "Confirmed", "{}"))
+                   controls.RecordAt(executed.Scope, executed.ActionId, executed.ActionId + "-end", "Confirmed", JsonSerializer.Serialize(new { next = SnapshotId, costMs = Tick - before }), 1).Code != "Applied")
                     throw new InvalidOperationException("Unresolved sandbox action");
                 bool ai = executed.Source == Choice.Ai;
                 if (ai) applied++; else mechanical++;

@@ -72,7 +72,7 @@ public sealed class MainForm : Form
         var header = new FlowLayoutPanel { Dock = DockStyle.Top, Height = 68, Padding = new(12, 15, 0, 0), BackColor = Color.FromArgb(24, 45, 61) };
         header.Controls.Add(new Label { Text = "AIEngine     /     项目", AutoSize = true, ForeColor = Color.White, Padding = new(0, 5, 8, 0) });
         header.Controls.Add(project);
-        foreach (var pair in new[] { ("刷新", "overview"), ("导入日志", "segments"), ("回放所选任务", "replay"), ("查决策", "trace"), ("隔离记录", "quarantine"), ("训练报告", "reports") })
+        foreach (var pair in new[] { ("刷新", "overview"), ("导入日志", "segments"), ("回放所选任务", "replay"), ("查决策", "trace"), ("隔离记录", "quarantine"), ("评价对比", "reports") })
         {
             var button = new Button { Text = pair.Item1, AutoSize = true, FlatStyle = FlatStyle.Flat, BackColor = Color.White, Margin = new(10, 1, 0, 0) };
             button.Click += async (_, _) => await LoadView(pair.Item2);
@@ -122,6 +122,12 @@ public sealed class MainForm : Form
             var active = project.Text.Trim();
             var json = await Management.Query(new(Guid.NewGuid(), method, active, selected?.Text ?? "", selected?.SubItems[1].Text ?? "", Instance: selected?.SubItems[3].Text ?? ""), timeout.Token);
             if (closing.IsCancellationRequested || active != project.Text.Trim()) return;
+            if (method == "reports")
+            {
+                using var comparison = new ComparisonForm(active, Wire.Parse(json));
+                comparison.ShowDialog(this);
+                return;
+            }
             if (method == "segments")
             {
                 var files = Wire.Parse(json);
