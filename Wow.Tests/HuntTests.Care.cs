@@ -31,6 +31,29 @@ internal static partial class HuntTests
         var active = NewBot(game, new Clock(), Settings with { Care = new() { Rules = [aura with { Timing = CareTiming.Always }] } });
         await PauseForCare(active, FrameWorld(), default, false, false);
         Check(game.CareReads == 1, "移动中仍需读取适用规则。");
+
+        var spell = new CareAction(CareMethod.Skill, 2061);
+        var heal = new CareRule(CareSubject.PlayerHealth, CareTiming.Always, spell, BelowPercent: 50);
+        var buff = aura with { Action = new(CareMethod.Skill, Key: "D6") };
+        var sample = CareFrame(false) with { ReadyKeys = ImmutableDictionary<CareAction, string?>.Empty };
+        var reader = new FakeReader { World = FrameWorld(), CareRules = [buff, heal], CareRead = () => new(sample, true) };
+        using var provider = new WowSkillSnapshotProvider(reader, NoOpAppLogger.Instance);
+        var input = new RecordingInput();
+        var dma = new DmaHuntSession(provider, input, input);
+        var moving = new HuntController(Settings with { Care = new() { Rules = [buff, heal] } },
+            dma, NoOpAppLogger.Instance, [], [], new Clock(), new FakeHuntNavigation());
+        using var deadline = new CancellationTokenSource(3000);
+        Check(await PauseForCare(moving, FrameWorld(), deadline.Token, true, false) &&
+            reader.RequestedCare.SequenceEqual([spell]) && reader.RequestedVitals?.SequenceEqual([heal]) == true,
+            "整备赶路只查回血动作，跳过战后增益光环、键位和冷却");
+        sample = sample with { InCombat = true };
+        var scoped = await provider.ReadCareForRulesAsync(Scope, [heal], null, deadline.Token);
+        var paired = provider.CareFor(await provider.ReadHuntWorldPublicationAsync(deadline.Token));
+        Check(paired.Snapshot == scoped && scoped?.HealthSkillReadiness.GetValueOrDefault(spell) == SkillReadiness.Ready,
+            "战斗承压判断可用同会话已核实的回血技能");
+        await provider.ReadCareForRulesAsync(Scope, [], new() { Enabled = true, BelowHealth = 30 }, deadline.Token);
+        Check(provider.CareFor(await provider.ReadHuntWorldPublicationAsync(deadline.Token)).Snapshot is null &&
+            reader.RequestedCare.Count == 2, "只查血量不更新技能证据、不查询键位");
     }
 
     internal static async Task PetLevelLimitAsync()
@@ -570,10 +593,16 @@ internal static partial class HuntTests
         var memory = new PetMemory(new(0x820D988, 0x1D88, 0x1DB8, 0x1E58, 0x80000));
         var rest = new CareRestSettings { Enabled = true };
         var rule = new CareRule(CareSubject.PetMana, CareTiming.Always, CareSkill);
+        memory.SetPetCombat(false);
+        var quiet = memory.ReadCareVitals(rest with { Enabled = false });
+        Check(!quiet.InCombat && quiet.Pet is null && memory.PetHealthReads == 0,
+            "仅判断战斗状态时不读取脱战宠物的血量。");
+        memory.SetPetCombat(true);
         memory.SetMana(2, 0, 475);
         memory.SetPetHealth(53);
         memory.SetPetPower(0, 87, 190);
         var snapshot = memory.ReadCareVitals(rest, rule);
+        Check(memory.PetHealthReads == 1, "维护只读一次已核实的宝宝血量。");
         Check(snapshot.InCombat && snapshot.Player.Health == new CareResource(100, 100) &&
             snapshot.Player.Mana == new CareResource(0, 475) &&
             snapshot.Pet is { } pet && pet.Id == memory.Pet && pet.Health == new CareResource(53, 100) &&
@@ -581,12 +610,57 @@ internal static partial class HuntTests
         memory.SetPetPower(2, 87, 190);
         Check(memory.ReadCareVitals(rest, rule).Pet!.Mana == default(CareResource),
             "集中值是合法资源类型，但不参与蓝量维护。");
+        memory.SetPetHealth(0);
+        Check(!memory.ReadCareVitals(rest with { Enabled = false }).InCombat,
+            "标记仍在战斗的死亡宠物不能阻止维护。");
+        memory.SetPetHealth(53);
         memory.SetPetCombat(false);
         memory.SetMonsterTarget(memory.Pet);
         Check(memory.World().Target.Defending && memory.ReadCareVitals(rest, rule).InCombat,
             "锁定的怪物正在瞄准本人宝宝时，按战斗中执行维护。");
         memory.SetOwner(Guid.NewGuid());
         Check(memory.ReadCareVitals(rest, rule).Pet is null, "其他主人或已消失宝宝的血蓝不进入本账号维护。");
+    }
+
+    private sealed partial class FakeReader : IWowCareActionSource
+    {
+        public IReadOnlyList<CareRule> CareRules { get; init; } = [];
+        internal readonly List<CareAction> RequestedCare = [];
+        internal CareRule[]? RequestedVitals;
+        public SkillObservation<HuntCareSnapshot> ObserveCareForRules(SkillGameSession session, CareRule[] rules,
+            CareRestSettings? rest, CancellationToken token)
+        {
+            RequestedVitals = rules;
+            return ObserveCare(session, token);
+        }
+        public CareActionReadings ReadCareActions(uint now, CareAction[] requestedActions, bool inputOnly, CancellationToken token)
+        {
+            RequestedCare.AddRange(requestedActions);
+            var bindings = ImmutableDictionary<CareAction, ImmutableArray<CareBindingReadings>>.Empty
+                .Add(CareSkill, [new(1, 0, "D4", true)])
+                .Add(new(CareMethod.Skill, 2061), [new(1, 0, "D4", true)]);
+            return new(now, [], false, requestedActions, bindings);
+        }
+    }
+
+    internal static async Task CareReadsOnlyTriggeredActionsAsync()
+    {
+        var heal = new CareRule(CareSubject.PlayerHealth, CareTiming.Always, CareSkill, BelowPercent: 50);
+        var potion = new CareRule(CareSubject.PlayerHealth, CareTiming.Always, CarePotion, BelowPercent: 20);
+        var low = CareFrame(false) with { ReadyKeys = ImmutableDictionary<CareAction, string?>.Empty };
+        var sample = low with { Player = low.Player with { Health = new(95, 100) } };
+        var reader = new FakeReader { CareRules = [heal, potion], CareRead = () => new(sample, true) };
+        using var provider = new WowSkillSnapshotProvider(reader, NoOpAppLogger.Instance);
+        using var deadline = new CancellationTokenSource(3000);
+        await provider.ReadCareAsync(deadline.Token);
+        Check(reader.RequestedCare.Count == 0, "满血不查维护键位或冷却");
+        sample = low;
+        var ready = await provider.ReadCareAsync(deadline.Token);
+        Check(reader.RequestedCare.SequenceEqual([CareSkill]) && ready.ReadyKey(heal) == "D4" && !ready.CanActivate(potion),
+            "只核实达到阈值的动作");
+        sample = low with { Casting = true };
+        await provider.ReadCareAsync(deadline.Token);
+        Check(reader.RequestedCare.Count == 1, "施法中不查无关维护动作");
     }
 
     internal static async Task CareWithPendingSkillKeyAsync()
@@ -696,12 +770,56 @@ internal static partial class HuntTests
         SetAura(3, 40, 100, 80);
         WriteUInt16LittleEndian(rows.AsSpan(2*0x128+0x100),0x10);
         var effects=new List<CombatAura>();
+        var rowReads = 0;
+        byte[] CountedRead(ulong address, int size)
+        {
+            if (address >= rowsAddress && address < rowsAddress + (ulong)rows.Length) rowReads++;
+            return Read(address, size);
+        }
+        var helpful = WowCareAuras.Read(unit,40,CountedRead,true,effects);
+        Check(rowReads == 1 && helpful.SetEquals([10u]) && effects.Contains(new(30,true,40)),
+            "盗贼同帧增益和学习共读一份光环，保留减益详情。");
+        effects.Clear();
         WowCareAuras.Read(unit,40,Read,false,effects);
         Check(effects.Count==2 && effects.Contains(new(10,false,null)) && effects.Contains(new(30,true,40)),
             "training aura duration and harmful flag");
         Check(WowCareAuras.Read(unit,40,Read,true).SetEquals([10u]),"helpful only");
         Check(WowCareAuras.Read(unit, 40, Read).SetEquals([10u, 30u]), "读取两个光环槽组，跳过过期与未分配槽位记录。");
         Check(WowCareAuras.Read(unit, uint.MaxValue - 3, Read).Contains(20u), "客户端毫秒时钟回绕时仍识别有效光环。");
+        Array.Resize(ref rows, 129 * 0x128);
+        Array.Resize(ref indirect, 129 * 8);
+        Array.Fill(indirect, (byte)0xFF, 4 * 8, 125 * 8);
+        WriteUInt32LittleEndian(header.AsSpan(8), 129);
+        effects.Clear();
+        var large = WowCareAuras.Read(unit, 40, Read, true, effects, out var available);
+        Check(large.SetEquals([10u]) && !available && effects.Count == 0,
+            "大表仍核实必要增益，学习详情保持未知。");
+        Array.Fill(normalSlots, (byte)0xFF, 0, 128);
+        WriteUInt32LittleEndian(indirect, 128);
+        SetAura(128, 50, 0, 0);
+        var last = rowsAddress + 128 * 0x128 + 0xE8;
+        byte[] SparseRead(ulong address, int size)
+        {
+            if (address >= rowsAddress && address < slotsAddress)
+                Check(address == last && size == 20, "只读取已分配光环的技能和时间字段。");
+            return Read(address, size);
+        }
+        Check(WowCareAuras.Read(unit, 40, SparseRead).SetEquals([50u]), "间接槽引用末行。");
+        WriteUInt32LittleEndian(indirect, uint.MaxValue);
+        rowReads = 0;
+        Check(WowCareAuras.Read(unit, 40, CountedRead).IsEmpty && rowReads == 0, "没有分配槽时跳过整个记录池。");
+        WriteUInt32LittleEndian(indirect, 128);
+        var rejected = false;
+        try
+        {
+            WowCareAuras.Read(unit, 40, (address, size) =>
+            {
+                if (address == last) WriteUInt32LittleEndian(indirect, 0);
+                return Read(address, size);
+            });
+        }
+        catch (InvalidDataException) { rejected = true; }
+        Check(rejected, "采集期间间接槽变化必须拒绝本帧。");
         WriteUInt32LittleEndian(header.AsSpan(8), 0);
         Check(WowCareAuras.Read(unit, 40, Read).Count == 0, "确认的空光环列表合法。");
 
@@ -711,7 +829,7 @@ internal static partial class HuntTests
             unit + 0x1888 => normalSlots,
             unit + 0x1910 => alternateSlots,
             slotsAddress => indirect,
-            _ => rows.AsSpan(0, count).ToArray()
+            _ => rows.AsSpan(checked((int)(address - rowsAddress)), count).ToArray()
         };
         void SetAura(int index, uint id, uint duration, uint expires)
         {

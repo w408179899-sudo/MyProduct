@@ -3,17 +3,31 @@ using static Wow.Infrastructure.Vmm.WowSkillMemory;
 
 namespace Wow.Infrastructure.Vmm;
 
-internal sealed record WowLootLayout(uint SoftInteract, uint Sources, uint SourceSelector, uint Slots, uint SlotSelector,
-    uint UnitFlags, uint UnitFlags3, uint DynamicFlags, uint SkinFlag, uint SkinBlockedFlag, byte SkinReadyFlag)
+internal sealed record WowCorpseLayout(uint UnitFlags, uint UnitFlags3, uint DynamicFlags, uint SkinFlag,
+    uint SkinBlockedFlag, byte SkinReadyFlag)
 {
-    internal static WowLootLayout Resolve(Func<uint, int, byte[]> read)
+    internal static WowCorpseLayout Resolve(Func<uint, int, byte[]> read)
     {
-        var softId = ResolveSoftInteract(read);
+        const string signature = "F7 81 ?? ?? ?? ?? 00 00 00 04 74 ?? F7 81 ?? ?? ?? ?? 00 00 02 00 75 ?? F6 81 ?? ?? ?? ?? 40 74 ?? B0 01 C3";
+        var skin = read(0x2795820, signature.Split(' ').Length);
+        Require(WowSkillSignatures.Matches(skin, signature),
+            $"剥皮特征码未匹配 {WowClientOffsets.Current.SourceBuild.Revision}。");
+        return new(ReadUInt32LittleEndian(skin.AsSpan(2)), ReadUInt32LittleEndian(skin.AsSpan(14)),
+            ReadUInt32LittleEndian(skin.AsSpan(26)), ReadUInt32LittleEndian(skin.AsSpan(6)),
+            ReadUInt32LittleEndian(skin.AsSpan(18)), skin[30]);
+    }
+}
+
+internal sealed record WowLootLayout(uint SoftInteract, uint Sources, uint SourceSelector, uint Slots, uint SlotSelector,
+    WowCorpseLayout Corpse)
+{
+    internal static WowLootLayout Resolve(Func<uint, int, byte[]> read, WowCorpseLayout? corpse = null, uint? soft = null)
+    {
+        var softId = soft ?? ResolveSoftInteract(read);
         const uint sourceCode = 0x2B3FA92;
         const uint slotCode = 0x2B40834;
         var source = Match(sourceCode, "48 8B 05 ?? ?? ?? ?? 0F B6 FA 4C 8B C9 83 F8 FF 75 ?? 4C 8B 05 ?? ?? ?? ?? 8B 05 ?? ?? ?? ?? EB ?? 4C 8D 05 ?? ?? ?? ?? 8B C0 48 6B C8 78");
         var slot = Match(slotCode, "48 8B 05 ?? ?? ?? ?? 83 F8 FF 0F 44 05 ?? ?? ?? ?? 66 0F 6E C8");
-        var skin = Match(0x2795820, "F7 81 ?? ?? ?? ?? 00 00 00 04 74 ?? F7 81 ?? ?? ?? ?? 00 00 02 00 75 ?? F6 81 ?? ?? ?? ?? 40 74 ?? B0 01 C3");
         var sources = Rip(sourceCode, source, 27);
         var slots = Rip(slotCode, slot, 13);
         var sourceSelector = Rip(sourceCode, source, 3);
@@ -21,10 +35,7 @@ internal sealed record WowLootLayout(uint SoftInteract, uint Sources, uint Sourc
         Require(Rip(sourceCode, source, 21) == sources + 8 && Rip(sourceCode, source, 36) == sources &&
             sourceSelector == sources + 16 * 0x78 && slotSelector == slots + 16 * 0xC0,
             "拾取容器布局未通过校验。");
-        return new(softId, sources, sourceSelector, slots, slotSelector,
-            ReadUInt32LittleEndian(skin.AsSpan(2)), ReadUInt32LittleEndian(skin.AsSpan(14)),
-            ReadUInt32LittleEndian(skin.AsSpan(26)), ReadUInt32LittleEndian(skin.AsSpan(6)),
-            ReadUInt32LittleEndian(skin.AsSpan(18)), skin[30]);
+        return new(softId, sources, sourceSelector, slots, slotSelector, corpse ?? WowCorpseLayout.Resolve(read));
 
         byte[] Match(uint address, string signature)
         {
@@ -46,53 +57,58 @@ internal sealed record WowLootLayout(uint SoftInteract, uint Sources, uint Sourc
         return id;
     }
 
-    internal static uint RemainingItem(ReadOnlySpan<byte> slots)
+    internal static uint RemainingItem(ReadOnlySpan<byte> slots) =>
+        slots.Length % 0xC0 == 0 ? RemainingItem(slots, slots.Length / 0xC0) : 0;
+
+    private static uint RemainingItem(ReadOnlySpan<byte> slots, int count)
     {
         uint remaining = 0;
-        if (slots.Length % 0xC0 != 0) return 0;
-        for (; !slots.IsEmpty; slots = slots[0xC0..])
+        for (var i = 0; i < count; i++)
         {
-            if (slots[0] != 0 || slots[1] != 0) return 0;
-            var entry = ReadUInt32LittleEndian(slots[0x10..]);
-            var count = ReadUInt32LittleEndian(slots[4..]);
-            if (entry == 0 && count == 0) continue;
-            if (entry == 0 || count == 0 || remaining != 0 && remaining != entry) return 0;
+            var row = slots.Slice(i * 0xC0, 20);
+            if (row[0] != 0 || row[1] != 0) return 0;
+            var entry = ReadUInt32LittleEndian(row[0x10..]);
+            var quantity = ReadUInt32LittleEndian(row[4..]);
+            if (entry == 0 && quantity == 0) continue;
+            if (entry == 0 || quantity == 0 || remaining != 0 && remaining != entry) return 0;
             remaining = entry;
         }
         return remaining;
     }
 
-    internal (bool Open, bool OwnSource, uint Remaining) ReadWindow(WowSkillMemory memory, Guid id)
+    internal (bool Open, bool OwnSource, uint Remaining) ReadWindow(WowSkillMemory memory, Guid id,
+        bool checkRemaining = true)
     {
-        var sources = ReadArray(Sources, SourceSelector, 0x78);
-        var slots = ReadArray(Slots, SlotSelector, 0xC0);
-        var ownSource = false;
-        for (var i = 0; i < sources.Length; i += 0x78)
-        {
-            var source = new Guid(sources.AsSpan(i + 0x10, 16));
-            ownSource |= source == id;
-        }
-        return (sources.Length != 0 || slots.Length != 0, ownSource,
-            ownSource && sources.Length == 0x78 ? RemainingItem(slots) : 0u);
+        var (sources, count) = ReadArray(Sources, SourceSelector, 0x78, 16, 16);
+        if (count == 0)
+            return (ReadArray(Slots, SlotSelector, 0xC0, 0, 0).Count != 0, false, 0);
 
-        byte[] ReadArray(uint inline, uint selector, int stride)
+        for (var i = 0; i < count; i++)
+        {
+            if (new Guid(sources.AsSpan(i * 0x78, 16)) != id) continue;
+            if (!checkRemaining || count != 1) return (true, true, 0);
+            var slots = ReadArray(Slots, SlotSelector, 0xC0, 0, 20);
+            return (true, true, RemainingItem(slots.Rows, slots.Count));
+        }
+        return (true, false, 0);
+
+        // One contiguous read, bounded by the first and last fields actually used.
+        (byte[] Rows, int Count) ReadArray(uint inline, uint selector, int stride, uint offset, int width)
         {
             var state = memory.Relative(selector, 4);
-            var count = ReadUInt32LittleEndian(state);
-            byte[] rows;
-            if (count == uint.MaxValue)
+            var raw = ReadUInt32LittleEndian(state);
+            var heap = raw == uint.MaxValue ? memory.Relative(inline, 16) : null;
+            var length = heap is null ? BoundedCount(raw, 16) : BoundedCount(ReadUInt32LittleEndian(heap), 256);
+            byte[] rows = [];
+            if (length > 0 && width > 0)
             {
-                var heap = memory.Relative(inline, 16);
-                var size = BoundedCount(ReadUInt32LittleEndian(heap), 256) * stride;
-                rows = size == 0 ? [] : memory.Read(Pointer(heap.AsSpan(8)), size);
+                var address = heap is null ? memory.ModuleAddress(inline) : Pointer(heap.AsSpan(8));
+                rows = memory.Read(address + offset, (length - 1) * stride + width);
+            }
+            if (heap is not null)
                 Require(memory.Relative(inline, 16).AsSpan().SequenceEqual(heap), "拾取动态数组在读取期间变化。");
-            }
-            else
-            {
-                rows = memory.Relative(inline, BoundedCount(count, 16) * stride);
-            }
             Require(memory.Relative(selector, 4).AsSpan().SequenceEqual(state), "拾取数组在读取期间变化。");
-            return rows;
+            return (rows, length);
         }
     }
 

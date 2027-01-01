@@ -159,7 +159,8 @@ internal sealed partial class WowSkillSnapshotProvider
 
     internal Task<NearbyPlayers> ReadPlayersAsync(CancellationToken token) => ReadAsync(Players, token);
 
-    private PublishedWowSnapshot<NearbyPlayers>? _lastPlayers;
+    private sealed record PlayerPublication(PublishedWowSnapshot<NearbyPlayers> Publication, long PublishedAt);
+    private PlayerPublication? _lastPlayers;
     private readonly Dictionary<object, TaskCompletionSource> _activeScans = new();
     private readonly AsyncLocal<bool> _movementPlayerRefresh = new();
     private sealed class ScanInvalidatedException : Exception;
@@ -230,6 +231,9 @@ internal sealed partial class WowSkillSnapshotProvider
         while (true)
         {
             await Task.Delay(300, token).ConfigureAwait(false);
+            var latest = Volatile.Read(ref _lastPlayers);
+            if (latest?.Publication.Value.Session == session && System.Diagnostics.Stopwatch.GetElapsedTime(latest.PublishedAt).TotalMilliseconds < 500)
+                continue;
             // An already running survey should finish before starting the player read budget.
             await _gate.WaitAsync(token).ConfigureAwait(false);
             Task? active;

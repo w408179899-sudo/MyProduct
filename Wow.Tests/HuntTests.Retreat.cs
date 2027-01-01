@@ -397,8 +397,9 @@ internal static partial class HuntTests
             if (scenario == "blocked") nav.Local = (_,_,_) => null;
             if (scenario is "blocked" or "safe")
                 game.Monsters=new(Scope,[a with {Rank=MonsterRank.Normal},b with {Rank=MonsterRank.Normal}]){Publication=2};
-            var bot = new HuntController(Settings with { Mode=HuntMode.Free },game,NoOpAppLogger.Instance,
-                [],[],clock,nav,escapeEnabled:scenario != "off",retreatModel:predictor,collectTargets:true);
+            var bot = new HuntController(Settings with { Mode=HuntMode.Free,
+                PlayerStrategy = scenario == "safe" ? NearbyPlayerStrategy.AvoidCompetition : Settings.PlayerStrategy },
+                game,NoOpAppLogger.Instance, [],[],clock,nav,escapeEnabled:scenario != "off",retreatModel:predictor,collectTargets:true);
             if (scenario == "add")
                 game.FollowMovement = async (request,keep,token) =>
                 {
@@ -502,7 +503,10 @@ internal static partial class HuntTests
             game.World = game.World with { PlayerInCombat=false, Target=NoTarget, PeaceConfirmed=true };
             if (scenario=="petChanged")
                 game.World=game.World with {HasActivePet=true,LocalPets=[new(Guid.NewGuid(),Guid.Empty,false)]};
+            var priorSafetyReads = game.SafetyReads;
             await Tick();
+            if (scenario == "safe") Check(game.SafetyReads > priorSafetyReads,
+                "撤离尚未确认脱战时不读竞争玩家");
             if (scenario is "clone" or "overlap" or "missingPet" or "petChanged" or "maximum" or "unresolved" or "damage" or "generation" or "staleTimeout")
             {
                 int moves=game.Moves.Count;

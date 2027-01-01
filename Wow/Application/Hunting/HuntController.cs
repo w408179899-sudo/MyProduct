@@ -248,7 +248,10 @@ internal sealed partial class HuntController(AccountAutomationSettings settings,
         actions?.UpdateModel();
         _blockedHeading = null;
         TrackStartup("world");
-        var frame = await game.ReadWorldAsync(token).ConfigureAwait(false);
+        var retreatOnly = _retreat is not null &&
+            settings.PlayerStrategy is NearbyPlayerStrategy.AvoidCompetition or NearbyPlayerStrategy.RogueStealth;
+        var frame = retreatOnly ? await game.ReadSafetyWorldAsync(token).ConfigureAwait(false)
+            : await game.ReadWorldAsync(token).ConfigureAwait(false);
         learning?.ObserveWorld(frame, State, game.LastWorldVersion);
         var actor = (frame.Session.ProcessId, frame.Session.Module, frame.Session.Player);
         if (_actor != actor)
@@ -332,17 +335,16 @@ internal sealed partial class HuntController(AccountAutomationSettings settings,
             ResetEngagement();
             ClearLoot();
             ResetBagExpansion();
-            _bagExpansionPending = bagExpansion is not null && settings.Maintenance.BagFilter.Discard.Count != 0;
-            _initialBagCheck = _bagExpansionPending;
             ResetMaintenance();
+            _merchantLevelReached = false;
             _pointTaxi = null;
-            _nextAutoEquip = default;
+            _nextAutoEquip = _clock.GetUtcNow().AddSeconds(5);
             ResetCare("session_changed");
             _returnAfterFight = false;
         }
 
         if (_retreatGeneration!=game.WorldGeneration) ResetRetreat();
-        await UpdateStealthAsync(frame, token).ConfigureAwait(false);
+        if (!retreatOnly) await UpdateStealthAsync(frame, token).ConfigureAwait(false);
         _trailMemory?.Update(frame,game.WorldGeneration,_clock.GetUtcNow());
         RecordTrail(frame);
         RestoreWorkflow(frame);
@@ -406,6 +408,8 @@ internal sealed partial class HuntController(AccountAutomationSettings settings,
         }
         if (escapeEnabled && IsFreeHunt && navigation != null &&
             await TickRetreatAsync(frame,token).ConfigureAwait(false)) return;
+        // A stopped retreat or changed session must obtain a normal roster before selecting targets.
+        if (retreatOnly) return;
         _stepStage = "pet_care";
         if (_careRecovery is null && (_maintenanceTrip is null || _maintenanceTrip.IsTraveling) &&
             await TickMendPetAsync(frame, token).ConfigureAwait(false))
@@ -851,12 +855,12 @@ internal sealed partial class HuntController(AccountAutomationSettings settings,
                 ResetEngagement();
                 return false;
             }
-            HuntLoot? original;
-            try { original = await game.ReadLootAsync(_engaged, token).ConfigureAwait(false); }
+            HuntEngagement? original;
+            try { original = await game.ReadEngagementAsync(frame.Session, _engaged, token).ConfigureAwait(false); }
             catch (HuntSnapshotTimeoutException) when (!token.IsCancellationRequested) { original = null; }
             if (original?.Session != frame.Session || original.Id != _engaged) original = null;
-            dead = original?.Corpse is not null;
-            corpsePosition = original?.Corpse?.Position;
+            corpsePosition = original?.CorpsePosition;
+            dead = corpsePosition is not null;
             if (!dead) return await RecoverLostEngagementAsync(frame, original, token).ConfigureAwait(false);
         }
         if (dead)
@@ -1160,7 +1164,7 @@ internal sealed partial class HuntController(AccountAutomationSettings settings,
 
     private async Task UpdateStealthAsync(HuntWorld frame, CancellationToken token)
     {
-        if (settings.PlayerStrategy != NearbyPlayerStrategy.RogueStealth || frame.Life != HuntLife.Alive) return;
+        if (settings.PlayerStrategy != NearbyPlayerStrategy.RogueStealth || frame.Life != HuntLife.Alive || frame.OnTaxi == true) return;
         var nearby = StealthPatrol(frame);
         if (nearby == _playersInRange) return;
         _playersInRange = nearby;
@@ -1278,7 +1282,8 @@ internal sealed partial class HuntController(AccountAutomationSettings settings,
 
         async Task<bool> KeepMovingWithCombatPriorityAsync(HuntWorld next, CancellationToken cancellation)
         {
-            await UpdateStealthAsync(next, cancellation).ConfigureAwait(false);
+            // Player positions are intentionally absent while escaping.
+            if (!request.IsEscape) await UpdateStealthAsync(next, cancellation).ConfigureAwait(false);
             if (IsFreeHunt && next.Session == frame.Session && !recoveryStep)
             {
                 if (_escape is not null && State is HuntState.TravelToStart or HuntState.Explore &&

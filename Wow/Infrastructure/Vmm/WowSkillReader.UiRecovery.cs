@@ -38,7 +38,7 @@ internal sealed partial class WowSkillUnits
             return ReadUInt32LittleEndian(memory.Read(player.Object + memory.Layout.ChannelSpellOffset, 4)) != 0
                 ? "channeling" : null;
         }
-        var reason = BlockReason() ?? (ReadLocalPets(session, manager, combat, token, out _, readTarget: false).Any(pet => pet.InCombat)
+        var reason = BlockReason() ?? (HasPetInCombat(session, manager, combat, token)
             ? "pet_combat" : BlockReason());
         Require(Valid(player) && Pointer(memory.Relative(memory.Layout.World.ObjectManagerRva, 8)) == manager,
             "重载前角色已变化。");

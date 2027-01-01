@@ -11,7 +11,8 @@ internal static class TablePages
     }
     internal delegate bool Matches(ReadOnlySpan<byte> row);
 
-    internal static byte[]? First(WowSkillMemory memory, ulong start, int count, int stride, int prefix, Matches matches)
+    internal static byte[]? First(WowSkillMemory memory, ulong start, int count, int stride, int prefix, Matches matches,
+        Dictionary<(ulong Address, int Size), byte[]>? samplePages = null)
     {
         Exception? failure = null;
         for (var index = 0; index < count;)
@@ -20,7 +21,16 @@ internal static class TablePages
             var batch = Batch(address, count - index, stride, prefix);
             index += batch;
             byte[] block;
-            try { block = memory.Read(address, (batch - 1) * stride + prefix); }
+            var size = (batch - 1) * stride + prefix;
+            try
+            {
+                if (samplePages?.TryGetValue((address, size), out var cached) == true) block = cached;
+                else
+                {
+                    block = memory.Read(address, size);
+                    samplePages?.Add((address, size), block);
+                }
+            }
             catch (Exception error) when (WowSkillMemory.IsReadIssue(error))
             {
                 failure ??= error;

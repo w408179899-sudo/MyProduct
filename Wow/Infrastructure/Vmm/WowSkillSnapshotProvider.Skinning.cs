@@ -137,14 +137,21 @@ internal sealed partial class WowSkillSnapshotProvider
             var progress = Progress(player);
             if (progress.Finished) return null;
             var bag = CaptureComplete(Knife, token);
-            var book = CaptureComplete(Skinning, token);
-            if (bag is null || book is null || _session != session) return null;
+            if (bag is null || _session != session) return null;
             var knife = bag.Present;
+            if (progress.KnifePending && !knife)
+            {
+                logger.Warn("hunt.skinning.pending");
+                return null;
+            }
+            var generation = _publicationGeneration;
+            var book = CaptureComplete(Skinning, token);
+            if (book is null || _session != session || generation != _publicationGeneration) return null;
             var known = book.Learned;
             if (progress.TrainingPending && !progress.Accepted && !known && knife &&
                 CaptureComplete(Trainer, token) is { Apprentice: true, Accept.IsEmpty: false } popup && popup.Session == session)
                 return new(true, false);
-            if (progress.KnifePending && !knife || progress.TrainingPending && !known)
+            if (progress.TrainingPending && !known)
             {
                 logger.Warn("hunt.skinning.pending");
                 return null;

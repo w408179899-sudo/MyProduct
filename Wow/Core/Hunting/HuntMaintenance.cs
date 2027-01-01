@@ -31,6 +31,12 @@ internal sealed record EquippedRangedWeapon(SkillGameSession Session, uint Entry
     internal bool IsGun => (ItemClass, Subclass) == (2u, 3u);
 }
 
+// Presence alone must never be consumed as a count by purchase planning.
+internal sealed record CombatAmmoState(EquippedRangedWeapon Weapon, bool? HasArrows)
+{
+    internal SkillGameSession Session => Weapon.Session;
+}
+
 internal sealed record CarriedArrowStock(SkillGameSession Session, QuiverArrowStock Quiver, long BackpackQuantity)
 {
     internal const int StarterLimit = 3 * QuiverArrowStock.StackSize;
@@ -57,6 +63,7 @@ internal interface IHuntMaintenanceSession : IAuctionInventorySession
 {
     bool HasPendingTrade => false;
     Task<bool> ReconcileTradeOnceAsync(HuntWorld expected, CancellationToken token) => Task.FromResult(true);
+    Task<bool?> TryHasFreeSlotAsync(SkillGameSession session, CancellationToken token);
     Task<bool> NeedsEquipmentRepairAsync(HuntWorld expected, CancellationToken token);
     string? LastEquipmentSignature => null;
     Task<HuntMaintenanceSupplies> ReadSuppliesAsync(CancellationToken token);
@@ -67,7 +74,7 @@ internal interface IHuntMaintenanceSession : IAuctionInventorySession
         TryUseHearthstoneAsync(expected, token);
     Task<CarriedArrowStock> ReadCarriedArrowsAsync(CancellationToken token);
     Task<EquippedRangedWeapon> ReadRangedWeaponAsync(CancellationToken token);
-    Task<CarriedArrowStock> ReadCombatArrowsAsync(CancellationToken token) => ReadCarriedArrowsAsync(token);
+    Task<CombatAmmoState> ReadCombatAmmoAsync(CancellationToken token);
     Task<bool> TryOpenMerchantAsync(HuntWorld expected, CleanupNpcBinding npc, CancellationToken token);
     Task<MerchantSaleResult> ServiceMerchantAsync(HuntWorld expected, CleanupNpcBinding npc, MaintenanceSettings settings,
         MerchantServices services, Func<CancellationToken, Task<bool>> keepTrading, CancellationToken token);

@@ -13,6 +13,8 @@ internal sealed record SkillBarEntry(int Slot, bool PetBar, SkillBarActionKind K
 internal sealed record SkillCatalog(int MainPage, ImmutableArray<LearnedSkill> Learned, ImmutableArray<SkillBarEntry> Slots)
 {
     public SkillGameSession? Session { get; init; }
+    // In a bar-only catalog Learned contains slot descriptions, not evidence of training.
+    internal bool ActionBarOnly { get; init; }
     private static readonly StartupSkillRanks NoStartupRanks = new(ImmutableHashSet<uint>.Empty, []);
     internal StartupSkillRanks StartupRanks { get; init; } = NoStartupRanks;
 

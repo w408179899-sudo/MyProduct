@@ -566,7 +566,72 @@ internal static class InventoryTests
         }
     }
 
-    internal static void ReadsSeparateBagKinds() => ReadsSeparateBagKinds(false);
+    internal static void ReadsSeparateBagKinds()
+    {
+        var signatures = new List<uint>();
+        var probe = WowInventoryLayout.Resolve((rva, size) =>
+        {
+            signatures.Add(rva);
+            return InventorySignature(rva, size);
+        }, InventoryLayoutScope.ItemKinds);
+        Check(!signatures.Contains(0x2C8F683) && !signatures.Contains(0x2C8F803) && !signatures.Contains(0x23371B),
+            "主包有空格时无需解析其他容器和物品分类。");
+        Check(probe.EquippedBags > 0 && !signatures.Contains(0x23371B), "枚举容器不应提前解析物品表。");
+        Check(probe.ItemTable > 0 && probe.ItemTable > 0 && signatures.Count(rva => rva == 0x23371B) == 1,
+            "物品分类首次使用时解析一次。");
+        var attempts = 0;
+        var retry = WowInventoryLayout.Resolve((rva, size) =>
+        {
+            if (rva == 0x2C8F803 && ++attempts == 1) throw new IOException("模拟容器特征码短读");
+            return InventorySignature(rva, size);
+        }, InventoryLayoutScope.Slots);
+        var rejected = false;
+        try { _ = retry.ContainerSlots; }
+        catch (IOException) { rejected = true; }
+        Check(rejected && retry.ContainerSlots == 0xAC0 && attempts == 2,
+            "容器布局首次短读必须拒绝，下一次仍可重新核验。");
+        signatures.Clear();
+        byte[] GearSignature(uint rva, int size) => rva switch
+        {
+            0x27340A3 => Convert.FromHexString("488B83C8010000488D14C8483BC2740080380474004883C008483BC27500"),
+            0x27340C3 => Convert.FromHexString("488D9308010000488D4C2440E8000000000FB68340010000"),
+            0x27341C2 => Convert.FromHexString("F78020010000000200007400B007C64301018803EB000FB6807C0100008803C6430101"),
+            _ => InventorySignature(rva, size)
+        };
+        var equipment = WowInventoryLayout.Resolve((rva, size) =>
+        {
+            signatures.Add(rva);
+            return GearSignature(rva, size);
+        }, InventoryLayoutScope.Equipment);
+        Check(equipment.ItemTable > 0 && !signatures.Contains(0x2306D1), "只核对装备分类不解析名称、实例缓存或售价。");
+        Check(equipment.ItemSparseTable > 0 && equipment.ItemSparseTable > 0 && signatures.Count(rva => rva == 0x2306D1) == 1,
+            "名称和品质共用首次核实的稀疏表地址。");
+        for (var i = 1; i <= 2; i++)
+        {
+            var unavailable = false;
+            try { _ = equipment.InstanceRecords; }
+            catch (IOException) { unavailable = true; }
+            Check(unavailable && signatures.Count(rva => rva == 0x253D74C) == i,
+                "需要实例缓存时必须核实布局，短读后不得缓存错误结果。");
+        }
+        // Only location, container kind and item name are available for bag use.
+        var minimal = WowInventoryLayout.Resolve(InventorySignature, InventoryLayoutScope.NamedItems);
+        Check(minimal is { ItemTable: > 0, ItemSparseTable: > 0, InstanceRecords: 0 }, "用物品只解析所需表。");
+        ReadsSeparateBagKinds(false);
+    }
+    private static byte[] InventorySignature(uint address, int size) =>
+        Convert.FromHexString(address switch
+        {
+            0x2C8F683 => "488D0D0000000048C1E0044803C1",
+            0x2306D1 => "488D0D00000000E80000000033FF48C705",
+            0x2C8F753 => "4885C07400893E85DB0F8900000000488D886094000049890E",
+            0x2853EF4 => "0FB680047D00004883C428C333C0",
+            0x2C8F803 => "E8000000004885C074004805C00A0000498906",
+            0x5E51F5 => "488B89800000004D8B988800000049C1E304",
+            0x23371B => "488D0D00000000E800000000488D050000000048C705",
+            _ => throw new IOException("使用物品不应解析品质和实例缓存")
+        });
+
     internal static void ItemObjectTableShortRead() => ReadsSeparateBagKinds(true);
 
     private static void ReadsSeparateBagKinds(bool testObjectTable)
@@ -660,6 +725,45 @@ internal static class InventoryTests
         }
         U32(0x5B100, 1);
         U32(0x59000, 9998);
+        if (testObjectTable)
+        {
+            U32(0x58000, 11361);
+            var reads = new List<(ulong Address, int Size)>();
+            var probe = new WowInventoryCatalog(new WowSkillMemory(module, skill, (address, size) =>
+            {
+                reads.Add((address, size));
+                return Read(address, size);
+            }), layout);
+            Check(probe.Kind(11362) == (1u, 0u), "首段物品分类");
+            Check(reads.All(x => x.Address < 0x58000 || x.Address >= 0x5B000 || x.Address + (uint)x.Size <= 0x59000),
+                "首段已有目标编号，不应读取后续物品索引页。");
+            Check(reads.Contains((0x5B000, 1)), "压缩分类仅取两个字段实际占用的字节。");
+            Check(probe.Kind(4496) == (1u, 0u) && reads.Count(x => x.Address == 0x58000) == 1,
+                "后续物品从上次停止处继续查，已读页无需重扫。");
+            probe.Validate();
+            U32(0x1700C, 15);
+            U32(0x17010, 2);
+            U32(0x17024, 18);
+            U32(0x17028, 2);
+            U64(0x17118, 0x5B200);
+            U32(0x5B000, (2 << 15) | (3 << 18));
+            U32(0x5B108, 11);
+            U32(0x5B20C, 2);
+            var shifted = new WowInventoryCatalog(new WowSkillMemory(module, skill, (address, size) =>
+            {
+                if (address >= 0x5B000 && address < 0x5B009)
+                    Check(address == 0x5B001 && size == 2, "跨字节类型字段仅读必要区间。");
+                return Read(address, size);
+            }), layout);
+            Check(shifted.Kind(11362) == (11u, 2u), "非零起始字节和跨字节字段解码。");
+            U32(0x58000, 0);
+            U32(0x1700C, 0);
+            U32(0x17010, 1);
+            U32(0x17024, 0);
+            U32(0x17028, 1);
+            U64(0x17118, 0x5B104);
+            U32(0x5B000, 0);
+        }
         var catalog = new WowInventoryCatalog(new WowSkillMemory(module, skill, (address, size) =>
             address < 0x5A000 && address + (uint)size > 0x59000
                 ? throw new WowDmaShortReadException("missing page", address, size, 0, null)
@@ -680,8 +784,10 @@ internal static class InventoryTests
         U32(0x19300 + 0x118, 0x44);
         U32(0x19500 + 0x118, 0x40);
         U32(0x19500 + 0x11C, 0x6004);
+        ignoredReads.Add(0x19000);
         Check(catalog.HasLootFlag(2318) && !catalog.HasLootFlag(2589) && !catalog.HasLootFlag(9999),
             "可打开标志只看首个标志字的 0x4 位，缺记录或相邻标志字相同位不能命中。");
+        ignoredReads.Remove(0x19000);
         shortReadAddress = 0x19300 + 0x118;
         Check(!new WowInventoryCatalog(new WowSkillMemory(module, skill, Read), layout).HasLootFlag(2318),
             "标志短读不产生可点击候选。");
@@ -721,6 +827,8 @@ internal static class InventoryTests
         weaponIds[0].TryWriteBytes(At(ranged, 16));
         Check(units.ReadRangedWeapon(scope, layout, default) is { EntryId: 19001, IsGun: true },
             "按远程槽的物品类型确认枪，不读取背包、箭袋或物品名称。");
+        Check(units.ReadCombatAmmo(scope, layout, default) is { Weapon.IsGun: true, HasArrows: null },
+            "使用枪时不采集弓箭库存。");
         ignoredReads.Add(module + layout.ItemTable);
         Check(units.ReadRangedWeapon(scope, layout, default).IsGun, "同一装备编号不重复遍历物品表。");
         ignoredReads.Remove(module + layout.ItemTable);
@@ -739,7 +847,26 @@ internal static class InventoryTests
         At(ranged, 16).Clear();
         ignoredReads.Clear();
         ignoredReads.Add(quiver + 0xAC0);
+        U32(0x17350, 4);
+        U32(0x17360, 4);
+        At(0x17354, 1)[0] = At(0x17364, 1)[0] = 2;
+        ignoredReads.UnionWith([0x19300 + 0x104, 0x19300 + 0x11C, 0x19500 + 0x11C, 0x46000 + 0x108]);
+        var gear = units.ReadEquipmentInventory(scope, layout, default);
+        Check(gear.Candidates.Select(item => item.Quality).SequenceEqual([ItemQuality.Common, ItemQuality.Uncommon]),
+            "自动穿装只核对品质，实例已有品质时不读基础描述和售价。");
+        ignoredReads.ExceptWith([0x19300 + 0x104, 0x19300 + 0x11C, 0x19500 + 0x11C, 0x46000 + 0x108]);
+        U32(0x17350, 7);
+        U32(0x17360, 7);
+        At(0x17354, 1)[0] = At(0x17364, 1)[0] = 0;
+        ignoredReads.UnionWith([0x17000, 0x17008, 0x17100]);
+        At(0x3A000 + 16, 16).Clear();
+        ignoredReads.Add(0x19700 + 0x40);
+        Check(units.ReadInventory(scope, layout, arrowsOnly: false, default).Inventory.Items.Single().Id == ids[0],
+            "空容器不解析包名。");
+        ignoredReads.Remove(0x19700 + 0x40);
+        ids[3].TryWriteBytes(At(0x3A000 + 16, 16));
         var ordinary = units.ReadInventory(scope, layout, arrowsOnly: false, default).Inventory.Items;
+        ignoredReads.ExceptWith([0x17000, 0x17008, 0x17100]);
         Check(ordinary.Select(item => (item.Name, item.BagName, item.Slot, item.Quantity))
             .SequenceEqual(new (string?, string?, int, uint)[] { ("轻皮", null, 1, 12), ("亚麻布", "棕色小包", 2, 4) }),
             "普通背包读行囊和棕色小包。");
@@ -824,12 +951,18 @@ internal static class InventoryTests
         shortCurrentReadAddress = 0;
 
         ignoredReads.Clear();
-        ignoredReads.UnionWith([0x43000 + 0x24, 0x43000 + 0x19C, 0x47000 + 0x90, 0x46000 + 0x108]);
+        ignoredReads.UnionWith([0x43000 + 0x190, 0x43000 + 0x19C, 0x47000 + 0x90, 0x46000 + 0x108]);
+        Check(units.ReadUsableItems(scope, layout, 2589, Guid.Empty, default).Items.Single() is
+            { Name: "亚麻布", Bag: 1, Slot: 2, Quantity: 4 }, "按编号找消耗品不读其他堆叠数量、品质、箭袋物品。");
+        ignoredReads.Add(0x43000 + 0x24);
+        Check(units.ReadUsableItems(scope, layout, 0, ids[3], default).Items.Single() is
+            { Name: "亚麻布", EntryId: 2589, Bag: 1, Slot: 2, Quantity: 4 }, "临发复核不解析其他格的物品对象。");
+        ignoredReads.Remove(0x43000 + 0x190);
         Check(units.ReadCarriedItemState(scope, layout, ids[3], default).Item is { Bag: 1, Slot: 2, Quantity: 4 },
             "交易回执只读取提交的实例，其他物品和品质字段短读不应影响确认。");
         At(0x3A000 + 16, 16).Clear();
         ids[3].TryWriteBytes(At(0x38000, 16));
-        ignoredReads.UnionWith([normalBag + 0x24, quiver + 0x24]);
+        ignoredReads.UnionWith([normalBag + 0x24, quiver + 0x24, module + layout.EquippedBags]);
         Check(units.ReadCarriedItemState(scope, layout, ids[3], default).Item?.Id == ids[3],
             "同一实例移到身上仍属于随身物品，不能误判已卖出。");
         U32(0x46000 + 0x19C, 21);
@@ -839,6 +972,11 @@ internal static class InventoryTests
         ignoredReads.Remove(normalBag + 0x24);
         ignoredReads.Remove(quiver + 0x24);
         At(0x38000, 16).Clear();
+        ids[3].TryWriteBytes(At(0x38000 + 0x23 * 16, 16));
+        Check(units.ReadUsableItems(scope, layout, 0, ids[3], default).Items.Single().Bag == 0,
+            "主包已核实指定消耗品，无需读取其他容器列表。");
+        ids[0].TryWriteBytes(At(0x38000 + 0x23 * 16, 16));
+        ignoredReads.Remove(module + layout.EquippedBags);
         Check(units.ReadCarriedItemState(scope, layout, ids[3], default).Item is null,
             "完整核对随身槽位后才能发布已离开库存。");
         ids[3].TryWriteBytes(At(0x3A000 + 16, 16));
@@ -853,7 +991,64 @@ internal static class InventoryTests
         At(0x3A000, 16).Clear();
         ids[5].TryWriteBytes(At(0x3B000 + 16, 16));
 
-        ignoredReads.UnionWith([0x43000 + 0x90, 0x46000 + 0x90]);
+        var expansionMemory = new WowSkillMemory(module, skill, (address, size) =>
+        {
+            if (address < module + 0x100000) return Read(address, size);
+            var rva = (uint)(address - module);
+            var code = InventorySignature(rva, size);
+            var target = rva switch
+            {
+                0x2C8F683 => layout.EquippedBags, 0x2306D1 => layout.ItemSparseTable,
+                0x23371B => layout.ItemTable, _ => 0u
+            };
+            if (target != 0) WriteInt32LittleEndian(code.AsSpan(3), checked((int)target - (int)rva - 7));
+            return code;
+        });
+        var expansionReader = new WowSkillReader(null!);
+        const System.Reflection.BindingFlags flags = System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance;
+        typeof(WowSkillReader).GetField("_equipmentMemory", flags)!.SetValue(expansionReader, expansionMemory);
+        typeof(WowSkillReader).GetField("_equipmentUnits", flags)!.SetValue(expansionReader, new WowSkillUnits(expansionMemory));
+        Check(expansionReader.ObserveBagExpansion(scope, default).Value.Capacity == 3,
+            "拾取后扩容不依赖物品品质和实例缓存");
+        var knifeReader = new WowSkillUnits(new WowSkillMemory(module, skill, (address, size) =>
+        {
+            if (address < module + 0x100000) return Read(address, size);
+            var rva = (uint)(address - module);
+            Check(rva != 0x2306D1 && rva != 0x23371B, "检查剥皮刀不应解析物品名称或分类表");
+            var code = InventorySignature(rva, size);
+            if (rva == 0x2C8F683)
+                WriteInt32LittleEndian(code.AsSpan(3), checked((int)layout.EquippedBags - (int)rva - 7));
+            return code;
+        }));
+        ignoredReads.UnionWith([normalBag + 0xAC0, quiver + 0xAC0]);
+        Check(knifeReader.CarriesEntry(scope, 2318, default), "主包已找到所需编号，无需打开其他容器");
+        ignoredReads.Clear();
+        Check(!knifeReader.CarriesEntry(scope, 7005, default), "查完所有携带格位才能判断缺刀");
+        ignoredReads.UnionWith([player + 0x7D04, normalBag + 0xAC0, 0x43000 + 0x90, 0x46000 + 0x90]);
+        ignoredReads.Add(0x48000 + 0x190);
+        Check(units.ReadCombatAmmo(scope, layout, default).HasArrows == true,
+            "战斗确认箭袋还有箭后不得读取下一堆数量、主包容量或普通包格位。");
+        ignoredReads.Remove(0x48000 + 0x190);
+        shortCurrentReadAddress = 0x47000 + 0x190;
+        var rejectedAmmo = false;
+        try { units.ReadCombatAmmo(scope, layout, default); }
+        catch (WowDmaShortReadException) { rejectedAmmo = true; }
+        shortCurrentReadAddress = 0;
+        Check(rejectedAmmo, "当前箭堆数量短读不能报告有箭或断箭");
+        ignoredReads.Remove(player + 0x7D04);
+        ignoredReads.Remove(normalBag + 0xAC0);
+        ignoredReads.Clear();
+        At(0x3B000, 32).Clear();
+        Check(units.ReadCombatAmmo(scope, layout, default).HasArrows == false,
+            "所有普通格和箭袋均无箭才可报告断箭。");
+        ids[5].TryWriteBytes(At(0x3A000, 16));
+        ignoredReads.Add(0x46000 + 0x90);
+        Check(units.ReadCombatAmmo(scope, layout, default).HasArrows == true,
+            "普通包第一格有箭时不读后续物品。");
+        At(0x3A000, 16).Clear();
+        ids[4].TryWriteBytes(At(0x3B000, 16));
+        ids[5].TryWriteBytes(At(0x3B000 + 16, 16));
+        ignoredReads.Add(0x43000 + 0x90);
         var supplies = units.ReadMaintenanceSupplies(scope, layout, default);
         Check(supplies is { BagSlots: 3, FreeBagSlots: 1, BagsFull: false, Arrows.Quantity: 212, Arrows.FreeSlots: 1 },
             "整备读取普通背包容量和空槽、排除箭袋格数，普通物品无需读取实例细节。");
@@ -861,11 +1056,45 @@ internal static class InventoryTests
         Check(units.ReadMaintenanceBagSpace(scope, layout, default) is { Slots: 3, FreeSlots: 1 },
             "单独核实普通包空间时不读取箭袋槽位。");
         ignoredReads.Remove(quiver + 0xAC0);
+        At(0x38000 + 0x23 * 16, 16).Clear();
+        ignoredReads.Add(module + layout.EquippedBags);
+        ignoredReads.Add(0x38000);
+        Check(units.HasFreeBagSlot(scope, layout, default), "行囊有空位时不查其他容器和装备槽。");
+        Slots(player + 0x9460, 0x56FF0 - 0x23 * 16, 37);
+        At(player + 0x7D04, 1)[0] = 2;
+        At(0x56FF0, 32).Clear();
+        shortIndexAddress = 0x56FF0;
+        ignoredReads.Add(0x57000);
+        Check(units.HasFreeBagSlot(scope, layout, default), "首格空闲时不读下一页。");
+        ignoredReads.Remove(0x57000);
+        ids[0].TryWriteBytes(At(0x56FF0, 16));
+        Check(units.HasFreeBagSlot(scope, layout, default), "首页已满时继续核对下一页。");
+        shortIndexAddress = 0;
+        Slots(player + 0x9460, 0x38000, 36);
+        At(player + 0x7D04, 1)[0] = 1;
+        ignoredReads.Remove(module + layout.EquippedBags);
+        ignoredReads.Remove(0x38000);
+        ids[0].TryWriteBytes(At(0x38000 + 0x23 * 16, 16));
+        Check(units.HasFreeBagSlot(scope, layout, default), "行囊满时继续核实普通背包空位。");
         ids[3].TryWriteBytes(At(0x3A000, 16));
         At(0x3A000 + 16, 16).Clear();
         Check(!units.ReadMaintenanceSupplies(scope, layout, default).BagsFull, "调整格位不会改变包满判定。");
         ids[6].TryWriteBytes(At(0x3A000 + 16, 16));
         Check(units.ReadMaintenanceSupplies(scope, layout, default).BagsFull, "普通背包最后一格填满即触发，箭袋仍可有空格。");
+        Check(!units.HasFreeBagSlot(scope, layout, default), "箭袋空位不允许判定普通背包未满。");
+        for (var i = 0; i < 2; i++)
+        {
+            ids[4 + i].TryWriteBytes(At(module + layout.EquippedBags + (uint)(32 + i * 16), 16));
+            At((uint)(0x47000 + i * 0x1000 + 0x24), 1)[0] = 2;
+            U32((uint)(0x47000 + i * 0x1000 + 0x90), 11362);
+        }
+        var noRoom = units.ReadBagExpansionContents(scope, layout, default);
+        Check(!noRoom.HasOpenSlot && !noRoom.CanOpenItems && noRoom.CarriedIds.Count == 3,
+            "没有可装备背包位且背包已满时，仅核实实例占位，不读取物品详情");
+        At(module + layout.EquippedBags + 32, 32).Clear();
+        At(0x47000 + 0x24, 1)[0] = At(0x48000 + 0x24, 1)[0] = 1;
+        U32(0x47000 + 0x90, 2512);
+        U32(0x48000 + 0x90, 2515);
         At(0x3A000 + 16, 16).Clear();
         ignoredReads.Clear();
         At(0x38000 + 0x23 * 16, 16).Clear();
@@ -1036,8 +1265,8 @@ internal static class InventoryTests
                 .GetField(name, System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!
                 .SetValue(source, value);
             SetField("_units", reader);
-            SetField("_inventoryLayout", layout);
-            SetField("_durabilityLayout", layout);
+            SetField("_spaceLayout", layout with { ItemSparseTable = 0, InstanceRecords = 0 });
+            SetField("_equippedOnlyLayout", new WowInventoryLayout(0, 0, 0) { DurabilityOffset = layout.DurabilityOffset });
             var partial = source.ObserveMaintenanceSupplies(scope, default);
             Check(partial is { Complete: false, Value: { Arrows: null, BagSpace.FreeSlots: 1, HasBrokenEquipment: true },
                 SlotReadIssue.Address: 0x67000 }, "分项采集保留已核实的空格、零耐久和缺页位置。");
@@ -1045,6 +1274,7 @@ internal static class InventoryTests
             Check(source.ObserveMaintenanceSupplies(scope, SupplyParts.Check, default) is
                 { Complete: true, Value: { Check: { FreeBagSlots: 1, HasBrokenEquipment: true }, Arrows: null } },
                 "只查背包和耐久时，不依赖缺页里的箭堆。");
+            SetField("_inventoryLayout", layout);
             CheckPartialBagsAsync().GetAwaiter().GetResult();
             async Task CheckPartialBagsAsync()
             {

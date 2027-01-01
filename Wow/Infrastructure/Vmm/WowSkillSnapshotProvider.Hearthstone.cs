@@ -40,8 +40,6 @@ internal sealed partial class WowSkillSnapshotProvider
     private static readonly Channel<HearthstoneBinding> HearthstoneHome = new("inventory.hearthstone_binding",
         (source, session, _, token) => ((IWowHearthstoneBindingSource)source).ObserveHearthstoneBinding(session, token));
 
-    internal Task<BagInventory?> ReadInventoryInSessionAsync(SkillGameSession session, CancellationToken token) =>
-        ReadInSessionAsync(Inventory, session, token);
 
     internal Task<HearthstoneUseResult?> CheckHearthstoneAsync(SkillGameSession session, bool rest, CancellationToken token) =>
         ReadHuntSampleAsync(HearthstoneCd, ct =>
@@ -122,9 +120,7 @@ internal sealed partial class WowSkillSnapshotProvider
 
     private bool CanUseHearthstone(HuntWorld expected, BagItem item, CancellationToken token)
     {
-        if (item.EntryId != HearthstoneEntryId || Capture(Inventory, token)?.Items.Any(current =>
-                current.Id == item.Id && current.EntryId == item.EntryId && current.Bag == item.Bag &&
-                current.Slot == item.Slot && current.Quantity == item.Quantity) != true)
+        if (item.EntryId != HearthstoneEntryId || !VerifyBagItem(expected.Session, item, token))
         {
             logger.Info("hearthstone.item_changed");
             return false;

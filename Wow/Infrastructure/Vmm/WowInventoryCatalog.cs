@@ -29,25 +29,36 @@ internal sealed class WowInventoryCatalog(WowSkillMemory memory, WowInventoryLay
     {
         if (_classes.TryGetValue(id, out var kind)) return kind;
         var items = _items ??= LoadItems();
-        var packed = items.Packed.TryGetValue(id, out var index);
+        var packed = FindPacked(items, id, out var index);
         if (packed)
         {
-            var stride = ReadUInt32LittleEndian(items.Table.Storage.AsSpan(0x38));
-            var row = memory.Read(Pointer(items.Table.Storage.AsSpan(8)) + (ulong)index * stride, (int)stride);
-            kind = (ReadColumn(0), ReadColumn(1));
+            var columns = items.Columns ??= memory.Read(Pointer(items.Table.Header.AsSpan(0x10)) + 8, 36);
+            var first = Field(columns);
+            var second = Field(columns.AsSpan(24));
+            var start = Math.Min(first.Bit, second.Bit) / 8;
+            var end = (Math.Max(first.Bit + first.Width, second.Bit + second.Width) + 7) / 8;
+            var address = Pointer(items.Table.Storage.AsSpan(8)) + (ulong)index * items.Stride;
+            var row = memory.Read(address + start, (int)(end - start));
+            var palettes = items.Palettes ??= memory.Read(Pointer(items.Table.Header.AsSpan(0x28)), 32);
+            kind = (ReadColumn(0, first), ReadColumn(24, second));
 
-            uint ReadColumn(int field)
+            (uint Bit, uint Width) Field(ReadOnlySpan<byte> column)
             {
-                var column = items.Columns.AsSpan(field * 24, 24);
-                var mode = ReadUInt32LittleEndian(column[8..]);
-                var bit = ReadUInt32LittleEndian(column[12..]);
-                var width = ReadUInt32LittleEndian(column[16..]);
-                Require(mode == 3 && width is > 0 and <= 8 && bit + (ulong)width <= (ulong)row.Length * 8,
+                var mode = ReadUInt32LittleEndian(column);
+                var bit = ReadUInt32LittleEndian(column[4..]);
+                var width = ReadUInt32LittleEndian(column[8..]);
+                Require(mode == 3 && width is > 0 and <= 8 && bit + (ulong)width <= items.Stride * 8,
                     "物品类型字段的压缩布局不匹配。");
+                return (bit, width);
+            }
+
+            uint ReadColumn(int offset, (uint Bit, uint Width) field)
+            {
+                var bit = field.Bit - start * 8;
                 uint value = 0;
-                for (uint i = 0; i < width; i++)
+                for (uint i = 0; i < field.Width; i++)
                     value |= (uint)((row[(bit + i) / 8] >> (int)((bit + i) % 8)) & 1) << (int)i;
-                return ReadUInt32LittleEndian(memory.Read(Pointer(items.Palettes.AsSpan(field * 24)) + value * 4, 4));
+                return ReadUInt32LittleEndian(memory.Read(Pointer(palettes.AsSpan(offset)) + value * 4, 4));
             }
         }
         else
@@ -88,7 +99,7 @@ internal sealed class WowInventoryCatalog(WowSkillMemory memory, WowInventoryLay
 
     internal (ItemQuality? Quality, uint? VendorSellPriceCopper, bool PriceUnobserved) Details(
         uint id, ulong item, Func<ulong, int, byte[]> capture,
-        out bool readFailed)
+        out bool readFailed, bool qualityOnly = false)
     {
         readFailed = false;
         ItemQuality? adjusted = null;
@@ -110,26 +121,34 @@ internal sealed class WowInventoryCatalog(WowSkillMemory memory, WowInventoryLay
                     break;
                 }
             }
+            if (qualityOnly && qualityOverride) return (adjusted, null, true);
             var descriptor = capture(item + 0x108, 0x39);
             if (ReadUInt32LittleEndian(descriptor) != id) return (adjusted, null, false);
             var needsInstanceRecord = ReadUInt64LittleEndian(descriptor.AsSpan(0x10)) != 0 ||
                 ReadUInt64LittleEndian(descriptor.AsSpan(0x28)) != 0 || descriptor[0x38] != 0;
             var row = needsInstanceRecord ? FindInstanceRecord(descriptor, capture) : SparseRow(id);
             if (row == 0) return (adjusted, null, false);
-            var flags = capture(row + 0x11C, 12);
-            var flags1 = ReadUInt32LittleEndian(flags);
-            var noValue = (flags1 & 0x1000) != 0 || (ReadUInt32LittleEndian(flags.AsSpan(8)) & 0x80000) != 0;
-            try
+            uint qualityFlags;
+            if (qualityOnly)
+                qualityFlags = ReadUInt32LittleEndian(capture(row + 0x120, 4));
+            else
             {
-                price = noValue ? 0u : (flags1 & 0x4000) != 0
-                    ? ReadUInt32LittleEndian(capture(row + 0x104, 4)) : null;
-                priceObserved = true;
+                var flags = capture(row + 0x11C, 12);
+                qualityFlags = ReadUInt32LittleEndian(flags.AsSpan(4));
+                var flags1 = ReadUInt32LittleEndian(flags);
+                var noValue = (flags1 & 0x1000) != 0 || (ReadUInt32LittleEndian(flags.AsSpan(8)) & 0x80000) != 0;
+                try
+                {
+                    price = noValue ? 0u : (flags1 & 0x4000) != 0
+                        ? ReadUInt32LittleEndian(capture(row + 0x104, 4)) : null;
+                    priceObserved = true;
+                }
+                catch (Exception error) when (IsReadIssue(error)) { readFailed = true; }
             }
-            catch (Exception error) when (IsReadIssue(error)) { readFailed = true; }
             if (!qualityOverride)
             {
                 if (id is 122270 or 122284) adjusted = ItemQuality.Token;
-                else if ((ReadUInt32LittleEndian(flags.AsSpan(4)) & 0x200) != 0) adjusted = ItemQuality.Heirloom;
+                else if ((qualityFlags & 0x200) != 0) adjusted = ItemQuality.Heirloom;
                 else adjusted = Known(capture(row + 0x17C, 1)[0]);
             }
         }
@@ -231,7 +250,7 @@ internal sealed class WowInventoryCatalog(WowSkillMemory memory, WowInventoryLay
     private ulong SparseRow(uint id)
     {
         if (_sparseRows.TryGetValue(id, out var record)) return record;
-        var table = _sparse ??= ReadTable(layout.ItemSparseTable, "ItemSparse", 0x90);
+        var table = _sparse ??= ReadTable(layout.ItemSparseTable, "ItemSparse", 16, storageOffset: 0x80);
         record = FindSortedRecord(table, 0x80, id);
         _sparseRows.Add(id, record);
         return record;
@@ -240,8 +259,9 @@ internal sealed class WowInventoryCatalog(WowSkillMemory memory, WowInventoryLay
     private ulong FindSortedRecord(Table table, int offset, uint id)
     {
         var lo = 0;
-        var hi = BoundedCount(ReadUInt64LittleEndian(table.Storage.AsSpan(offset + 8)), 500000);
-        var index = hi == 0 ? 0 : Pointer(table.Storage.AsSpan(offset));
+        var header = table.At(offset);
+        var hi = BoundedCount(ReadUInt64LittleEndian(header[8..]), 500000);
+        var index = hi == 0 ? 0 : Pointer(header);
         // Read only the entries visited by the binary search. Other index pages may be unreadable.
         while (lo < hi)
         {
@@ -287,44 +307,58 @@ internal sealed class WowInventoryCatalog(WowSkillMemory memory, WowInventoryLay
         var stride = ReadUInt32LittleEndian(storage.AsSpan(0x38));
         var count = ReadUInt16LittleEndian(storage.AsSpan(0x48));
         Require(min <= max && count > 0 && stride is >= 2 and <= 128, "物品表记录布局无效。");
-        var packed = new Dictionary<uint, ushort>();
-        foreach (var rows in ReadPackedIndex(storage))
-        {
-            for (var offset = 0; offset < rows.Length; offset += 8)
-            {
-                var id = min + (ulong)ReadUInt32LittleEndian(rows.AsSpan(offset));
-                var row = ReadUInt16LittleEndian(rows.AsSpan(offset + 4));
-                if (id <= max && row < count) packed[(uint)id] = row;
-            }
-        }
-        return new(table, packed, memory.Read(Pointer(table.Header.AsSpan(0x10)), 48),
-            memory.Read(Pointer(table.Header.AsSpan(0x28)), 48));
+        return new(table, min, max, stride, count);
     }
 
-    private Table ReadTable(uint rva, string name, int storageSize)
+    private bool FindPacked(ItemIndex items, uint id, out ushort index)
+    {
+        if (items.Packed.TryGetValue(id, out index)) return true;
+        if (id < items.Min || id > items.Max) return false;
+        var storage = items.Table.Storage;
+        var count = BoundedCount(ReadUInt64LittleEndian(storage.AsSpan(0xB8)), 500000);
+        const int stride = 8;
+        while (items.Next < count)
+        {
+            var address = Pointer(storage.AsSpan(0xB0)) + (uint)(items.Next * stride);
+            var remaining = count - items.Next;
+            var batch = items.Next == 0 ? TablePages.Batch(address, remaining, stride) :
+                Math.Min(remaining, 65536 / stride);
+            foreach (var rows in ReadPackedIndex(address, batch * stride))
+            {
+                for (var offset = 0; offset < rows.Length; offset += stride)
+                {
+                    var entry = items.Min + (ulong)ReadUInt32LittleEndian(rows.AsSpan(offset));
+                    var row = ReadUInt16LittleEndian(rows.AsSpan(offset + 4));
+                    if (entry <= items.Max && row < items.Count) items.Packed[(uint)entry] = row;
+                }
+            }
+            items.Next += batch;
+            if (items.Packed.TryGetValue(id, out index)) return true;
+        }
+        return false;
+    }
+
+    private Table ReadTable(uint rva, string name, int storageSize, int storageOffset = 0)
     {
         var header = memory.Relative(rva, 0x168);
         Require(memory.String(memory.UInt64(Pointer(header.AsSpan(8))), 64) == name, "背包客户端数据表身份无效。");
         var address = Pointer(header.AsSpan(0x160));
-        return new(rva, header, address, memory.Read(address, storageSize));
+        return new(rva, header, address, memory.Read(address + (uint)storageOffset, storageSize), storageOffset);
     }
 
     private void Validate(Table table, int indexOffset, int length)
     {
         Require(ReadUInt64LittleEndian(memory.Relative(table.Rva + 0x160, 8)) == table.Address &&
-            memory.Read(table.Address + (uint)indexOffset, length).AsSpan().SequenceEqual(table.Storage.AsSpan(indexOffset, length)),
+            memory.Read(table.Address + (uint)indexOffset, length).AsSpan().SequenceEqual(table.At(indexOffset)[..length]),
             "背包客户端数据索引在读取期间变化。");
     }
 
-    private IEnumerable<byte[]> ReadPackedIndex(byte[] storage)
+    private IEnumerable<byte[]> ReadPackedIndex(ulong address, int length)
     {
         const int stride = 8;
-        var count = BoundedCount(ReadUInt64LittleEndian(storage.AsSpan(0xB8)), 500000);
-        if (count == 0) yield break;
-        var address = Pointer(storage.AsSpan(0xB0));
         // Never parse a short buffer. Split only failed ranges, keeping whole records together.
         var pending = new Stack<(ulong Address, int Length)>();
-        pending.Push((address, count * stride));
+        pending.Push((address, length));
         while (pending.TryPop(out var range))
         {
             byte[] rows;
@@ -343,7 +377,16 @@ internal sealed class WowInventoryCatalog(WowSkillMemory memory, WowInventoryLay
         }
     }
 
-    private sealed record Table(uint Rva, byte[] Header, ulong Address, byte[] Storage);
+    private sealed record Table(uint Rva, byte[] Header, ulong Address, byte[] Storage, int StorageOffset)
+    {
+        internal ReadOnlySpan<byte> At(int offset) => Storage.AsSpan(offset - StorageOffset);
+    }
     private readonly record struct IndexEntry(ulong Address, uint Id, ulong Record);
-    private sealed record ItemIndex(Table Table, Dictionary<uint, ushort> Packed, byte[] Columns, byte[] Palettes);
+    private sealed record ItemIndex(Table Table, uint Min, uint Max, uint Stride, ushort Count)
+    {
+        internal readonly Dictionary<uint, ushort> Packed = [];
+        internal int Next;
+        internal byte[]? Columns;
+        internal byte[]? Palettes;
+    }
 }

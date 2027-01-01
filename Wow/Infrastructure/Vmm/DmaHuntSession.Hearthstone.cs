@@ -43,7 +43,7 @@ internal sealed partial class DmaHuntSession
             if (await snapshots.CheckHearthstoneAsync(expected.Session, onlineRest, scan).ConfigureAwait(false) is { } decision)
                 return decision;
             await ClosePanelAsync(scan).ConfigureAwait(false);
-            var inventory = await snapshots.ReadInventoryInSessionAsync(expected.Session, scan).ConfigureAwait(false);
+            var inventory = await snapshots.ReadUsableItemsAsync(expected.Session, WowSkillSnapshotProvider.HearthstoneEntryId, scan).ConfigureAwait(false);
             if (inventory is null) return Pending("inventory");
             var item = inventory.Items.FirstOrDefault(item => item.EntryId == WowSkillSnapshotProvider.HearthstoneEntryId &&
                 item.Quantity == 1);

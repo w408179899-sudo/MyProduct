@@ -391,7 +391,7 @@ internal sealed partial class HuntController
         var route=chosen.Route;
         bool changedRoute=trail?.Switched==true || leg?.Switched==true;
         bool Enabled()=>leg!=null?CanApplyLeg:CanApplyTrail;
-        var current = await game.ReadWorldAsync(token).ConfigureAwait(false);
+        var current = await game.ReadSafetyWorldAsync(token).ConfigureAwait(false);
         if (current.Session != frame.Session || current.Life != HuntLife.Alive ||
             game.WorldGeneration!=triggerGeneration || current.OnTaxi == true || current.PlayerCastingOrChanneling ||
             changedRoute && (!Enabled() || game.WorldGeneration!=generation || game.LastWorldVersion<=survey.Publication) ||

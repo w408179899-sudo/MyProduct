@@ -49,6 +49,7 @@ internal sealed partial class HuntController
         var pressedAt = (_nominated == selected.Id ? _selectedAt : null) ??
             (_petDefenseSelection is { } tab && tab.Enemy == selected.Id ? tab.SentAt : null);
         var respondingToPull = selectedThreat && selected.Id != Guid.Empty && _initiatedTarget == selected.Id;
+        if (_huntLoot.Active is { Phase: LootPhase.WaitSkin } skin) skin.DefenseInterrupted = true;
         PauseLoot();
         if (!_nominatedDefense) ResetEngagement();
         if (selectedThreat)

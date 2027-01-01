@@ -110,7 +110,8 @@ internal sealed partial class CombatLearningSession
                     ? RoguePlanner.EnergyCost(role, settings.Rogue) : (int?)null,
                 bound, settings.Enabled && enabled.Contains(skill.SpellId))
             {
-                Learned = catalog?.Learned.Any(x => !x.Pet && x.SpellId == skill.SpellId),
+                Learned = catalog is { ActionBarOnly: false }
+                    ? catalog.Learned.Any(x => !x.Pet && x.SpellId == skill.SpellId) : null,
                 SelectionSource = source,
                 CatalogAvailable = catalog is not null,
                 Description = CombatSkillFacts.For(_classId, SkillLabel(role, skill.SpellId))

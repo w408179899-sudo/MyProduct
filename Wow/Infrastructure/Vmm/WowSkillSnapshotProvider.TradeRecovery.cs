@@ -56,6 +56,17 @@ internal sealed partial class WowSkillSnapshotProvider
         logger.Info("maintenance.trade.restored");
     }
 
+    internal async Task<SkillGameSession?> PublishedTradeSessionAsync(CancellationToken token)
+    {
+        await _gate.WaitAsync(token).ConfigureAwait(false);
+        try
+        {
+            return HasPendingTrade() && GetPublication(Character) is { } current &&
+                current.Stamp.Generation == _publicationGeneration ? current.Value.Session : null;
+        }
+        finally { _gate.Release(); }
+    }
+
     internal async Task<bool> ReconcileTradeAsync(SkillGameSession expected, CancellationToken token, bool wait = true)
     {
         if (TradeStore is null && !HasPendingTrade()) return true;

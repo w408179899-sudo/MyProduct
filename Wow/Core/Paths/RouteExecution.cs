@@ -23,6 +23,9 @@ internal sealed record RouteExecutionRequest(HuntRouteSettings Route, decimal Re
     // Escape turns may be fast on any surface. Starting before full alignment
     // additionally requires a traced arc and a current threat check on each chord.
     internal bool EscapeTurn { get; init; }
+    // A short recovery step out of danger uses regular steering but no competition scan.
+    internal bool DangerRecovery { get; init; }
+    internal bool IsEscape => EscapeTurn || DangerRecovery;
     internal Func<RoutePosition, bool, RouteExecutionRequest?>? UpdateFlight { get; init; }
     internal Func<HuntRoutePoint, HuntRoutePoint, bool>? EscapeArcClear { get; init; }
     internal Func<DateTimeOffset, HuntRoutePoint?>? PursuitHeading { get; init; }

@@ -10,25 +10,19 @@ internal static partial class HuntTests
 {
     internal static async Task StartupBagRetryAsync()
     {
-        foreach (var delay in new[] { 100, 8000 })
-        {
-            var clock = new Clock();
-            var game = FreeGame(FreeMonster("目标", 15, 2));
-            var expansion = new BagExpansionFake();
-            expansion.Run = () =>
-            {
-                clock.Advance(delay);
-                return expansion.Checks == 1 ? BagExpansionResult.Deferred : BagExpansionResult.Finished;
-            };
-            var settings = Settings with { Maintenance = new() { BagFilter = new() { Discard = ["破损"] } } };
-            var bot = new HuntController(settings, game, NoOpAppLogger.Instance, [], [], clock,
-                new FakeHuntNavigation(), bagExpansion: expansion);
-            await bot.TickAsync(default);
-            Check(expansion.Checks == 1, "启动先检查背包");
-            clock.Advance(300);
-            await bot.TickAsync(default);
-            Check(expansion.Checks == (delay == 100 ? 2 : 1), "短暂延迟保留重试，超时后停止本轮检查");
-        }
+        var clock = new Clock();
+        var game = FreeGame(FreeMonster("目标", 15, 2));
+        game.World = game.World with { PlayerLevel = 2 };
+        var service = new MaintenanceFake(game);
+        var expansion = new BagExpansionFake();
+        var settings = Settings with { Maintenance = new() { RepairNpc = Merchant(3488, 60), BagFilter = new() { Discard = ["破损"] } } };
+        var bot = new HuntController(settings, game, NoOpAppLogger.Instance, [], [], clock,
+            new FakeHuntNavigation(), service, expansion);
+        await bot.TickAsync(default);
+        Check(expansion.Checks == 0, "启动不能因配置丢弃规则就扫描物品或换包");
+        clock.Advance(300);
+        await bot.TickAsync(default);
+        Check(service.RepairReads == 1 && expansion.Checks == 0, "低等级维修检查应限频，未拾取不扫描物品");
     }
 
     internal static async Task ExpandsAfterLootBeforeFullBagMaintenanceAsync()

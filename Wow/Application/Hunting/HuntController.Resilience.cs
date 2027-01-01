@@ -276,7 +276,7 @@ internal sealed partial class HuntController
     private static double EngagedDistance(HuntWorld frame) => frame.Target.Position is { } point
         ? PathRecordingBuffer.Distance(frame.Position.Point, point) : double.PositiveInfinity;
 
-    private async Task<bool> RecoverLostEngagementAsync(HuntWorld frame, HuntLoot? original, CancellationToken token)
+    private async Task<bool> RecoverLostEngagementAsync(HuntWorld frame, HuntEngagement? original, CancellationToken token)
     {
         HuntMonsters? nearby = null;
         var now = _clock.GetUtcNow();

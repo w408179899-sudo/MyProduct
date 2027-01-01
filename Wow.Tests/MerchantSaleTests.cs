@@ -302,14 +302,14 @@ internal static class MerchantSaleTests
             Equals(summary.GetValueOrDefault("bagFeedbackCount"), 1), "只记录开包后新发布的格位反馈");
     }
 
-    internal static async Task CareBagItemAsync(bool wrongTooltip, bool cooldownOnHover = false, bool enterCombatOnHover = false)
+    internal static async Task CareBagItemAsync(bool wrongTooltip, bool cooldownOnHover = false, bool enterCombatOnHover = false, bool changeStack = false)
     {
         var item = Item("初级治疗药水", ItemQuality.Common, 7) with { EntryId = 118, Quantity = 5 };
         var action = new CareAction(enterCombatOnHover ? CareMethod.Food : CareMethod.Potion, item.EntryId);
         var rule = new CareRule(CareSubject.PlayerHealth, CareTiming.Always, action);
         var source = new CareBagSource(item, action)
         {
-            BagsOpen = false, WrongTooltip = wrongTooltip, CooldownOnHover = cooldownOnHover, EnterCombatOnHover = enterCombatOnHover
+            FailBag = true, ChangeStack = changeStack, BagsOpen = false, WrongTooltip = wrongTooltip, CooldownOnHover = cooldownOnHover, EnterCombatOnHover = enterCombatOnHover
         };
         var input = new Input(source)
         {
@@ -322,7 +322,9 @@ internal static class MerchantSaleTests
         using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(8));
         var expected = await session.ReadCareAsync(deadline.Token);
         var dispatched = await session.TryCareActionAsync(expected, rule, deadline.Token);
-        var shouldClick = !wrongTooltip && !cooldownOnHover && !enterCombatOnHover;
+        var shouldClick = !wrongTooltip && !cooldownOnHover && !enterCombatOnHover && !changeStack;
+        Check(source.Searches == 1 && source.Rechecks >= (shouldClick ? 2 : 1),
+            "只按编号查找一次，开包和点击前按实例复核。");
         Check(dispatched == shouldClick && input.Clicks == (shouldClick ? 1 : 0) &&
             input.Keys.SequenceEqual(["Shift+B", "Shift+B"]) && input.Moves.Count > 0 && !source.BagsOpen,
             "打开背包并移动到物品格，仅在提示和维护条件均有效时右键，随后关闭背包。");
@@ -333,6 +335,7 @@ internal static class MerchantSaleTests
             IWowHuntCareObservationSource
     {
         internal bool WrongTooltip;
+        internal bool ChangeStack;
         internal bool CooldownOnHover;
         internal bool EnterCombatOnHover;
         private bool _hovered;
@@ -350,6 +353,7 @@ internal static class MerchantSaleTests
         {
             var observed = base.ObserveEquipmentUi(session, token);
             _hovered |= observed.Value.Tooltip.Length != 0;
+            if (_hovered && ChangeStack) Bags = [item with { Quantity = 3 }];
             return !WrongTooltip || observed.Value.Tooltip.Length == 0 ? observed :
                 observed with { Value = observed.Value with { Tooltip = [new("其他物品")] } };
         }
@@ -539,9 +543,10 @@ internal static class MerchantSaleTests
             return;
         }
 
+        source.FailBag = true;
         source.BindingShortRead = scenario == "short-read";
         var result = await session.TryUseHearthstoneAsync(source.World, timeout.Token);
-        Check(result == HearthstoneUseResult.Sent && clicks == 1 && input.Keys.SequenceEqual(["Shift+B"]),
+        Check(result == HearthstoneUseResult.Sent && source.Searches == 1 && source.Rechecks == 2 && clicks == 1 && input.Keys.SequenceEqual(["Shift+B"]),
             "整备炉石忽略绑定地点、距离和绑定记录读取状态。");
     }
 
@@ -596,10 +601,17 @@ internal static class MerchantSaleTests
         throw new InvalidOperationException("读取期间变化的炉石绑定不能用于发键判断。");
     }
 
-    private class HearthstoneMaintenanceSource : Source, IWowHuntObservationSource,
+    private class HearthstoneMaintenanceSource : Source, IWowHuntObservationSource, IWowEquippedDurabilitySource,
         IWowMaintenanceSuppliesSource, IWowEquipmentObservationSource, IWowBagExpansionObservationSource,
-        IWowHearthstoneCooldownSource, IWowInventoryAccessSource
+        IWowHearthstoneCooldownSource, IWowInventoryAccessSource, IWowBagUseSource
     {
+        internal int Searches, Rechecks;
+        public SkillObservation<BagInventory> ObserveUsableItems(SkillGameSession session, uint entry, Guid id, CancellationToken token)
+        {
+            if (id == Guid.Empty) Searches++;
+            else Rechecks++;
+            return new(new(Bags.Where(it => id == Guid.Empty ? it.EntryId == entry : it.Id == id).ToArray()), true);
+        }
         internal HuntWorld World;
         internal bool InCombat;
         internal uint Tick;
@@ -621,6 +633,11 @@ internal static class MerchantSaleTests
             Interaction = new(Session, true, npc.Position!.Value, Vendor(npc.EntryId), npc, null);
         }
 
+        public SkillObservation<RecoveryEquipmentObservation> ObserveRecoveryEquipment(SkillGameSession session, CancellationToken token)
+        {
+            var wear = new RepairInventory(Gear);
+            return new(new(session, wear.HasBrokenItem, wear.BelowRepairThreshold, wear.Signature), true);
+        }
         public SkillObservation<MaintenanceSupplyFields> ObserveMaintenanceSupplies(SkillGameSession session, CancellationToken token)
         {
             var wear = new RepairInventory(Gear);
@@ -3356,7 +3373,9 @@ internal static class MerchantSaleTests
         using var limit = new CancellationTokenSource(TimeSpan.FromSeconds(3));
         var token = limit.Token;
         source.Quiver = new(1, 1);
-        var stocked = await provider.ReadCombatArrowsAsync(token);
+        source.RangedSubclass = 2;
+        var stocked = await provider.ReadCarriedArrowsAsync(token);
+        Check((await provider.ReadCombatAmmoAsync(token)).HasArrows == true, "战斗可确认余箭");
         Check(stocked.HasArrows, "Publish the carried arrow count before using it in combat.");
 
         source.Quiver = new(0, 1, 1);
@@ -3366,13 +3385,13 @@ internal static class MerchantSaleTests
 
         source.FailCarriedArrows = false;
         var empty = await provider.ReadCarriedArrowsAsync(token);
-        Check(!empty.HasArrows && !(await provider.ReadCombatArrowsAsync(token)).HasArrows,
+        Check(!empty.HasArrows && (await provider.ReadCombatAmmoAsync(token)).HasArrows == false,
             "A verified zero replaces the old count, including for combat.");
         source.Session = source.Session with { Player = Guid.NewGuid() };
         source.Quiver = new(1, 1);
         await provider.ReadQuiverArrowStockAsync(token);
-        var next = await provider.ReadCombatArrowsAsync(token);
-        Check(next.Session == source.Session && next.HasArrows, "A session change invalidates the previous combat count.");
+        var next = await provider.ReadCombatAmmoAsync(token);
+        Check(next.Session == source.Session && next.HasArrows == true, "A session change invalidates the previous combat count.");
     }
 
     private class Source(CleanupNpcBinding npc, BagItem[] bags) : IWowSkillObservationSource,
@@ -3448,6 +3467,11 @@ internal static class MerchantSaleTests
         internal uint RangedSubclass = 3;
         public SkillObservation<EquippedRangedWeapon> ObserveRangedWeapon(SkillGameSession session, CancellationToken token) =>
             !FailRangedWeapon ? new(new(session, 1, 2, RangedSubclass), true) : throw new IOException("远程槽短读");
+        public SkillObservation<CombatAmmoState> ObserveCombatAmmo(SkillGameSession session, CancellationToken token)
+        {
+            var weapon = ObserveRangedWeapon(session, token).Value;
+            return new(new(weapon, weapon.IsGun ? null : ObserveCarriedArrows(session, token).Value.HasArrows), true);
+        }
         public SkillObservation<CarriedArrowStock> ObserveCarriedArrows(SkillGameSession session, CancellationToken token) =>
             !FailCarriedArrows
                 ? new(new(session, Quiver, Bags.Where(item => item.EntryId is 2512 or 2515).Sum(item => (long)item.Quantity)), true)

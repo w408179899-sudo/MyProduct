@@ -93,6 +93,12 @@ internal static partial class HuntTests
             WeaponReads++;
             return new(new(session, 2824, 2, 2), true);
         }
+        internal int CombatAmmoReads;
+        public SkillObservation<CombatAmmoState> ObserveCombatAmmo(SkillGameSession session, CancellationToken token)
+        {
+            CombatAmmoReads++;
+            return new(new(new(session, 2824, 2, 2), true), true);
+        }
         public SkillObservation<CarriedArrowStock> ObserveCarriedArrows(SkillGameSession session, CancellationToken token)
         {
             AmmoReads++;
@@ -104,6 +110,34 @@ internal static partial class HuntTests
             SupplyParts parts, CancellationToken token) => CheckSupplies!(parts);
     }
 
+    private sealed partial class FakeReader : ITrainerSource
+    {
+        internal int KnifeReads, LessonReads;
+        public SkillObservation<KnifeStock> ObserveKnife(SkillGameSession session, CancellationToken token) =>
+            ++KnifeReads == 1 ? throw new IOException("刀具格位短读") : new(new(true), true);
+        public SkillObservation<SkinningBook> ObserveSkinning(CancellationToken token)
+        {
+            LessonReads++;
+            return new(new(true), true);
+        }
+        public SkillObservation<TrainerUi> ObserveTrainer(SkillGameSession session, CancellationToken token) =>
+            throw new InvalidOperationException("无待确认学习时不查训练窗口");
+    }
+
+    internal static async Task SkinningReadScopeAsync()
+    {
+        var reader = new FakeReader();
+        using var provider = new WowSkillSnapshotProvider(reader, NoOpAppLogger.Instance);
+        var frame = FrameWorld() with { PlayerLevel = 3 };
+        await provider.CheckSkinningAsync(frame with { PlayerLevel = 2 }, default);
+        Check(reader.KnifeReads == 0 && reader.LessonReads == 0, "低等级跳过剥皮检查");
+        await provider.CheckSkinningAsync(frame, default);
+        Check(reader.KnifeReads == 1 && reader.LessonReads == 0, "刀具格位未确认时不读专业技能");
+        await provider.CheckSkinningAsync(frame, default);
+        await provider.CheckSkinningAsync(frame, default);
+        Check(reader.KnifeReads == 2 && reader.LessonReads == 1, "核实已完成后不再读刀具或专业");
+    }
+
     internal static async Task AmmoSessionWithinSampleAsync()
     {
         var reader = new FakeReader();
@@ -111,15 +145,18 @@ internal static partial class HuntTests
         using var stop = new CancellationTokenSource(3000);
         var token = stop.Token;
         await snapshots.ReadRangedWeaponAsync(token);
-        await snapshots.ReadCombatArrowsAsync(token);
+        await snapshots.ReadCombatAmmoAsync(token);
         await snapshots.ReadRangedWeaponAsync(token);
-        await snapshots.ReadCombatArrowsAsync(token);
-        Check(reader.WeaponReads == 1 && reader.AmmoReads == 1, "同会话复用弹药和装备发布。");
+        await snapshots.ReadCombatAmmoAsync(token);
+        Check(reader.WeaponReads == 1 && reader.AmmoReads == 0 && reader.CombatAmmoReads == 1, "同会话复用弹药和装备发布。");
         reader.Scope = Scope with { Player = Guid.NewGuid() };
-        Check((await snapshots.ReadCombatArrowsAsync(token)).Session == reader.Scope &&
+        Check((await snapshots.ReadCombatAmmoAsync(token)).Session == reader.Scope &&
             (await snapshots.ReadRangedWeaponAsync(token)).Session == reader.Scope, "采样间隔内换角色不得返回上个角色的箭量和装备。");
+        Check(reader.WeaponReads == 1 && reader.CombatAmmoReads == 2,
+            "新角色刚通过战斗弹药核实武器，整备不应立即重读远程槽");
         reader.Scope = reader.Scope with { ProcessId = Scope.ProcessId + 1 };
-        Check((await snapshots.ReadRangedWeaponAsync(token)).Session == reader.Scope, "换进程后远程武器必须重新采集。");
+        Check((await snapshots.ReadRangedWeaponAsync(token)).Session == reader.Scope && reader.WeaponReads == 2,
+            "换进程后远程武器必须重新采集。");
     }
 
     internal static async Task MaintenanceCheckScopeAsync()
@@ -131,12 +168,11 @@ internal static partial class HuntTests
         var clock = new Clock();
         var calls = new List<SupplyParts>();
         var reader = new FakeReader { Scope = game.World.Session };
-        var noDurability = false;
         reader.CheckSupplies = parts =>
         {
             calls.Add(parts);
             var bags = parts.HasFlag(SupplyParts.Bags) ? new MaintenanceBagSpace(16, 4) : null;
-            bool? damaged = noDurability || calls.Count == 1 ? null : false;
+            bool? damaged = calls.Count == 1 ? null : false;
             return new(new(reader.Scope, bags, null, damaged, damaged), false);
         };
         using var provider = new WowSkillSnapshotProvider(reader, log) { HuntReadTimeout = TimeSpan.FromMilliseconds(200) };
@@ -146,10 +182,17 @@ internal static partial class HuntTests
         using var stop = new CancellationTokenSource(3000);
         await provider.RunHuntStepAsync(bot.TickAsync, stop.Token);
         Check(bot.State != HuntState.MaintenanceBlocked &&
-            calls.SequenceEqual([SupplyParts.Bags | SupplyParts.Durability, SupplyParts.Durability]),
+            calls.SequenceEqual([SupplyParts.Durability, SupplyParts.Durability, SupplyParts.Bags]),
             "整备触发只核实空格和耐久，不能等待箭袋。");
+        clock.Advance(16000);
+        reader.CheckSupplies = parts => parts == SupplyParts.Bags
+            ? throw new IOException("容量短读")
+            : new(new(reader.Scope, null, null, false, false), true);
+        await provider.RunHuntStepAsync(bot.TickAsync, stop.Token);
+        Check(bot.State != HuntState.MaintenanceBlocked && !log.Entries.Any(e => e.EventName == "game.ui_reload.requested"),
+            "容量短读不能阻塞已确认无需维修的角色或触发重载");
         clock.Advance(2500);
-        noDurability = true;
+        reader.CheckSupplies = parts => new(new(reader.Scope, null, null, null, null), false);
         await provider.RunHuntStepAsync(bot.TickAsync, stop.Token);
         Check(bot.State == HuntState.MaintenanceBlocked && input.Keys.Count == 0,
             "本轮无法核实装备耐久时，上轮的完好状态不能放行主动打怪。");

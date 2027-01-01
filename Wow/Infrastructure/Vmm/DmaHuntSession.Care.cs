@@ -24,7 +24,7 @@ internal sealed partial class DmaHuntSession
         (string Key, BagItem Item)? openedBags = null;
         try
         {
-            var inventory = await snapshots.ReadInventoryInSessionAsync(expected.Session, scan).ConfigureAwait(false);
+            var inventory = await snapshots.ReadUsableItemsAsync(expected.Session, rule.Action.ActionId, scan).ConfigureAwait(false);
             if (inventory is null) return false;
             var items = inventory.Items.Where(item => item.EntryId == rule.Action.ActionId &&
                 item.Quantity > 0 && item.Name is { Length: > 0 }).ToArray();

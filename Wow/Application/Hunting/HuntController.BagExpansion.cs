@@ -8,7 +8,6 @@ internal sealed partial class HuntController
     private static readonly TimeSpan BagExpansionRetryWindow = TimeSpan.FromSeconds(2);
     private static readonly TimeSpan BagExpansionRetryInterval = TimeSpan.FromMilliseconds(250);
     private bool _bagExpansionPending;
-    private bool _initialBagCheck;
     private DateTimeOffset? _bagExpansionLootDeadline;
     private DateTimeOffset? _bagExpansionDeadline;
     private DateTimeOffset _nextBagExpansionCheck;
@@ -16,7 +15,6 @@ internal sealed partial class HuntController
     private void ResetBagExpansion()
     {
         _bagExpansionPending = false;
-        _initialBagCheck = false;
         _bagExpansionDeadline = null;
         _nextBagExpansionCheck = default;
     }
@@ -42,25 +40,16 @@ internal sealed partial class HuntController
 
         var started = _clock.GetUtcNow();
         if (started < _nextBagExpansionCheck) return true;
-        if (_initialBagCheck) reportActivity?.Invoke("检查背包");
         var result = await bagExpansion.TryExpandBagsAsync(world, token).ConfigureAwait(false);
         if (result == BagExpansionResult.Sent)
         {
-            _initialBagCheck = false;
             _bagExpansionDeadline = null;
             return true;
         }
         if (result == BagExpansionResult.Deferred)
         {
             var now = _clock.GetUtcNow();
-            // Count the scan itself during startup. A timed-out scan must not start
-            // another full scan or continue targeting with the pre-scan world.
-            _bagExpansionDeadline ??= (_initialBagCheck ? started : now) + BagExpansionRetryWindow;
-            if (_initialBagCheck && now >= _bagExpansionDeadline)
-            {
-                ResetBagExpansion();
-                return true;
-            }
+            _bagExpansionDeadline ??= started + BagExpansionRetryWindow;
             if (now < _bagExpansionDeadline)
             {
                 _nextBagExpansionCheck = now + BagExpansionRetryInterval;

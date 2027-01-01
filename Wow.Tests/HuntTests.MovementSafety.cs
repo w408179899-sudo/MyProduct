@@ -349,6 +349,28 @@ internal static partial class HuntTests
         finally { release.Set(); await scan; }
     }
 
+    internal static async Task KeepRightOnRetargetAsync()
+    {
+        using var stop = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        var world = FrameWorld() with { OnTaxi = false, PlayerInCombat = true };
+        var reader = new FakeReader
+        {
+            World = world,
+            PoseRead = () => new(new(Scope, new(Position(Start), new(0, 10, DateTimeOffset.UtcNow), false)), true)
+        };
+        var input = new RecordingInput();
+        using var provider = new WowSkillSnapshotProvider(reader, NoOpAppLogger.Instance);
+        var game = new DmaHuntSession(provider, input, input, keepRightMouseDown: true);
+        var frame = await game.ReadWorldAsync(stop.Token);
+        var target = new HuntRoutePoint(20, 0, 0);
+        Task<bool> Continue(HuntWorld _, CancellationToken ct) => Task.FromResult(true);
+        Check(await game.FaceAsync(frame, target, Continue, stop.Token) == HuntMove.Arrived, "开始持有右键");
+        Check(await game.FaceAsync(frame, target, (_, _) => Task.FromResult(false), stop.Token) == HuntMove.Interrupted,
+            "换目标时结束旧转向");
+        Check(await game.FaceAsync(frame, target, Continue, stop.Token) == HuntMove.Arrived &&
+            input.CameraButtons.SequenceEqual(["down"]), "换目标时应持续按住右键，实际 " + string.Join(",", input.CameraButtons));
+    }
+
     internal static async Task InterruptDragAsync()
     {
         await InterruptBeforeFirstDragAsync();
@@ -424,7 +446,7 @@ internal static partial class HuntTests
 
     internal static async Task MovementPlayersAndSessionAsync()
     {
-        foreach (var change in new[]{false, true})
+        foreach (var (change, escape) in new[] { (true, true), (false, false), (true, false) })
         {
             using var stop = new CancellationTokenSource(TimeSpan.FromSeconds(6));
             using var release = new ManualResetEventSlim();
@@ -456,9 +478,18 @@ internal static partial class HuntTests
             await session.ReadWorldAsync(stop.Token);
             var route = new CoordinateRoute(Scope.Map,Start,[new(50,0,0)],50).ToWalkRequest();
             var exit = 0;
-            var walk = session.MoveAsync(world, route, (_,_) => Task.FromResult(Volatile.Read(ref exit) == 0),stop.Token);
+            var walk = session.MoveAsync(world, route with { EscapeTurn = escape },
+                (_,_) => Task.FromResult(Volatile.Read(ref exit) == 0),stop.Token);
             try
             {
+                if (escape)
+                {
+                    await Task.WhenAny(started.Task, Task.Delay(950, stop.Token));
+                    Volatile.Write(ref changed, 1);
+                    Check(await walk.WaitAsync(TimeSpan.FromMilliseconds(900), stop.Token) == HuntMove.Interrupted &&
+                        input.ForwardUps == 1 && scans == 1, "撤离不启动额外玩家扫描，换角仍立即松键");
+                    continue;
+                }
                 if (await Task.WhenAny(started.Task, walk).WaitAsync(stop.Token) == walk)
                     throw new InvalidOperationException($"扫描开始前已退出 result={await walk} scans={scans} forward={input.ForwardUps}");
                 if (change) Volatile.Write(ref changed,1);

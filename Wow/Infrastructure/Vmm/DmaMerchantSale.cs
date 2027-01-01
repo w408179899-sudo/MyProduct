@@ -62,7 +62,7 @@ internal sealed partial class DmaMerchantSale(DmaGameSnapshotReader reader, Devi
                 var window = await snapshots.ReadMerchantAsync(exclusive, readSlots: false).ConfigureAwait(false);
                 if (window.BlockingPopup || window.Held != MerchantCursorItem.Empty)
                     throw new InvalidOperationException("请先处理游戏弹窗或放下鼠标携带的物品。");
-                if (settings.FixedCity == "Ironforge")
+                if (account.Automation.HunterEnabled && settings.FixedCity == "Ironforge")
                 {
                     var weapon = await snapshots.ReadRangedWeaponAsync(exclusive).ConfigureAwait(false);
                     if (weapon.Session != window.Session) throw new InvalidOperationException("整备期间角色或地图已变化。");

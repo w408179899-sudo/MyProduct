@@ -8,9 +8,13 @@ namespace Wow.Application.Paths;
 
 internal sealed class CameraFeedbackTimeoutException() : TimeoutException("没有取得新的稳定镜头读数。");
 
+// The caller ended the current movement normally and may reuse the held button.
+internal sealed class RouteGuardStoppedException : Exception;
+
 internal sealed class RouteCameraInputState
 {
     internal bool UseMiddleMouse { get; init; }
+    internal bool AlwaysHoldRight { get; init; }
     internal bool KeepRightDown { get; set; }
     internal bool RightDown { get; set; }
 
@@ -91,7 +95,7 @@ internal sealed partial class RouteFollower
                 releaseRight = true;
                 continue;
             }
-            catch
+            catch (Exception error) when (error is not RouteGuardStoppedException)
             {
                 releaseRight = true;
                 throw;

@@ -519,7 +519,7 @@ internal sealed partial class RouteFollower(
                                 else if (Math.Abs(pendingX) > 8 &&
                                     (pose.Camera.CapturedAt - movingBaseline.CapturedAt).TotalMilliseconds >= 80)
                                 {
-                                    await ResetWalkTurnAsync("moving_no_response", 1).ConfigureAwait(false);
+                                    await ResetWalkTurnAsync("moving_no_response", 1, preserveHold: _cameraInput.AlwaysHoldRight).ConfigureAwait(false);
                                     continue;
                                 }
                             }
@@ -713,7 +713,7 @@ internal sealed partial class RouteFollower(
                     return true;
                 }
 
-                async Task ResetWalkTurnAsync(string reason, int limit)
+                async Task ResetWalkTurnAsync(string reason, int limit, bool preserveHold = false)
                 {
                     recoveryFailed = true;
                     if (++turnResets > limit) throw new RouteHazardException();
@@ -726,7 +726,13 @@ internal sealed partial class RouteFollower(
                     crossedDuringAdjustment = false;
                     movingBaseline = null;
                     turnBatches = 0;
-                    await RecoverRightMouseAsync(reason, token).ConfigureAwait(false);
+                    if (preserveHold && _cameraInput.RightDown)
+                    {
+                        // A late steering update can arrive after braking. Recheck before dragging again.
+                        await DelayMs(80, token).ConfigureAwait(false);
+                        await CheckSafetyAsync(token).ConfigureAwait(false);
+                    }
+                    else await RecoverRightMouseAsync(reason, token).ConfigureAwait(false);
                     pose = await ReadTurnStartAsync(map, token).ConfigureAwait(false);
                     recoveryFailed = false;
                     lastAdvance += _clock.GetTimestamp() - started;
@@ -835,7 +841,8 @@ internal sealed partial class RouteFollower(
             try
             {
                 await ReleaseAsync(refreshRoute is null && groundSteering is null ? null : "route_exit",
-                    forceRightUp: failure is CameraFeedbackTimeoutException or CameraMoveFailedException || recoveryFailed).ConfigureAwait(false);
+                    forceRightUp: failure is CameraFeedbackTimeoutException or CameraMoveFailedException ||
+                        recoveryFailed && failure is not RouteGuardStoppedException).ConfigureAwait(false);
             }
             catch (Exception releaseError) when (failure is not null)
             {

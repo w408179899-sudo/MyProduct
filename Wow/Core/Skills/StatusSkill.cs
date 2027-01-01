@@ -35,8 +35,11 @@ internal interface ICityBuffSession
     Task<CityBuffState?> ReadCityBuffsAsync(CancellationToken token);
 }
 
+internal sealed record StatusAuraFeedback(SkillGameSession Session, HuntLife Life, ImmutableHashSet<uint> Auras);
+
 internal interface IStatusSkillSession
 {
+    Task<StatusAuraFeedback?> ReadStatusFeedbackAsync(CancellationToken token);
     Task<StatusSkillFrame?> ReadStatusAsync(CancellationToken token);
     Task<bool> TryStatusSkillAsync(StatusSkillFrame expected, StatusSkill skill, StatusSkillAction action, CancellationToken token);
 }

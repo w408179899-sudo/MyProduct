@@ -265,7 +265,7 @@ internal static partial class HuntTests
         {
             var code = File.ReadAllText(path);
             Check(!new[] { "IWowCarriedArrowObservationSource", "ObserveRangedWeapon(", "ObserveCarriedArrows(",
-                "ReadRangedWeapon(", "ReadCarriedArrows(", "WowSkillUnits", "WowSkillReader", "SkillObservation<" }
+                "ReadRangedWeapon(", "ReadCarriedArrows(", "ReadCombatAmmo(", "ObserveCombatAmmo(", "WowSkillUnits", "WowSkillReader", "SkillObservation<" }
                 .Any(value => code.Contains(value, StringComparison.Ordinal)), $"{path} 必须通过 Provider 获取远程装备与箭量。");
         }
     }

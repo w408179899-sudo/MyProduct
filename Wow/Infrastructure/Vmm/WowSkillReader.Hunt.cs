@@ -15,6 +15,12 @@ internal interface IWowPositionObservationSource
 internal interface IWowHuntObservationSource : IWowPositionObservationSource
 {
     SkillObservation<HuntWorld> ObserveHuntWorld(SkillGameSession session, CancellationToken token);
+    SkillObservation<HuntWorld> ObserveServiceWorld(SkillGameSession session, CancellationToken token) =>
+        ObserveHuntWorld(session, token);
+    SkillObservation<HuntCorpseApproach> ObserveCorpseApproach(SkillGameSession session, Guid id, CancellationToken token) =>
+        throw new NotSupportedException();
+    SkillObservation<HuntEngagement> ObserveEngagement(SkillGameSession session, Guid id, CancellationToken token) =>
+        throw new NotSupportedException();
     SkillObservation<HuntLoot> ObserveHuntLoot(SkillGameSession session, Guid id, CancellationToken token);
     SkillObservation<HuntMonsters> ObserveCandidate(SkillGameSession session, Guid id, CancellationToken token) =>
         ObserveHuntMonsters(session, token);
@@ -36,6 +42,7 @@ internal sealed partial class WowSkillReader
 {
     private WowHuntLayout? _hunt;
     private SkillGameSession? _huntSession;
+    private WowCorpseLayout? _corpse;
     private WowLootLayout? _loot;
     private WowUnitLevelLayout? _huntLevels;
     private WowPetCombatLayout? _petCombat;
@@ -46,6 +53,11 @@ internal sealed partial class WowSkillReader
         MonsterObservation(session, _candidateMonsters.Prepare(token, false, null, id, _huntMonsters)());
 
     private WowMonsterProbe.Capture _huntMonsters = new(vmm, hunting: true, freeHunt);
+
+    // Service movement still needs defense, taxi and session checks, but never selects a target by level.
+    public SkillObservation<HuntWorld> ObserveServiceWorld(SkillGameSession session, CancellationToken token) =>
+        _units.ReadHunt(session, HuntLayout(session), contest, token, petCombat: PetCombat(),
+            readTargetLevel: false, taxi: TaxiLayout(), readPlayerCombat: ReadPlayerCombat);
 
     public SkillObservation<HuntWorld> ObserveHuntWorld(SkillGameSession session, CancellationToken token)
     {
@@ -63,12 +75,27 @@ internal sealed partial class WowSkillReader
         return observation with { Complete = complete };
     }
 
+    public SkillObservation<HuntEngagement> ObserveEngagement(SkillGameSession session, Guid id, CancellationToken token) =>
+        _units.ReadEngagement(session, id, HuntLayout(session), token);
+
+    public SkillObservation<HuntCorpseApproach> ObserveCorpseApproach(SkillGameSession session, Guid id, CancellationToken token)
+    {
+        var hunt = HuntLayout(session);
+        return _units.ReadCorpseApproach(session, id, hunt, CorpseLayout(hunt), token);
+    }
+
     public SkillObservation<HuntLoot> ObserveHuntLoot(SkillGameSession session, Guid id, CancellationToken token)
     {
         var hunt = HuntLayout(session);
-        _loot ??= WowLootLayout.Resolve(_memory.Relative);
-        Require(_loot.DynamicFlags == hunt.DynamicFlagsOffset, "尸体动态标志布局不一致。");
+        _loot ??= WowLootLayout.Resolve(_memory.Relative, CorpseLayout(hunt), SoftInteract);
         return _units.ReadLoot(session, id, hunt, _loot, token);
+    }
+
+    private WowCorpseLayout CorpseLayout(WowHuntLayout hunt)
+    {
+        _corpse ??= WowCorpseLayout.Resolve(_memory.Relative);
+        Require(_corpse.DynamicFlags == hunt.DynamicFlagsOffset, "尸体动态标志布局不一致。");
+        return _corpse;
     }
 
     public SkillObservation<HuntRecoveryUi> ObserveRecoveryUi(SkillGameSession session, CancellationToken token) =>
@@ -81,6 +108,7 @@ internal sealed partial class WowSkillReader
         _huntLevels = null;
         _petCombat = null;
         _huntSession = session;
+        _corpse = null;
         _loot = null;
         _softInteract = null;
         return _hunt;

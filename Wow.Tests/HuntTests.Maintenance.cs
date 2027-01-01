@@ -275,7 +275,7 @@ internal static partial class HuntTests
 
     internal static async Task IronforgeMerchantAsync()
     {
-        foreach (var gun in new[] { true, false })
+        foreach (var (hunter, gun) in new[] { (true, true), (true, false), (false, true) })
         {
             var city = gun ? IronforgeMaintenance.GunRoute : IronforgeMaintenance.BowRoute;
             var game = MaintenanceGame();
@@ -287,11 +287,11 @@ internal static partial class HuntTests
             var clock = new Clock();
             var service = new MaintenanceFake(game)
             {
-                GunEquipped = gun, Supplies = Supplies(0, 2000) with { Session = game.World.Session },
+                RejectAmmo = !hunter, GunEquipped = gun, Supplies = Supplies(0, 2000) with { Session = game.World.Session },
                 ExpectedStand = city.Merchant.Position!.Value
             };
             game.Monsters = new(game.World.Session, []);
-            var config = Settings with { Maintenance = new() { FixedCity = "Ironforge" } };
+            var config = Settings with { HunterEnabled = hunter, Maintenance = new() { FixedCity = "Ironforge" } };
             var bot = new HuntController(config, game, new InMemoryAppLogger(), [], [], clock, new FakeHuntNavigation(), service);
             await TickUntilAsync(bot, clock, () => service.Events.Contains($"open:{city.Merchant.EntryId}"));
             Check(game.World.Position.Point == city.Merchant.Position, "铁炉堡按当前远程装备到达对应楼层。");
@@ -2783,8 +2783,15 @@ internal static partial class HuntTests
         }
 
         internal bool SupplyTimeout;
-        public Task<bool> NeedsEquipmentRepairAsync(HuntWorld expected, CancellationToken token) =>
-            Task.FromResult(Supplies.NeedsRepair);
+        public Task<bool?> TryHasFreeSlotAsync(SkillGameSession session, CancellationToken token) =>
+            Task.FromResult<bool?>(Supplies.Session == session && !SupplyTimeout ? Supplies.FreeBagSlots > 0 : null);
+        internal int RepairReads;
+        public Task<bool> NeedsEquipmentRepairAsync(HuntWorld expected, CancellationToken token)
+        {
+            RepairReads++;
+            if (SupplyTimeout) throw new HuntSnapshotTimeoutException("inventory.durability", Guid.Empty);
+            return Task.FromResult(Supplies.NeedsRepair);
+        }
         internal bool QuiverTimeout;
         internal int FullSupplyReads;
         public Task<HuntMaintenanceCheck> ReadMaintenanceCheckAsync(CancellationToken token) => SupplyTimeout
@@ -2808,8 +2815,11 @@ internal static partial class HuntTests
             HearthCalls++;
             return Task.FromResult(HearthResult);
         }
-        public Task<CarriedArrowStock> ReadCombatArrowsAsync(CancellationToken token) =>
-            GunEquipped ? throw new InvalidOperationException("持枪不应查战斗箭量。") : ReadCarriedArrowsAsync(token);
+        public async Task<CombatAmmoState> ReadCombatAmmoAsync(CancellationToken token)
+        {
+            var weapon = await ReadRangedWeaponAsync(token);
+            return new(weapon, weapon.IsGun ? null : (await ReadCarriedArrowsAsync(token)).HasArrows);
+        }
         internal bool RejectAmmo;
         public Task<EquippedRangedWeapon> ReadRangedWeaponAsync(CancellationToken token) =>
             RejectAmmo ? throw new InvalidOperationException("当前动作无需读取远程武器。") :

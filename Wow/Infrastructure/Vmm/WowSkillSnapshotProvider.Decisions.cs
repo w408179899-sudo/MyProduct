@@ -39,12 +39,12 @@ internal sealed record CombatActionReadings(uint Tick, ImmutableArray<SkillCoold
 
 internal sealed record SkillNamesSnapshot(ImmutableDictionary<uint, string> Names);
 
-internal sealed record CareBindingReadings(byte Requirements, byte Resources, string? Key, bool Verified);
+internal sealed record CareBindingReadings(byte Requirements, byte? Resources, string? Key, bool Verified);
 
 internal sealed record CareActionReadings(uint Tick, ImmutableArray<SkillCooldown> Cooldowns, bool Special,
     IReadOnlyList<CareAction> Actions, ImmutableDictionary<CareAction, ImmutableArray<CareBindingReadings>> Bindings);
 
-internal sealed record StatusBindingReadings(string Key, byte Requirements, byte Resources);
+internal sealed record StatusBindingReadings(string Key, byte Requirements, byte? Resources);
 
 internal sealed record StatusActionReadings(uint Tick, ImmutableArray<SkillCooldown> Cooldowns, bool InCombat, IReadOnlyList<StatusSkill> Skills,
     ImmutableDictionary<uint, string> Names, ImmutableDictionary<uint, StatusBindingReadings> Bindings)
@@ -431,7 +431,7 @@ internal sealed partial class WowSkillSnapshotProvider
                 if (inspect) healthSkills[action] = key == null ? SkillReadiness.NotReady : SkillReadiness.Ready;
                 if (action.IsMendPetSkill)
                     mendPet.Add(action, key is not null ? SkillReadiness.Ready : slots.IsEmpty ? SkillReadiness.ActionMissing :
-                        slots.Any(slot => slot.Resources != 0) ? SkillReadiness.InsufficientResources :
+                        slots.Any(slot => slot.Resources is > 0) ? SkillReadiness.InsufficientResources :
                         slots.All(slot => slot.Requirements == 0) ? SkillReadiness.ActionRequirements : SkillReadiness.NoBinding);
             }
         }

@@ -460,6 +460,36 @@ internal static class RouteExecutionTests
             "反馈已转过目标，后半段应反向修正，不能照原计划继续转");
     }
 
+    internal static async Task HeldSteeringRetryAsync()
+    {
+        await HeldSteeringRetryAsync(false);
+        await HeldSteeringRetryAsync(true);
+    }
+
+    private static async Task HeldSteeringRetryAsync(bool stalled)
+    {
+        using var limit = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        var input = new SimulatedInput(90, 10) { CameraNeedsRecovery = true };
+        var camera = new RouteCameraInputState { KeepRightDown = true, AlwaysHoldRight = true };
+        var timestamp = DateTimeOffset.UtcNow;
+        var follower = new RouteFollower(_ =>
+        {
+            if (input.Starts > 0) input.DriftYaw((input.Walking ? 80 : 90) - input.Yaw);
+            var pose = Pose(!stalled && input.Starts >= 2 ? Points[1] : Points[0], input);
+            timestamp = timestamp.AddMilliseconds(100);
+            return Task.FromResult(pose with { Camera = pose.Camera with { CapturedAt = timestamp } });
+        }, input, cameraInput: camera, dragOptions: RouteDragOptions.ForCamera(new() { PrecisionTurning = true }));
+        Task Walk() => follower.ExecuteAsync(new(new() { Points = [Points[1]], MapId = 1, Loop = false }, 1, FromStart: true)
+        {
+            SmoothPursuit = true, ChaseStartAngle = () => 15, CombatYawTolerance = 3
+        }, limit.Token);
+        if (stalled) await ThrowsAsync<RouteHazardException>(Walk);
+        else await Walk();
+        Check(input.Moves.Count > 0 && input.Starts == 2 && !input.Walking && input.Right == !stalled &&
+            input.Events.Count(e => e == "right-down") == 1 && input.CursorMoves.Count == 0,
+            "行进微调反馈延迟时应停步重读并保留右键 " + string.Join(",", input.Events));
+    }
+
     internal static async Task PauseForCameraAsync(bool interrupt)
     {
         var options = RouteDragOptions.ForCamera(new() { PrecisionTurning = true }) with { PathPollMs = 5 };

@@ -31,7 +31,8 @@ internal sealed partial class DmaHuntSession
         EquipmentSubmission? sent = null;
         try
         {
-            var publication = await snapshots.TryScanEquipmentAsync(world.Session, scanToken).ConfigureAwait(false);
+            var publication = await snapshots.TryScanEquipmentAsync(world.Session, scanToken,
+                confirming: _equipmentRequests.Count != 0).ConfigureAwait(false);
             if (publication?.Value is not { CanEquip: true, Level: int level } inventory || inventory.Session != world.Session)
                 return false;
             foreach (var submission in _equipmentRequests.Values)

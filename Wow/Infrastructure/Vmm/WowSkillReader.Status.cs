@@ -8,6 +8,7 @@ namespace Wow.Infrastructure.Vmm;
 
 internal interface IWowStatusObservationSource
 {
+    SkillObservation<StatusAuraFeedback> ObserveStatusFeedback(SkillGameSession session, CancellationToken token);
     SkillObservation<StatusSkillFrame> ObserveStatus(SkillGameSession session, CancellationToken token);
 }
 
@@ -28,6 +29,18 @@ internal interface IWowCityBuffSource
 
 internal sealed partial class WowSkillUnits
 {
+    internal StatusAuraFeedback ReadStatusFeedback(SkillGameSession session, WowHuntLayout hunt, CancellationToken token)
+    {
+        var manager = Pointer(memory.Relative(memory.Layout.World.ObjectManagerRva, 8));
+        var player = Resolve(ref _player, manager, 0x60, session.Player, token);
+        var life = Life(player, hunt);
+        ImmutableHashSet<uint> auras = life == HuntLife.Alive
+            ? ReadCareAuras(player.Object, ReadUInt32LittleEndian(memory.Relative(memory.Layout.GameClock, 4)), true) : [];
+        Require(Valid(player) && Pointer(memory.Relative(memory.Layout.World.ObjectManagerRva, 8)) == manager,
+            "状态技能确认期间角色已变化。");
+        return new(session, life, auras);
+    }
+
     internal CityBuffState ReadCityBuffs(SkillGameSession session, WowHuntLayout hunt, WowPetCombatLayout combat, CancellationToken token)
     {
         var manager = Pointer(memory.Relative(memory.Layout.World.ObjectManagerRva, 8));
@@ -35,7 +48,7 @@ internal sealed partial class WowSkillUnits
         var life = Life(player, hunt);
         var inCombat = life == HuntLife.Alive &&
             ((ReadUInt32LittleEndian(memory.Read(player.Object + combat.CombatFlagsOffset, 4)) & combat.InCombatMask) != 0 ||
-                ReadLocalPets(session, manager, combat, token, out _, readTarget: false).Any(pet => pet.InCombat));
+                HasPetInCombat(session, manager, combat, token));
         var auras = life == HuntLife.Alive && !inCombat
             ? ReadCareAuras(player.Object, ReadUInt32LittleEndian(memory.Relative(memory.Layout.GameClock, 4)), true) : null;
         Require(Valid(player) && Pointer(memory.Relative(memory.Layout.World.ObjectManagerRva, 8)) == manager,
@@ -58,6 +71,13 @@ internal sealed partial class WowSkillReader : IWowCityBuffSource
     private WowSkillMemory? _statusMemory;
     private WowSkillUnits? _statusUnits;
     private WowActionBindings? _statusBindings;
+
+    public SkillObservation<StatusAuraFeedback> ObserveStatusFeedback(SkillGameSession session, CancellationToken token)
+    {
+        var memory = _statusMemory ??= new(session.Module, _memory.Layout, ReadUncached);
+        var units = _statusUnits ??= new(memory);
+        return new(units.ReadStatusFeedback(session, HuntLayout(session), token), true);
+    }
 
     public SkillObservation<StatusSkillFrame> ObserveStatus(SkillGameSession session, CancellationToken token)
     {
@@ -87,7 +107,7 @@ internal sealed partial class WowSkillReader : IWowCityBuffSource
         if (page.Special) return null;
         var layout = memory.Layout;
         var input = _statusBindings ??= new(memory);
-        var actions = memory.Relative(layout.ActionSlots, ActionBytes);
+        var actions = ReadStartupSlots(page.Page, (offset, size) => memory.Relative(layout.ActionSlots + (uint)offset, size));
         var placed = WowActionBindings.PlayerButtonSlots(page.Page).Select(slot =>
             (Slot: slot, Action: DecodeAction(ReadUInt64LittleEndian(actions.AsSpan((slot - 1) * 8)))))
             .Where(row => row.Action is (SkillBarActionKind.Spell, > 0)).ToLookup(row => row.Action.Id, row => row.Slot);
@@ -97,7 +117,7 @@ internal sealed partial class WowSkillReader : IWowCityBuffSource
             !bindingIssues.Any(issue => issue.SpellId == skill.SpellId)).ToArray();
         var names = ImmutableDictionary<uint, string>.Empty;
         Exception? namesIssue = null;
-        if (missing.Length != 0)
+        if (missing.Length != 0 && placed.Count != 0)
         {
             try { names = _book.ObserveNames(placed.Select(group => group.Key).Concat(missing.Select(skill => skill.SpellId)), token); }
             catch (Exception error) when (IsReadIssue(error)) { namesIssue = error; }
@@ -110,7 +130,7 @@ internal sealed partial class WowSkillReader : IWowCityBuffSource
         }
         var cooldowns = keys.Values.Any(binding => binding is { Requirements: not 0, Resources: 0 })
             ? ReadCooldowns(token, memory) : [];
-        Require(ReadPage(memory) == page && memory.Relative(layout.ActionSlots, ActionBytes).AsSpan().SequenceEqual(actions),
+        Require(ReadPage(memory) == page && ReadStartupSlots(page.Page, (offset, size) => memory.Relative(layout.ActionSlots + (uint)offset, size)).AsSpan().SequenceEqual(actions),
             "状态技能的动作页或快捷栏在采集期间变化。");
         return new(now, cooldowns, inCombat, skills, names, keys.Where(pair => pair.Value is not null)
             .ToImmutableDictionary(pair => pair.Key, pair => pair.Value!))
@@ -132,8 +152,9 @@ internal sealed partial class WowSkillReader : IWowCityBuffSource
                 if (!observed.IsEmpty)
                 {
                     var entry = (uint)(slot - 1);
-                    return keys[id] = new(observed[0], memory.Relative(layout.ActionRequirements + entry, 1)[0],
-                        memory.Relative(layout.ActionResources + entry, 1)[0]);
+                    var requirements = memory.Relative(layout.ActionRequirements + entry, 1)[0];
+                    return keys[id] = new(observed[0], requirements,
+                        requirements == 0 ? null : memory.Relative(layout.ActionResources + entry, 1)[0]);
                 }
                 if (!verified) firstIncomplete ??= (slot, operation, error);
             }

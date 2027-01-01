@@ -50,18 +50,18 @@ internal sealed partial class HuntController
     private async Task<bool> HunterHasNoArrowsAsync(HuntWorld frame, CancellationToken token)
     {
         if (_hunterRangedSpells is not { Count: > 0 } || maintenance is null) return false;
-        var weapon = await maintenance.ReadRangedWeaponAsync(token).ConfigureAwait(false);
-        if (weapon.Session != frame.Session) return false;
-        var stock = weapon.IsGun ? null : await maintenance.ReadCombatArrowsAsync(token).ConfigureAwait(false);
-        if (stock is not null && stock.Session != frame.Session) return false;
-        var outOfArrows = stock is { HasArrows: false };
+        var ammo = await maintenance.ReadCombatAmmoAsync(token).ConfigureAwait(false);
+        if (ammo.Session != frame.Session) return false;
+        var weapon = ammo.Weapon;
+        var outOfArrows = ammo.HasArrows == false;
         if (_lastLoggedAmmo != (weapon, outOfArrows))
         {
             _lastLoggedAmmo = (weapon, outOfArrows);
             logger.Info("hunt.hunter.ammo", new Dictionary<string, object?>
             {
                 ["weaponEntryId"] = weapon.EntryId, ["itemClass"] = weapon.ItemClass, ["subclass"] = weapon.Subclass,
-                ["isGun"] = weapon.IsGun, ["quiver"] = stock?.Quiver.Quantity, ["backpack"] = stock?.BackpackQuantity,
+                ["isGun"] = weapon.IsGun, ["hasArrows"] = ammo.HasArrows,
+                ["quiver"] = null, ["backpack"] = null, // Presence probes do not establish quantities.
                 ["outOfArrows"] = outOfArrows
             });
         }

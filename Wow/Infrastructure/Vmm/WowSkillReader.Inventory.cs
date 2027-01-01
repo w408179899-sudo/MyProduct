@@ -5,6 +5,25 @@ using Wow.Core.Skills;
 
 namespace Wow.Infrastructure.Vmm;
 
+internal interface IWowBagUseSource
+{
+    SkillObservation<BagInventory> ObserveUsableItems(SkillGameSession session, uint entry, Guid id, CancellationToken token);
+}
+
+internal sealed partial class WowSkillReader : IWowBagUseSource
+{
+    private WowInventoryLayout? _bagUseLayout;
+
+    public SkillObservation<BagInventory> ObserveUsableItems(SkillGameSession session, uint entry, Guid id, CancellationToken token)
+    {
+        var layout = NamedItemLayout();
+        var matches = _units.ReadUsableItems(session, layout,
+            entry, id, token);
+        return new(matches, matches.Items.All(item => !string.IsNullOrWhiteSpace(item.Name)));
+    }
+}
+
+internal sealed record BagRoom(SkillGameSession Session, bool HasFreeSlot);
 internal sealed record MaintenanceBagSpace(int Slots, int FreeSlots);
 
 [Flags]
@@ -34,17 +53,35 @@ internal sealed partial class WowSkillReader : IWowTransactionObservationSource
     }
 
     public SkillObservation<EquippedRangedWeapon> ObserveRangedWeapon(SkillGameSession session, CancellationToken token) =>
-        new(_units.ReadRangedWeapon(session, _inventoryLayout ??= WowInventoryLayout.Resolve(_memory.Relative), token), true);
+        new(_units.ReadRangedWeapon(session, ItemKindLayout(), token), true);
+
+    public SkillObservation<CombatAmmoState> ObserveCombatAmmo(SkillGameSession session, CancellationToken token) =>
+        new(_units.ReadCombatAmmo(session, ItemKindLayout(), token), true);
+
+    private WowInventoryLayout NamedItemLayout() =>
+        _inventoryLayout ?? (_bagUseLayout ??= WowInventoryLayout.Resolve(_memory.Relative, InventoryLayoutScope.NamedItems));
+
+    private WowInventoryLayout ItemKindLayout() =>
+        _inventoryLayout ?? _bagUseLayout ?? (_spaceLayout ??= WowInventoryLayout.Resolve(_memory.Relative, InventoryLayoutScope.ItemKinds));
 
     public SkillObservation<CarriedArrowStock> ObserveCarriedArrows(SkillGameSession session, CancellationToken token) =>
-        new(_units.ReadCarriedArrows(session, _inventoryLayout ??= WowInventoryLayout.Resolve(_memory.Relative), token), true);
+        new(_units.ReadCarriedArrows(session, ItemKindLayout(), token), true);
+
+    private WowInventoryLayout? _spaceLayout;
+    public SkillObservation<BagRoom> ObserveBagRoom(SkillGameSession session, CancellationToken token) =>
+        new(new(session, _units.HasFreeBagSlot(session, ItemKindLayout(), token)), true);
 
     private WowInventoryLayout? _inventoryLayout;
     private WowInventoryLayout? _durabilityLayout;
+    private WowInventoryLayout SlotLayout() =>
+        _inventoryLayout ?? _bagUseLayout ?? _spaceLayout ?? _units.CarriedSlotLayout();
+
+    private WowInventoryLayout RepairLayout() => _durabilityLayout ??=
+        SlotLayout() with { DurabilityOffset = EquippedDurabilityLayout().DurabilityOffset };
 
     public SkillObservation<BagInventory> ObserveAuctionInventory(SkillGameSession session, CancellationToken token)
     {
-        var items = _units.ReadAuctionInventory(session, _inventoryLayout ??= WowInventoryLayout.Resolve(_memory.Relative), token);
+        var items = _units.ReadAuctionInventory(session, NamedItemLayout(), token);
         return new(items, items.Items.All(item => item.Name is not null));
     }
 
@@ -62,16 +99,14 @@ internal sealed partial class WowSkillReader : IWowTransactionObservationSource
     }
 
     public SkillObservation<QuiverArrowStock> ObserveQuiverArrowStock(SkillGameSession session, CancellationToken token) =>
-        new(_units.ReadInventory(session, _inventoryLayout ??= WowInventoryLayout.Resolve(_memory.Relative),
+        new(_units.ReadInventory(session, ItemKindLayout(),
             arrowsOnly: true, token).Arrows, true);
 
     public SkillObservation<CarriedItemState> ObserveCarriedItem(SkillGameSession session, Guid id, CancellationToken token) =>
-        new(_units.ReadCarriedItemState(session, _inventoryLayout ??= WowInventoryLayout.Resolve(_memory.Relative), id, token), true);
+        new(_units.ReadCarriedItemState(session, SlotLayout(), id, token), true);
 
     public SkillObservation<RepairInventory> ObserveRepairResult(SkillGameSession session, IReadOnlySet<Guid> damaged,
-        CancellationToken token) => new(_units.ReadRepairResult(session,
-            _durabilityLayout ??= (_inventoryLayout ??= WowInventoryLayout.Resolve(_memory.Relative)).WithDurability(_memory.Relative),
-            damaged, token), true);
+        CancellationToken token) => new(_units.ReadRepairResult(session, RepairLayout(), damaged, token), true);
 
     public SkillObservation<MaintenanceSupplyFields> ObserveMaintenanceSupplies(SkillGameSession session, CancellationToken token) =>
         ObserveMaintenanceSupplies(session, SupplyParts.All, token);
@@ -79,7 +114,6 @@ internal sealed partial class WowSkillReader : IWowTransactionObservationSource
     public SkillObservation<MaintenanceSupplyFields> ObserveMaintenanceSupplies(SkillGameSession session, SupplyParts parts,
         CancellationToken token)
     {
-        var layout = _inventoryLayout ??= WowInventoryLayout.Resolve(_memory.Relative);
         MonsterSlotReadIssue? missingRow = null;
         string? partIssue = null;
         if (parts is not (SupplyParts.All or SupplyParts.Check)) return ReadParts(null);
@@ -98,9 +132,9 @@ internal sealed partial class WowSkillReader : IWowTransactionObservationSource
 
         SkillObservation<MaintenanceSupplyFields> ReadParts(string? issue)
         {
-            var bags = parts.HasFlag(SupplyParts.Bags) ? TryRead(() => _units.ReadMaintenanceBagSpace(session, layout, token)) : null;
-            var arrows = parts.HasFlag(SupplyParts.Arrows) ? TryRead(() => _units.ReadInventory(session, layout, arrowsOnly: true, token).Arrows) : null;
-            var repair = parts.HasFlag(SupplyParts.Durability) ? TryRead(() => _units.ReadEquippedDurability(session, DurabilityLayout(), token)) : null;
+            var bags = parts.HasFlag(SupplyParts.Bags) ? TryRead(() => _units.ReadMaintenanceBagSpace(session, ItemKindLayout(), token)) : null;
+            var arrows = parts.HasFlag(SupplyParts.Arrows) ? TryRead(() => _units.ReadInventory(session, ItemKindLayout(), arrowsOnly: true, token).Arrows) : null;
+            var repair = parts.HasFlag(SupplyParts.Durability) ? TryRead(() => _units.ReadEquippedDurability(session, EquippedDurabilityLayout(), token)) : null;
             if (bags is null && arrows is null && repair is null)
             {
                 if (missingRow is not null)
@@ -112,7 +146,8 @@ internal sealed partial class WowSkillReader : IWowTransactionObservationSource
                 { Issue = complete ? null : issue, SlotReadIssue = missingRow };
         }
 
-        WowInventoryLayout DurabilityLayout() => _durabilityLayout ??= layout.WithDurability(_memory.Relative);
+        WowInventoryLayout DurabilityLayout() =>
+            ItemKindLayout() with { DurabilityOffset = EquippedDurabilityLayout().DurabilityOffset };
 
         T? TryRead<T>(Func<T> read)
         {
@@ -160,7 +195,7 @@ internal sealed partial class WowSkillReader : IWowTransactionObservationSource
         var step = "inventory_layout";
         try
         {
-            var layout = readArrows ? _inventoryLayout ??= WowInventoryLayout.Resolve(_memory.Relative) : null;
+            var layout = readArrows ? ItemKindLayout() : null;
             step = "merchant_window";
             return new((_recoveryUi ??= new(_memory)).ReadMerchant(session, readSlots: false, token,
                 inventoryLayout: layout, readRepair: services.HasFlag(MerchantServices.Repair),
@@ -181,6 +216,5 @@ internal sealed partial class WowSkillReader : IWowTransactionObservationSource
     }
 
     public SkillObservation<RepairInventory> ObserveRepairInventory(SkillGameSession session, CancellationToken token) =>
-        new(_units.ReadRepairInventory(session, _durabilityLayout ??=
-            (_inventoryLayout ??= WowInventoryLayout.Resolve(_memory.Relative)).WithDurability(_memory.Relative), token), true);
+        new(_units.ReadRepairInventory(session, RepairLayout(), token), true);
 }

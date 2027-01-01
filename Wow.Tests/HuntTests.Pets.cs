@@ -1174,6 +1174,42 @@ internal static partial class HuntTests
             "角色复核短读时不能沿用旧快照发键。");
     }
 
+    internal static void RogueAuraReadCount()
+    {
+        var memory = new PetMemory(new(0x820D988, 0x1D88, 0x1DB8, 0x1E58, 0x80000));
+        memory.CheckRogueAuraReads();
+    }
+
+    internal static async Task EngagementWithoutLootAsync()
+    {
+        var memory = new PetMemory(new(0x820D988, 0x1D88, 0x1DB8, 0x1E58, 0x80000));
+        var reader = new FakeReader { EngagementRead = memory.ObserveEngagement, ApproachRead = memory.ObserveApproach, LootRead = memory.ObserveLoot };
+        var input = new RecordingInput();
+        using var provider = new WowSkillSnapshotProvider(reader, NoOpAppLogger.Instance);
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(2));
+        var game = new DmaHuntSession(provider, input, input);
+        memory.SetSelectedTarget(Guid.Empty);
+        memory.SetMonsterHealth(100);
+        var alive = await game.ReadEngagementAsync(Scope, memory.Monster, deadline.Token);
+        Check(alive is { TargetAlive: true, CorpsePosition: null } && alive.Selected == Guid.Empty, "丢锁后原目标仍存活。");
+        var missing = await game.ReadEngagementAsync(Scope, Guid.NewGuid(), deadline.Token);
+        Check(missing is { TargetAlive: false, CorpsePosition: null }, "目标不存在不应继承其他目标状态或确认死亡。");
+        memory.SetMonsterHealth(0);
+        memory.SetSelectedTarget(memory.Monster);
+        var beforeDead = memory.MonsterDeathReads;
+        var dead = await game.ReadEngagementAsync(Scope, memory.Monster, deadline.Token);
+        Check(dead is { TargetAlive: false, CorpsePosition: not null } && dead.Selected == memory.Monster,
+            "原目标死亡后重新发布尸体位置和当前选中目标。");
+        Check(beforeDead > 0 && memory.MonsterDeathReads == beforeDead, "零血量不再读取额外死亡标志，活目标保留核验。");
+        memory.SetDynamicFlags(0x04);
+        var approach = await game.ReadCorpseApproachAsync(Scope, memory.Monster, deadline.Token);
+        Check(approach is { Corpse.Lootable: true } && approach.Corpse.Position == dead!.CorpsePosition,
+            "靠近尸体时核对可拾取状态和坐标。");
+        Check(memory.LootUiReads == 0, "核实生死及接近尸体不能读软交互与拾取窗口。");
+        await game.ReadLootAsync(memory.Monster, deadline.Token);
+        Check(memory.LootUiReads > 0, "实际拾取时仍检查窗口。");
+    }
+
     internal static async Task LootUsesFixedFWithoutReadingBindingsAsync()
     {
         var memory = new PetMemory(new(0x820D988, 0x1D88, 0x1DB8, 0x1E58, 0x80000)) { ShortBindingTable = true };
@@ -1194,6 +1230,12 @@ internal static partial class HuntTests
         Check(memory.BindingTableReads == 0, "角色、尸体和发键复核均不查询交互键位表。");
     }
 
+    internal static void BusyCareReadScope()
+    {
+        var memory = new PetMemory(new(0x820D988, 0x1D88, 0x1DB8, 0x1E58, 0x80000));
+        memory.CheckBusyCare();
+    }
+
     internal static async Task FreshCombatReaderRespectsSharedCooldownAsync()
     {
         const uint arcane = 14283;
@@ -1204,6 +1246,9 @@ internal static partial class HuntTests
         var reader = memory.CombatReader(settings with { OpeningEnabled = false, Opening = [new(12345, "未启用")] });
         Check(reader.ObserveCombat(Scope, default).CombatActions?.Spells.Select(spell => spell.SpellId)
             .SequenceEqual([arcane, aimed]) == true, "关闭起手技能时不应采集其可用性。");
+        Check(memory.MiscHeaders == 1 && memory.MiscStorageReads == 1, "同帧多个技能只读取一份技能详情布局。");
+        Check(memory.SelectorReads == 3, "战斗帧共用起始锁定目标，保留单位和技能两次结束核验。");
+        Check(memory.FullTagReads == 0, "战斗目标只读取类型至动态标志区间。");
         var source = new FakeReader { CombatRead = () => reader.ObserveCombat(Scope, default) };
         var input = new RecordingInput();
         using var provider = new WowSkillSnapshotProvider(source, NoOpAppLogger.Instance, input);
@@ -1573,6 +1618,13 @@ internal static partial class HuntTests
         internal bool ShortPlayerCombat { get; set; }
         internal bool ShortChannelTiming { get; set; }
         internal bool ShortBindingTable { get; set; }
+        internal int MiscHeaders { get; private set; }
+        internal int MiscStorageReads { get; private set; }
+        internal int SelectorReads { get; private set; }
+        internal int FullTagReads { get; private set; }
+        internal int PetHealthReads { get; private set; }
+        internal int MonsterDeathReads { get; private set; }
+        internal int LootUiReads { get; private set; }
         internal int BindingTableReads { get; private set; }
         internal bool ShortHawkOwner { get; set; }
         internal int HawkOwnerReads { get; set; }
@@ -1709,6 +1761,41 @@ internal static partial class HuntTests
             }
         }, NoOpAppLogger.Instance, input);
 
+        private bool _rejectCareActions;
+        private bool _rejectClock;
+
+        internal void CheckBusyCare()
+        {
+            var reader = CombatReader(new() { Priority = [new(14283, "奥术射击"), new(20900, "瞄准射击")] });
+            Set("_huntSession", Scope);
+            Set("_hunt", Hunt);
+            Set("_petCombat", _petLayout);
+            SetPlayerChannel(42, 100, 200);
+            _rejectCareActions = true;
+            var busy = reader.ObserveCareInput(Scope, new(CareMethod.Skill, 14283, Key: "D1"), default);
+            Check(busy.Value.Casting && busy.CareActions is null && busy.RequiredCareActionCount == 0,
+                "引导期间不读取维护动作。");
+            _rejectClock = true;
+            var feedback = reader.ObserveCareFeedback(Scope, null, new() { Enabled = true, BelowMana = 0 }, default);
+            Check(feedback.Value.Player.Health is { Current: 100 }, "普通恢复反馈无需游戏时钟。");
+            SetPlayerChannel(0, 0, 0);
+            var rest = reader.ObserveCareForRules(Scope, [], new() { Enabled = true, BelowMana = 0 }, default);
+            Check(rest.Value.Player.Health is { Current: 100 } && !rest.Value.Casting,
+                "仅核实原地恢复条件不读游戏时钟。");
+            _rejectClock = false;
+            SetCombatTick(1234);
+            var aura = reader.ObserveCareFeedback(Scope, new(CareSubject.PlayerAura, CareTiming.Always,
+                new(CareMethod.Skill, 14283), AuraId: 14283), null, default);
+            Check(aura.Value.GameTick == 1234, "光环反馈保留实际游戏时钟。");
+            SetPlayerChannel(CareRule.MendPetSpellId, 1200, 2000);
+            var mend = reader.ObserveCareFeedback(Scope, new(CareSubject.PetHealth, CareTiming.Always,
+                new(CareMethod.Skill, CareRule.MendPetSpellId)), null, default);
+            Check(mend.Value.GameTick == 1234 && mend.Value.ChannelTiming == new CareChannelTiming(1200, 2000),
+                "治疗宠物反馈保留游戏时钟与核实后的引导时间。");
+            void Set(string name, object value) => typeof(WowSkillReader)
+                .GetField(name, BindingFlags.Instance | BindingFlags.NonPublic)!.SetValue(reader, value);
+        }
+
         internal WowSkillReader CombatReader(AccountSkillSettings settings)
         {
             var arcane = settings.Priority[0].SpellId;
@@ -1779,9 +1866,17 @@ internal static partial class HuntTests
             _units.ReadHunt(Scope, Hunt, contest, default, checkPetSummon ? Levels : null, _petLayout,
                 checkPetSummon, readTargetLevel: false, readPlayerCombat: readPlayerCombat);
 
+        internal SkillObservation<HuntEngagement> ObserveEngagement(Guid id, CancellationToken token) =>
+            _units.ReadEngagement(Scope, id, Hunt, token);
+
+        internal SkillObservation<HuntCorpseApproach> ObserveApproach(Guid id, CancellationToken token) =>
+            _units.ReadCorpseApproach(Scope, id, Hunt, TestLootLayout.Corpse, token);
+
+        private static readonly WowLootLayout TestLootLayout = new(0x400, 0x500, 0x510, 0x600, 0x610,
+            new(0x1E58, 0x1E60, 0x94, 0x04000000, 0x00020000, 0x40));
+
         internal SkillObservation<HuntLoot> ObserveLoot(Guid id, CancellationToken token) =>
-            _units.ReadLoot(Scope, id, Hunt, new(0x400, 0x500, 0x510, 0x600, 0x610, 0x1E58, 0x1E60, 0x94,
-                0x04000000, 0x00020000, 0x40), token);
+            _units.ReadLoot(Scope, id, Hunt, TestLootLayout, token);
 
         internal void SetPlayerLevel(int level) => WriteInt32LittleEndian(At(PlayerObject + Levels.BaseOffset, 4), level);
 
@@ -1936,6 +2031,35 @@ internal static partial class HuntTests
         }
         internal void SetDynamicFlags(byte flags) => At(MonsterObject + 0x94, 1)[0] = flags;
 
+        private int _selfAuraHeaders;
+        private int _enemyAuraHeaders;
+        private static readonly uint AuraCode = WowClientOffsets.Current.CodeSignatures.Single(s => s.Name == "Aura槽遍历").MatchRva;
+
+        internal SkillObservation<StatusAuraFeedback> ObserveStatusFeedback()
+        {
+            const ulong rows = 0x38000;
+            WriteUInt64LittleEndian(At(PlayerObject + 0x5F0, 8), rows);
+            WriteUInt32LittleEndian(At(PlayerObject + 0x5F8, 4), 1);
+            WriteUInt32LittleEndian(At(rows + 0xE8, 4), 13165);
+            return new(_units.ReadStatusFeedback(Scope, Hunt, default), true);
+        }
+
+        internal void CheckRogueAuraReads()
+        {
+            At(PlayerObject + 0x1E1D, 1)[0] = 4;
+            WriteInt32LittleEndian(At(ManaIndexTable + (3 * 30 + 4) * sizeof(int), 4), 1);
+            WriteInt32LittleEndian(At(PlayerObject + 0x20F4, 4), 5);
+            SetDynamicFlags(0);
+            SetMonsterHealth(100);
+            var sample = _units.Read(Scope, default, false, Hunt, rogueClock: 40, detailTick: 40, sampleEffects: true);
+            Check(sample.Rogue is not null && sample.Effects is { Player.Length: 0, Target.Length: 0 } &&
+                _selfAuraHeaders == 2 && _enemyAuraHeaders == 2, "采样帧自身与目标各读一次，表头各核对一次。");
+            var skipped = _units.Read(Scope, default, false, Hunt, rogueClock: 41, detailTick: 41, sampleEffects: true);
+            Check(skipped.Effects is null && _selfAuraHeaders == 4 && _enemyAuraHeaders == 2, "采样间隔内只读取自身增益。");
+            var verify = _units.Read(Scope, default, false, Hunt, rogueClock: 42, detailTick: 42, verifyEffects: true);
+            Check(verify.Effects is not null && _selfAuraHeaders == 6 && _enemyAuraHeaders == 4, "临发核实不受采样间隔限制。");
+        }
+
         internal void SetMana(int index, int current, int maximum)
         {
             WriteInt32LittleEndian(At(ManaIndexTable + 2 * 30 * sizeof(int), sizeof(int)), index);
@@ -1981,6 +2105,14 @@ internal static partial class HuntTests
         private bool _splitTable;
         private byte[] Capture(ulong address, int count)
         {
+            if (_rejectCareActions && address - Module is 0x1060 or 0x1070 or 0x1080 or 0x1010)
+                throw new InvalidOperationException("读条期间不应查动作页和冷却链。");
+            if (_rejectClock && address == Module + 0x1050)
+                throw new InvalidOperationException("普通恢复反馈不应读游戏时钟。");
+            if (address == Module + 0x1500) MiscHeaders++;
+            if (address == Module + 0x1B00) MiscStorageReads++;
+            if (address == Module + _layout.SelectedTarget) SelectorReads++;
+            if (address == MonsterObject && count == 0x98) FullTagReads++;
             if (_noSelection && address == Module + _layout.SelectedTarget)
                 throw new InvalidOperationException("死亡路径不需要当前选怪。");
             if (RejectUnusedSlots && address >= Module + 0x1100 && address < Module + 0x1500 &&
@@ -2003,11 +2135,17 @@ internal static partial class HuntTests
             if (ShortMonsterOwnership && address >= MonsterObject + 0x1D68 && address < MonsterObject + 0x1D98)
                 return [];
             var rva = checked((uint)(address - Module));
+            if (rva is 0x400 or 0x500 or 0x510 or 0x600 or 0x610) LootUiReads++;
             if (rva is >= 0x200 and < 0x380)
             {
                 BindingTableReads++;
                 if (ShortBindingTable) return [];
             }
+            if (address == PetObject + _layout.World.HealthOffset) PetHealthReads++;
+            if (address == MonsterObject + _layout.World.DeathFlagsOffset) MonsterDeathReads++;
+            if (address == PlayerObject + 0x5F0) _selfAuraHeaders++;
+            if (address == MonsterObject + 0x5F0) _enemyAuraHeaders++;
+            if (rva == AuraCode) return Convert.FromHexString("89542410565741544155415641574883EC28F781D002000000400000");
             if (ManaCode.TryGetValue(rva, out var code))
                 return InvalidManaSignature ? new byte[count] : code;
             if (rva == 0x82AE358)

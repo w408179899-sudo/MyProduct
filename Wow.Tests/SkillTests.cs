@@ -395,16 +395,235 @@ internal static class SkillTests
             melee.ApproachRange(9, 6) is > 7 and < 8);
     }
 
-    internal static void SpellNamesSurviveShortIndex()
-    {
-        const int module = 0x10000, table = module + 0x100, metadata = 0x11000, storage = 0x12000,
-            dense = 0x13000, index = 0x15000, sparse = 0x16FF0, unavailable = 0x17000, sparseRecord = 0x18000;
-        var layout = new WowSkillLayout(null!, Book: 0, ActionSlots: 0, MainPage: 0, PetSlots: 0, ActivePets: 0,
-            BonusPage: 0, PageFlags: 0, KeyByCommand: 0, CommandByKey: 0, SpellNames: table - module, SelectedTarget: 0,
+    private static WowSkillLayout TestSkillLayout(uint names) =>
+        new WowSkillLayout(null!, Book: 0, ActionSlots: 0, MainPage: 0, PetSlots: 0, ActivePets: 0,
+            BonusPage: 0, PageFlags: 0, KeyByCommand: 0, CommandByKey: 0, SpellNames: names, SelectedTarget: 0,
             History: 0, GameClock: 0, CastSpellOffset: 0, ChannelSpellOffset: 0, ActionRequirements: 0, ActionResources: 0,
             SpellMisc: 0, SpellRange: 0, MiscCache: 0, CacheDifficulty: 0, WorldDifficulty: 0,
             KeyCommandCount: 0, KeyCommandRows: 0, OverrideKeyCount: 0, OverrideKeyRows: 0, AlternateKeys: 0,
             AlternateKeyFlag1: 0, AlternateKeyFlag2: 0, AlternateKeyFlag3: 0);
+
+    internal static void RangeReadScope()
+    {
+        const int module = 0x10000, cache = 0x11000, bucket = 0x11100, node = 0x11200, miscRow = 0x11300;
+        const int misc = 0x12000, range = 0x13000, storage = 0x14000, columns = 0x15000;
+        const int index = 0x16000, row = 0x17000, palettes = 0x18000;
+        var layout = TestSkillLayout(0) with { SpellMisc = misc - module, SpellRange = range - module,
+            MiscCache = 0x100, CacheDifficulty = 0x110 };
+        var data = new byte[0x19000];
+        void U64(int address, ulong value) => WriteUInt64LittleEndian(data.AsSpan(address), value);
+        void U32(int address, uint value) => WriteUInt32LittleEndian(data.AsSpan(address), value);
+        U64(module + 0x100, cache);
+        U64(cache + 0x40, 1);
+        U64(cache + 0x48, bucket);
+        U64(bucket, node);
+        U32(node + 8, 14283);
+        U64(node + 16, miscRow);
+        U64(misc + 0x160, 0x12800);
+        U32(miscRow + 0x4C, 7);
+        U64(range + 0x160, storage);
+        U64(range + 0x10, columns);
+        U64(range + 0x40, palettes);
+        U64(storage + 8, row);
+        U32(storage + 0x38, 16);
+        U32(storage + 0x40, 7);
+        U32(storage + 0x44, 8);
+        U32(storage + 0x48, 2);
+        U64(storage + 0xB0, index);
+        U64(storage + 0xB8, 2);
+        U32(index + 4, 1 | 1 << 16);
+        data[row + 16 + 8] = 1 | 1 << 2 | 3 << 4;
+        for (var field = 2; field <= 4; field++)
+        {
+            var column = columns + field * 24;
+            U32(column + 8, field == 2 ? 1u : 4u);
+            U32(column + 12, (uint)(field - 2) * 2);
+            U32(column + 16, 2);
+        }
+        data[row + 8] = 2 | 1 << 2 | 3 << 4;
+        U64(palettes + 0x18, 0x18100);
+        U64(palettes + 0x20, 0x18200);
+        WriteSingleLittleEndian(data.AsSpan(0x18108), 5);
+        WriteSingleLittleEndian(data.AsSpan(0x18218), 35);
+        var failIndex = false;
+        var indexReads = new List<int>();
+        var metadataReads = 0;
+        var storageReads = 0;
+        var rowReads = 0;
+        var reader = new WowSkillRanges(new WowSkillMemory(module, layout, (address, size) =>
+        {
+            Check(address != miscRow + 0x48, "压缩技能详情字段不得读入下一行。");
+            if (address == index)
+            {
+                indexReads.Add(size);
+                if (failIndex) return [];
+            }
+            if (address == storage) storageReads++;
+            if (address is range or (columns + 56) or (palettes + 24)) metadataReads++;
+            if (address == row + 8)
+            {
+                Check(size <= 8, "射程字段不得越过当前记录尾部。");
+                rowReads++;
+            }
+            return data.AsSpan((int)address, size).ToArray();
+        }));
+        var sample = new WowSkillRanges.Sample(0);
+        Check(reader.Read(14283, sample) == new WowSpellRange(5, 35, 2), "射程压缩字段完整");
+        U32(node + 8, 20900);
+        Check(reader.Read(20900, sample) == new WowSpellRange(5, 35, 2), "同一采集内相同射程编号共享解码结果");
+        U32(node + 8, 14283);
+        Check(storageReads == 1 && rowReads == 1, "射程存储头和同一字节的三个字段各读一次");
+        U32(miscRow + 0x4C, 8);
+        U32(node + 8, 20901);
+        Check(reader.Read(20901, sample) == new WowSpellRange(5, 35, 1), "同帧不同射程编号分别解码。");
+        Check(indexReads.SequenceEqual([7]), "同帧射程索引页只读一次，跳过末项保留字节。");
+        Check(storageReads == 1 && metadataReads == 3, "不同射程编号也只读一次表头、存储头、列布局和调色板指针。");
+        var retry = new WowSkillRanges.Sample(0);
+        failIndex = true;
+        try
+        {
+            reader.Read(20901, retry);
+            throw new InvalidOperationException("新采集不能继承旧索引页。");
+        }
+        catch (InvalidDataException) { }
+        failIndex = false;
+        Check(reader.Read(20901, retry) == new WowSpellRange(5, 35, 1) && indexReads.Count == 3,
+            "射程索引短读不能缓存。");
+        U32(node + 8, 14283);
+        U32(miscRow + 0x4C, 7);
+        U32(columns + 2 * 24 + 8, 3);
+        U64(range + 0x28, 0x18300);
+        U64(0x18300 + 2 * 24, 0x18400);
+        data[0x18400 + 2 * 4] = 9;
+        U32(columns + 3 * 24 + 12, 7);
+        U32(columns + 4 * 24 + 12, 15);
+        U32(row + 8, 2 | 1 << 7 | 3 << 15);
+        Check(reader.Read(14283, new(0)) == new WowSpellRange(5, 35, 9), "调色板标记和跨字节距离字段");
+        U64(misc + 0x10, columns);
+        U64(0x12808, miscRow);
+        U32(0x12838, 0x48);
+        U32(0x12848, 1);
+        U32(columns + 5 * 24 + 8, 1);
+        U32(columns + 5 * 24 + 12, 32);
+        U32(columns + 5 * 24 + 16, 8);
+        try
+        {
+            reader.Read(14283, new(0));
+            throw new InvalidOperationException("跨记录技能详情字段必须拒绝。");
+        }
+        catch (InvalidDataException) { }
+        U32(0x12848, 0);
+        U32(columns + 4 * 24 + 12, 63);
+        try
+        {
+            reader.Read(14283, new(0));
+            throw new InvalidOperationException("跨记录射程字段必须拒绝。");
+        }
+        catch (InvalidDataException) { }
+        U32(columns + 4 * 24 + 12, 15);
+        U32(columns + 4 * 24 + 16, 0);
+        try { reader.Read(14283, new(0)); }
+        catch (InvalidDataException) { return; }
+        throw new InvalidOperationException("无效射程位宽必须拒绝。");
+    }
+
+    internal static void ActionPageScope()
+    {
+        const ulong module = 0x10000;
+        var layout = TestSkillLayout(0) with { MainPage = 0x10, BonusPage = 0x20, PageFlags = 0x30 };
+        var main = 2;
+        var bonusReads = 0;
+        var memory = new WowSkillMemory(module, layout, (address, size) =>
+        {
+            Check(size == 4, "手填消耗品只需要动作页状态");
+            if (address == module + layout.BonusPage) bonusReads++;
+            return BitConverter.GetBytes(address == module + layout.MainPage ? main : 0);
+        });
+        var reader = new WowSkillReader(null!);
+        typeof(WowSkillReader).GetField("_memory", System.Reflection.BindingFlags.Instance |
+            System.Reflection.BindingFlags.NonPublic)!.SetValue(reader, memory);
+        CareAction[] actions = [new(CareMethod.Potion, Key: "D1")];
+        reader.ReadCareActions(10, actions, true, default);
+        Check(bonusReads == 0, "普通非首页无需读取额外动作页。");
+        main = 0;
+        reader.ReadCareActions(11, actions, true, default);
+        Check(bonusReads == 2, "首页需要读取并核实额外动作页。");
+    }
+
+    internal static void CareResourceScope()
+    {
+        const ulong module = 0x10000;
+        var layout = TestSkillLayout(0) with { ActionSlots = 0x1000, ActionRequirements = 0x2000, ActionResources = 0x3000 };
+        var ordinary = new CareAction(CareMethod.Skill, 2061);
+        var mend = new CareAction(CareMethod.Skill, CareRule.MendPetSpellId);
+        var reads = new List<ulong>();
+        var memory = new WowSkillMemory(module, layout, (address, size) =>
+        {
+            var bytes = new byte[size];
+            if (address == module + layout.ActionSlots)
+            {
+                WriteUInt64LittleEndian(bytes, ordinary.ActionId);
+                if (size >= 16) WriteUInt64LittleEndian(bytes.AsSpan(8), mend.ActionId);
+            }
+            if (address == module + layout.ActionSlots + 8) WriteUInt64LittleEndian(bytes, mend.ActionId);
+            if (address >= module + layout.ActionResources)
+            {
+                reads.Add(address);
+                bytes[0] = 1;
+            }
+            return bytes;
+        });
+        var reader = new WowSkillReader(null!);
+        typeof(WowSkillReader).GetField("_memory", System.Reflection.BindingFlags.Instance |
+            System.Reflection.BindingFlags.NonPublic)!.SetValue(reader, memory);
+        foreach (var input in new[] { false, true })
+        {
+            reads.Clear();
+            var facts = reader.ReadCareActions(10, [ordinary, mend], input, default);
+            Check(reads.SequenceEqual([module + layout.ActionResources + 1]) &&
+                facts.Bindings[ordinary].Single() is { Requirements: 0, Resources: null } && facts.Bindings[mend].Single().Resources == 1,
+                "普通维护条件不满足时跳过资源，治疗宠物仍须区分资源不足。");
+        }
+    }
+
+    internal static void ActionCooldownReads()
+    {
+        const int module = 0x10000;
+        var layout = TestSkillLayout(0);
+        var cooldownReads = 0;
+        var cooldownMemory = new WowSkillMemory(module, layout, (address, length) =>
+        {
+            Check(address == module + 0x10 && length == 8, "只允许读取冷却链表头");
+            cooldownReads++;
+            return new byte[8];
+        });
+        WowSkillReader.ReadBarCooldowns(cooldownMemory, default, blocked: true);
+        WowSkillReader.ReadBarCooldowns(cooldownMemory, default, blocked: true, [new(CareMethod.Skill, 136)]);
+        WowSkillReader.ReadBarCooldowns(cooldownMemory, default, blocked: false, [new(CareMethod.Potion, Key: "D1")]);
+        Check(cooldownReads == 0, "动作页不可用或消耗品只有手填键时，不得遍历冷却链");
+        WowSkillReader.ReadBarCooldowns(cooldownMemory, default, blocked: false);
+        WowSkillReader.ReadBarCooldowns(cooldownMemory, default, blocked: false, [new(CareMethod.Skill, Key: "D2")]);
+        WowSkillReader.ReadBarCooldowns(cooldownMemory, default, blocked: false, [new(CareMethod.Potion, 118)]);
+        Check(cooldownReads == 6, "战斗、公共冷却、物品冷却保留链表头复核");
+        const ulong node = 0x20000;
+        var row = new byte[64];
+        for (var offset = 16; offset < 64; offset += 4)
+            WriteUInt32LittleEndian(row.AsSpan(offset), (uint)offset);
+        var chain = new WowSkillMemory(module, layout, (address, length) =>
+        {
+            if (address == module + 0x10) return BitConverter.GetBytes(node);
+            Check(address == node + 8 && length == 56, "冷却链不读未使用的节点前缀");
+            return row.AsSpan(8).ToArray();
+        });
+        Check(WowSkillReader.ReadBarCooldowns(chain, default, false).Single() ==
+            new SkillCooldown(16, 28, 32, 36, 40, 44, 56, 52, 60, true, 20), "保留所有冷却字段及物品编号");
+    }
+
+    internal static void SpellNamesSurviveShortIndex()
+    {
+        const int module = 0x10000, table = module + 0x100, metadata = 0x11000, storage = 0x12000,
+            dense = 0x13000, index = 0x15000, sparse = 0x16FF0, unavailable = 0x17000, sparseRecord = 0x18000;
+        var layout = TestSkillLayout(table - module);
         var data = new byte[0x19000];
         WriteUInt64LittleEndian(data.AsSpan(table + 8), metadata);
         WriteUInt64LittleEndian(data.AsSpan(metadata), metadata + 0x100);
@@ -430,13 +649,71 @@ internal static class SkillTests
             address < unavailable + 0x1000 && address + (uint)length > unavailable ? [] :
                 data.AsSpan((int)address, length).ToArray()));
 
+        WriteUInt64LittleEndian(data.AsSpan(storage + 0xB8), 100000);
+        var bounded = new WowSkillBook(new WowSkillMemory(module, layout, (address, length) =>
+        {
+            if (address < storage + 0xE0 && address + (uint)length > storage + 0xD0)
+                throw new InvalidOperationException("密集索引命中后不读稀疏索引表头");
+            if (address >= index && address + (uint)length > index + 4096)
+                throw new InvalidOperationException("首批已找到技能时不读取后续索引页");
+            return data.AsSpan((int)address, length).ToArray();
+        }));
+        Check(bounded.ObserveNames([136u], default).GetValueOrDefault(136u) == "治疗宠物", "名称索引按需分批");
+        var delayed = new WowSkillBook(new WowSkillMemory(module, layout, (address, length) =>
+        {
+            if (address < index) return data.AsSpan((int)address, length).ToArray();
+            if (length > 65536) throw new InvalidOperationException("名称索引不应整表读取");
+            if (address == index + 4096) return [];
+            var page = new byte[length];
+            if (address == index + 8192) WriteUInt32LittleEndian(page, 135);
+            return page;
+        }));
+        Check(delayed.ObserveNames([136u], default).GetValueOrDefault(136u) == "治疗宠物",
+            "首批未命中，后续批次短读时仍从可读页获得名称");
+        WriteUInt64LittleEndian(data.AsSpan(storage + 0xB8), 1);
+        var sparseOnly = new WowSkillBook(new WowSkillMemory(module, layout, (address, length) =>
+            address == index ? throw new InvalidOperationException("范围外技能不扫密集索引") :
+            data.AsSpan((int)address, length).ToArray()));
+        WriteUInt32LittleEndian(data.AsSpan(storage + 0x44), 1000);
+        Check(sparseOnly.ObserveNames([13165u], default).GetValueOrDefault(13165u) == "雄鹰守护", "范围外技能仅查稀疏索引");
+        WriteUInt32LittleEndian(data.AsSpan(storage + 0x44), 30000);
+        var single = new WowSkillBook(new WowSkillMemory(module, layout, (address, length) =>
+            address == sparse ? throw new InvalidOperationException("已匹配的名称不再查稀疏索引") :
+                data.AsSpan((int)address, length).ToArray()));
+        Check(single.ObserveNames([136u], default).GetValueOrDefault(136u) == "治疗宠物", "已找到全部名称后停止遍历");
         var names = book.ObserveNames([136u, 13165u, 20900u], default);
         Check(names.Count == 2 && names.GetValueOrDefault(136u) == "治疗宠物" && names.GetValueOrDefault(13165u) == "雄鹰守护",
             "稀疏索引缺页时仍需保留密集索引及已读取稀疏索引中的名称。");
+
+        var startupBook = new WowSkillBook(new WowSkillMemory(module, layout, (address, length) =>
+        {
+            if (address >= module && address < table) throw new Exception("启动不应访问技能簿");
+            return data.AsSpan((int)address, length).ToArray();
+        }));
+        ImmutableArray<SkillBarEntry> slots = [
+            new(1, false, SkillBarActionKind.Spell, 1757, ["D1"]),
+            new(2, false, SkillBarActionKind.Spell, 136, ["D2"]),
+            new(3, false, SkillBarActionKind.Spell, 1757, ["D3"]),
+            new(4, false, SkillBarActionKind.Spell, 1259812, [])];
+        var (skills, complete, _) = WowSkillReader.ReadCatalogSkills(startupBook, slots, false, default);
+        Check(complete && skills.Length == 3 && skills.Single(s => s.SpellId == 136).Name == "治疗宠物" &&
+            RoguePlanner.BoundSkills(new(1, skills, slots)).Select(s => s.SpellId).Order().SequenceEqual([136u, 1757u]),
+            "启动仅按快捷栏去重，名称缺失保留技能 ID，未绑定技能不能参与出手。");
+        var missingNames = new WowSkillBook(new WowSkillMemory(module, layout, (address, _) =>
+            address == table ? [] : throw new Exception("启动不应读取技能簿或其他表")));
+        var fallback = WowSkillReader.ReadCatalogSkills(missingNames, slots, false, default);
+        Check(fallback.Complete && fallback.Skills.Any(s => s.SpellId == 1757 && s.Name == "技能 #1757"),
+            "名称表整页短读也应保留快捷栏技能。");
     }
 
     internal static void StartupSlotReads()
     {
+        uint[] spells = [1757, 6760, 2764];
+        var rogue = new AccountSkillSettings { Priority = [new(1757, "邪恶攻击"), new(6760, "剔骨")] };
+        Check(WowSkillReader.CombatScope(spells, rogue, 2764, true).SequenceEqual([2764u]) &&
+            WowSkillReader.CombatScope(spells, rogue, 1757, false).SequenceEqual([1757u, 6760u]) &&
+            WowSkillReader.CombatScope(spells, null, 6760, false).SequenceEqual([6760u]) &&
+            WowSkillReader.CombatScope(spells, rogue, 999, false).Length == 0, "临发复核只查本次候选，保留盗贼优先级复核");
         foreach (var page in Enumerable.Range(1, 34))
         {
             var expected = WowActionBindings.PlayerButtonSlots(page).ToHashSet();
@@ -563,6 +840,16 @@ internal static class SkillTests
         }));
         Check(sparse.ObserveKeys(1, 1, false, default).Keys.SequenceEqual(["D1"]),
             "无关键位页不可读时仍需按有效映射核验");
+
+        var statusLayout = layout with { ActionSlots = 0x5000, ActionRequirements = 0x6000,
+            ActionResources = 0x7000, History = 0x8000 };
+        WriteUInt64LittleEndian(data.AsSpan(0x15000), 13165);
+        HuntTests.VerifyStatusReadDependencies(new WowSkillMemory(module, statusLayout, (address, size) =>
+        {
+            if (address == module + statusLayout.ActionResources || address == module + statusLayout.History)
+                throw new InvalidOperationException("不满足动作条件时不应读取资源或冷却。");
+            return data.AsSpan((int)address, size).ToArray();
+        }));
 
         async Task CastWithReverseOnlyKeyAsync()
         {

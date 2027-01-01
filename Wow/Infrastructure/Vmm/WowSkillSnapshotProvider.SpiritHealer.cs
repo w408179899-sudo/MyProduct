@@ -11,7 +11,7 @@ internal sealed record SpiritHealerReadings(HuntRoutePoint Position, Guid SoftTa
 internal sealed partial class WowSkillSnapshotProvider
 {
     private static readonly Channel<RecoveryEquipmentObservation> RecoveryEquipment = new("hunt.recovery_equipment",
-        (source, session, _, token) => ((IWowSpiritHealerObservationSource)source).ObserveRecoveryEquipment(session, token));
+        (source, session, _, token) => ((IWowEquippedDurabilitySource)source).ObserveRecoveryEquipment(session, token));
     private static readonly Channel<SpiritHealerObservation> SpiritHealer = new("hunt.spirit_healer",
         (source, session, _, token) => ((IWowSpiritHealerObservationSource)source).ObserveSpiritHealer(session, token));
     private static readonly Channel<SpiritHealerReadings> SpiritHealerFacts = new("hunt.spirit_healer_candidates", null);

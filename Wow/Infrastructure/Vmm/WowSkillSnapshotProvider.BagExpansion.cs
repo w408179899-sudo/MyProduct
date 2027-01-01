@@ -14,7 +14,8 @@ internal sealed partial class WowSkillReader
     public SkillObservation<BagExpansionInventory> ObserveBagExpansion(SkillGameSession session, CancellationToken token)
     {
         var memory = EquipmentMemory(session);
-        var layout = _bagExpansionLayout ??= _equipmentLayout ?? WowInventoryLayout.Resolve(memory.Relative);
+        var layout = _bagExpansionLayout ??= _equipmentLayout ??
+            WowInventoryLayout.Resolve(memory.Relative, InventoryLayoutScope.NamedItems);
         return new(_equipmentUnits.ReadBagExpansionContents(session, layout, token), true);
     }
 }

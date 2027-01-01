@@ -32,7 +32,11 @@ internal sealed partial class DmaHuntSession(WowSkillSnapshotProvider snapshots,
     private readonly HandDrawnRadar _radar = new();
     private readonly RouteDragOptions _dragOptions = RouteDragOptions.ForCamera(cameraCalibration);
     private readonly RouteCameraInputState _cameraInput = new()
-        { UseMiddleMouse = useMiddleMouse, KeepRightDown = !useMiddleMouse && keepRightMouseDown };
+    {
+        UseMiddleMouse = useMiddleMouse,
+        KeepRightDown = !useMiddleMouse && keepRightMouseDown,
+        AlwaysHoldRight = !useMiddleMouse && keepRightMouseDown && !releaseRightInCombat
+    };
     private readonly bool _combatRightMode = !useMiddleMouse && keepRightMouseDown && releaseRightInCombat;
     private int _movementDepth;
     private Func<CancellationToken, ValueTask<(bool Pending, HuntMonsters? Survey)>>? _pollTravel;
@@ -72,9 +76,18 @@ internal sealed partial class DmaHuntSession(WowSkillSnapshotProvider snapshots,
         return input.PressKeyAsync(key, Tap, token);
     }
 
+    // Escape keeps the normal combat evidence but has no player-competition decision.
+    public async Task<HuntWorld> ReadSafetyWorldAsync(CancellationToken token) =>
+        await ApplyWorldAsync(await snapshots.ReadHuntWorldPublicationAsync(token,
+            movement: (_cameraSession, WorldGeneration)).ConfigureAwait(false), moving: false).ConfigureAwait(false);
+
+    public async Task<HuntWorld> ReadServiceWorldAsync(CancellationToken token) =>
+        await ApplyWorldAsync(await snapshots.ReadServiceWorldPublicationAsync(token).ConfigureAwait(false),
+            moving: false).ConfigureAwait(false);
+
     public async Task<HuntWorld> ReadWorldAsync(CancellationToken token) =>
         await ApplyWorldAsync(await snapshots.ReadHuntWorldPublicationAsync(token, includePlayers,
-            _movementDepth > 0 ? (_cameraSession, WorldGeneration) : null).ConfigureAwait(false),
+            _movementDepth > 0 ? (_cameraSession, WorldGeneration) : null, reuseRecentPlayers: true).ConfigureAwait(false),
             moving: false).ConfigureAwait(false);
 
     private async Task<HuntWorld> ApplyWorldAsync(PublishedWowSnapshot<HuntWorld> publication, bool moving)
@@ -139,6 +152,12 @@ internal sealed partial class DmaHuntSession(WowSkillSnapshotProvider snapshots,
     }
     public Task<HuntRevivalSurvey?> ReadRevivalSurveyAsync(SkillGameSession session, CancellationToken token) =>
         snapshots.ReadRevivalSurveyAsync(session, token);
+    public Task<HuntCorpseApproach?> ReadCorpseApproachAsync(SkillGameSession session, Guid id, CancellationToken token) =>
+        snapshots.ReadCorpseApproachAsync(session, id, token);
+
+    public Task<HuntEngagement?> ReadEngagementAsync(SkillGameSession session, Guid id, CancellationToken token) =>
+        snapshots.ReadEngagementAsync(session, id, token);
+
     public Task<HuntLoot> ReadLootAsync(Guid id, CancellationToken token) => snapshots.ReadLootAsync(id, token, forHunt: true);
     public async Task<HuntLoot?> ReadLootConfirmationAsync(Guid id, CancellationToken token)
     {
@@ -173,10 +192,15 @@ internal sealed partial class DmaHuntSession(WowSkillSnapshotProvider snapshots,
         return dispatched;
     }
 
+    public Task<HuntCareSnapshot?> ReadCareForRulesAsync(SkillGameSession session, CareRule[] rules,
+        CareRestSettings? rest, CancellationToken token) => snapshots.ReadCareForRulesAsync(session, rules, rest, token);
+
     public Task<HuntCareSnapshot> ReadCareAsync(CancellationToken token) => snapshots.ReadCareAsync(token, forHunt: true);
 
     public Task<CityBuffState?> ReadCityBuffsAsync(CancellationToken token) => snapshots.ReadCityBuffsAsync(token);
 
+    public Task<StatusAuraFeedback?> ReadStatusFeedbackAsync(CancellationToken token) =>
+        snapshots.ReadStatusFeedbackAsync(token);
     public Task<StatusSkillFrame?> ReadStatusAsync(CancellationToken token) => snapshots.ReadStatusForMaintenanceAsync(token);
 
     public Task<bool> TryStatusSkillAsync(StatusSkillFrame expected, StatusSkill skill, StatusSkillAction action, CancellationToken token) =>
@@ -359,7 +383,7 @@ internal sealed partial class DmaHuntSession(WowSkillSnapshotProvider snapshots,
             else
                 await follower.ExecuteAsync(request, cancellation).ConfigureAwait(false);
             return HuntMove.Arrived;
-        }, token, request.CombatYawTolerance).ConfigureAwait(false);
+        }, token, request.CombatYawTolerance, request.IsEscape).ConfigureAwait(false);
 
     public bool IsDirectMovementClear(RoutePosition position, HuntRoutePoint target)
     {
@@ -390,8 +414,10 @@ internal sealed partial class DmaHuntSession(WowSkillSnapshotProvider snapshots,
                 ? HuntMove.Arrived : HuntMove.Interrupted, token);
 
     private async Task<HuntMove> RunMovementAsync(string action, HuntWorld expected, Func<HuntWorld, CancellationToken, Task<bool>> keepMoving,
-        Func<RouteFollower, CancellationToken, Task<HuntMove>> move, CancellationToken token, double? walkingTolerance = null)
+        Func<RouteFollower, CancellationToken, Task<HuntMove>> move, CancellationToken token, double? walkingTolerance = null,
+        bool escaping = false)
     {
+        var trackPlayers = includePlayers && !escaping;
         if (!snapshots.CanStartMovement ||
             !await ClearActionPanelsAsync(expected.Session, token, action).ConfigureAwait(false))
             return HuntMove.Interrupted;
@@ -450,6 +476,10 @@ internal sealed partial class DmaHuntSession(WowSkillSnapshotProvider snapshots,
         {
             await ReleaseCameraAsync().ConfigureAwait(false);
             logger?.Info("hunt.navigation.hazard_interrupted");
+            return HuntMove.Interrupted;
+        }
+        catch (RouteGuardStoppedException)
+        {
             return HuntMove.Interrupted;
         }
         catch (MoveStopped stop)
@@ -539,7 +569,7 @@ internal sealed partial class DmaHuntSession(WowSkillSnapshotProvider snapshots,
                 while (true)
                 {
                     var sampledPhase = Volatile.Read(ref phase);
-                    var publication = await snapshots.ReadHuntWorldPublicationAsync(ct, includePlayers, (expected.Session, generation))
+                    var publication = await snapshots.ReadHuntWorldPublicationAsync(ct, trackPlayers, (expected.Session, generation))
                         .ConfigureAwait(false);
                     var next = publication.Value;
                     if (generation == Guid.Empty) generation = publication.Stamp.Generation;
@@ -598,7 +628,7 @@ internal sealed partial class DmaHuntSession(WowSkillSnapshotProvider snapshots,
                 publication = sample.World;
                 break;
             } while (true);
-            if (!initialized && includePlayers && expected.Life == HuntLife.Alive)
+            if (!initialized && trackPlayers && expected.Life == HuntLife.Alive)
                 players = snapshots.RefreshMovementPlayersAsync(expected.Session, monitoring.Token);
             initialized = true;
             world = await ApplyWorldAsync(publication, walking).ConfigureAwait(false);
@@ -611,7 +641,12 @@ internal sealed partial class DmaHuntSession(WowSkillSnapshotProvider snapshots,
             try
             {
                 if (!await keepMoving(frame, cancellation).ConfigureAwait(false))
+                {
+                    if (_cameraInput.AlwaysHoldRight && frame.Life == HuntLife.Alive &&
+                        frame.OnTaxi != true && !cancellation.IsCancellationRequested)
+                        throw new RouteGuardStoppedException();
                     throw new MoveStopped(HuntMove.Interrupted, releaseCamera: !walking);
+                }
             }
             finally { _walkingCast = null; }
         }

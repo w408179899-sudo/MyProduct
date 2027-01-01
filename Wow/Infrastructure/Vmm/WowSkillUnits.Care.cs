@@ -29,9 +29,11 @@ internal sealed partial class WowSkillUnits
         var readPetVitals = rest is { IsConfigured: true, BelowPetHealth: > 0 } || rules.Any(rule => rule.TargetsPet);
         var playerInCombat = (ReadUInt32LittleEndian(memory.Read(player.Object + petLayout.CombatFlagsOffset, 4)) &
             petLayout.InCombatMask) != 0;
-        var pets = readPetVitals || !playerInCombat
-            ? ReadLocalPets(session, manager, petLayout, token, out _, readTarget: false) : [];
-        var inCombat = playerInCombat || pets.Any(pet => pet.InCombat);
+        CareResource? petHealth = null;
+        var pets = readPetVitals
+            ? ReadLocalPets(session, manager, petLayout, token, out _, out _, out petHealth, PetReadScope.Care) : [];
+        var inCombat = playerInCombat || (readPetVitals
+            ? pets.Any(pet => pet.InCombat) : HasPetInCombat(session, manager, petLayout, token));
         if (!inCombat)
             selectedLivingTarget = readSelectedLivingTarget ? Observe<Guid?>(() => ReadLivingSelectedTarget(), null) : null;
         var observeMendPet = rules.Any(rule => rule.IsMendPet);
@@ -52,12 +54,7 @@ internal sealed partial class WowSkillUnits
         CareUnit? carePet = null;
         if (readPetVitals && !pets.IsEmpty && _petUnits.TryGetValue(pets[0].Pet, out var pet))
         {
-            carePet = new(pet.Guid, Observe<CareResource?>(() =>
-            {
-                var health = Health(pet.Object);
-                Require(health.Alive, "宠物生命状态在维护快照读取期间变化。");
-                return new(health.Current, health.Maximum);
-            }, null), recipientOnly ? null : rules.Any(rule => rule.Subject == CareSubject.PetMana)
+            carePet = new(pet.Guid, petHealth, recipientOnly ? null : rules.Any(rule => rule.Subject == CareSubject.PetMana)
                 ? Observe<CareResource?>(() => ManaLayout.ReadPetMana(pet.Object, memory), null)
                 : default(CareResource), recipientOnly ? null : rules.Any(rule => rule.Subject == CareSubject.PetAura)
                 ? Observe<ImmutableHashSet<uint>?>(() => ReadCareAuras(pet.Object, clock), null) : []);
@@ -88,7 +85,11 @@ internal sealed partial class WowSkillUnits
     private CareResource? ObservePlayerMana(ulong player) =>
         Observe<CareResource?>(() => ManaLayout.ReadPlayerMana(player, memory), null);
 
-    private ImmutableHashSet<uint> ReadCareAuras(ulong unit, uint clock, bool helpfulOnly = false, List<CombatAura>? details = null)
+    private ImmutableHashSet<uint> ReadCareAuras(ulong unit, uint clock, bool helpfulOnly = false) =>
+        ReadCareAuras(unit, clock, helpfulOnly, null, out _);
+
+    private ImmutableHashSet<uint> ReadCareAuras(ulong unit, uint clock, bool helpfulOnly,
+        List<CombatAura>? details, out bool detailsAvailable)
     {
         if (!_careAuraLayoutVerified)
         {
@@ -97,7 +98,7 @@ internal sealed partial class WowSkillUnits
                 signature.Pattern), $"维护光环特征码未匹配 {WowClientOffsets.Current.SourceBuild.Revision}。");
             _careAuraLayoutVerified = true;
         }
-        return WowCareAuras.Read(unit, clock, memory.Read, helpfulOnly, details);
+        return WowCareAuras.Read(unit, clock, memory.Read, helpfulOnly, details, out detailsAvailable);
     }
 
     private static T Observe<T>(Func<T> read, T missing)
@@ -109,25 +110,66 @@ internal sealed partial class WowSkillUnits
 
 internal static class WowCareAuras
 {
-    internal static ImmutableHashSet<uint> Read(ulong unit, uint clock, Func<ulong, int, byte[]> read, bool helpfulOnly = false, List<CombatAura>? details = null)
+    internal static ImmutableHashSet<uint> Read(ulong unit, uint clock, Func<ulong, int, byte[]> read, bool helpfulOnly = false, List<CombatAura>? details = null) =>
+        Read(unit, clock, read, helpfulOnly, details, out _);
+
+    internal static ImmutableHashSet<uint> Read(ulong unit, uint clock, Func<ulong, int, byte[]> read,
+        bool helpfulOnly, List<CombatAura>? details, out bool detailsAvailable)
     {
         const int stride = 0x128;
         var header = read(unit + 0x5F0, 12);
         Require(header.Length == 12, "维护光环表头不完整。");
         // Optional training must not fetch a large aura pool just to discard it.
-        var count = BoundedCount(ReadUInt32LittleEndian(header.AsSpan(8)), details is null ? 1024 : 128);
-        var rows = count == 0 ? [] : read(Pointer(header), count * stride);
-        Require(rows.Length == count * stride, "维护光环记录不完整。");
+        var count = BoundedCount(ReadUInt32LittleEndian(header.AsSpan(8)), details is null || helpfulOnly ? 1024 : 128);
+        detailsAvailable = details is not null && count <= 128;
+        if (!detailsAvailable) details = null;
         var active = ImmutableHashSet.CreateBuilder<uint>();
+        var indices = new List<int>();
+        var checks = new List<(ulong Address, byte[] Bytes)>();
         if (count > 0)
         {
-            AddSlots(0x1888);
-            AddSlots(0x1910);
+            CollectSlots(0x1888);
+            CollectSlots(0x1910);
         }
+        if (indices.Count > 0)
+        {
+            const int start = 0xE8;
+            var needFlags = helpfulOnly || details is not null;
+            var length = (needFlags ? 0x102 : 0xFC) - start;
+            var pool = Pointer(header);
+            var sorted = indices.Distinct().Order().ToArray();
+            var records = new Dictionary<int, ReadOnlyMemory<byte>>();
+            // Batch adjacent rows, then replay both slot groups in their original order.
+            for (var first = 0; first < sorted.Length;)
+            {
+                var end = first + 1;
+                while (end < sorted.Length && sorted[end] == sorted[end - 1] + 1) end++;
+                var size = (end - first - 1) * stride + length;
+                var data = read(checked(pool + (ulong)(sorted[first] * stride + start)), size);
+                Require(data.Length == size, "维护光环记录不完整。");
+                for (var i = first; i < end; i++)
+                    records.Add(sorted[i], data.AsMemory((i - first) * stride, length));
+                first = end;
+            }
+            foreach (var index in indices)
+            {
+                var row = records[index].Span;
+                var spell = ReadUInt32LittleEndian(row);
+                var duration = ReadUInt32LittleEndian(row[(0xF4 - start)..]);
+                var expiration = ReadUInt32LittleEndian(row[(0xF8 - start)..]);
+                if (spell == 0 || (duration != 0 && unchecked((int)(expiration - clock)) <= 0)) continue;
+                var harmful = needFlags && (ReadUInt16LittleEndian(row[(0x100 - start)..]) & 0x10) != 0;
+                if (!helpfulOnly || !harmful) active.Add(spell);
+                if (details is not null && details.Count < 65)
+                    details.Add(new(spell, harmful, duration == 0 ? null : unchecked(expiration - clock)));
+            }
+        }
+        foreach (var (address, bytes) in checks)
+            Require(read(address, bytes.Length).AsSpan().SequenceEqual(bytes), "维护光环槽在读取期间变化。");
         Require(read(unit + 0x5F0, 12).AsSpan().SequenceEqual(header), "维护光环数组在读取期间变化。");
         return active.ToImmutable();
 
-        void AddSlots(uint offset)
+        void CollectSlots(uint offset)
         {
             const int inlineSlots = 16;
             const int slotStride = 8;
@@ -136,27 +178,20 @@ internal static class WowCareAuras
             Require(table.Length == marker + sizeof(uint), "维护光环槽不完整。");
             var indirect = ReadUInt32LittleEndian(table.AsSpan(marker)) == uint.MaxValue;
             var length = indirect ? count : Math.Min(inlineSlots, count);
-            var slots = indirect ? read(Pointer(table.AsSpan(8)), length * slotStride) : table;
-            Require(slots.Length >= length * slotStride, "维护光环槽索引不完整。");
+            checks.Add((unit + offset, table));
+            var slots = table;
+            if (indirect)
+            {
+                var address = Pointer(table.AsSpan(8));
+                slots = read(address, length * slotStride);
+                Require(slots.Length == length * slotStride, "维护光环槽索引不完整。");
+                checks.Add((address, slots.ToArray()));
+            }
             for (var slot = 0; slot < length; slot++)
             {
                 var index = ReadUInt32LittleEndian(slots.AsSpan(slot * slotStride));
-                if (index >= count) continue;
-                var row = rows.AsSpan((int)index * stride);
-                var spell = ReadUInt32LittleEndian(row[0xE8..]);
-                var duration = ReadUInt32LittleEndian(row[0xF4..]);
-                var expiration = ReadUInt32LittleEndian(row[0xF8..]);
-                if (spell != 0 && (duration == 0 || unchecked((int)(expiration - clock)) > 0) &&
-                    (!helpfulOnly || (ReadUInt16LittleEndian(row[0x100..]) & 0x10) == 0))
-                {
-                    active.Add(spell);
-                    if (details is not null && details.Count < 65)
-                        details.Add(new(spell,(ReadUInt16LittleEndian(row[0x100..]) & 0x10)!=0,
-                            duration==0 ? null : unchecked(expiration-clock)));
-                }
+                if (index < count) indices.Add((int)index);
             }
-            Require(read(unit + offset, table.Length).AsSpan().SequenceEqual(table),
-                "维护光环槽在读取期间变化。");
         }
     }
 }

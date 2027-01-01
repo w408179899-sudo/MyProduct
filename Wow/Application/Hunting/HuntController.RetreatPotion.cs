@@ -34,12 +34,13 @@ internal sealed partial class HuntController
         bool Eligible(CareRule rule) => rule.IsConfigured && rule.Subject==CareSubject.PlayerHealth &&
             rule.Action.Method==CareMethod.Potion && !rule.Action.UsesBagItem && rule.Allows(true) &&
             hp.Below(rule.BelowPercent) && now>=_nextCareAction.GetValueOrDefault(rule.Action);
-        if (!settings.Care.Rules.Any(Eligible)) return;
+        var eligible = settings.Care.Rules.Where(Eligible).ToArray();
+        if (eligible.Length == 0) return;
         potion.Next=now.AddSeconds(1);
         using var limit=CancellationTokenSource.CreateLinkedTokenSource(token);
         limit.CancelAfter(150);
         HuntCareSnapshot? snapshot;
-        try { snapshot=await ReadCareForHuntAsync(care,frame.Session,limit.Token).ConfigureAwait(false); }
+        try { snapshot=await ReadCareForHuntAsync(care,frame.Session,limit.Token, rules: eligible).ConfigureAwait(false); }
         catch(OperationCanceledException) when (!token.IsCancellationRequested && limit.IsCancellationRequested) { return; }
         if (limit.IsCancellationRequested || snapshot is not {Life:HuntLife.Alive,InCombat:true,Casting:false} ||
             snapshot.Session!=frame.Session || snapshot.Player.Id!=frame.Session.Player ||

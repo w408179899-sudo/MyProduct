@@ -70,6 +70,13 @@ internal sealed partial class WowSkillUnits
     internal RepairInventory ReadRepairResult(SkillGameSession session, WowInventoryLayout layout, IReadOnlySet<Guid> damaged,
         CancellationToken token) => ReadCarriedItems(session, layout, InventoryRead.Durability, token, damaged: damaged).Durability;
 
+    internal BagInventory ReadUsableItems(SkillGameSession session, WowInventoryLayout layout, uint entry, Guid id,
+        CancellationToken token)
+    {
+        Require((entry == 0) != (id == Guid.Empty), "背包物品查找需要编号或实例。");
+        return ReadCarriedItems(session, layout, InventoryRead.UsableItems, token, transactionItem: id, lootEntry: entry).Inventory;
+    }
+
     internal CarriedItemState ReadCarriedItemState(SkillGameSession session, WowInventoryLayout layout, Guid item,
         CancellationToken token)
     {
@@ -94,7 +101,7 @@ internal sealed partial class WowSkillUnits
         var life = Life(player, hunt);
         var inCombat = life == HuntLife.Alive &&
             ((ReadUInt32LittleEndian(memory.Read(player.Object + combat.CombatFlagsOffset, 4)) & combat.InCombatMask) != 0 ||
-                ReadLocalPets(session, manager, combat, token, out _, readTarget: false).Any(pet => pet.InCombat));
+                HasPetInCombat(session, manager, combat, token));
         var casting = ReadUInt32LittleEndian(memory.Read(player.Object + memory.Layout.CastSpellOffset, 4)) != 0 ||
             ReadUInt32LittleEndian(memory.Read(player.Object + memory.Layout.ChannelSpellOffset, 4)) != 0;
         var target = new Guid(memory.Relative(memory.Layout.SelectedTarget, 16));
@@ -143,6 +150,14 @@ internal sealed partial class WowSkillUnits
         return weapon;
     }
 
+    internal CombatAmmoState ReadCombatAmmo(SkillGameSession session, WowInventoryLayout layout, CancellationToken token)
+    {
+        var weapon = ReadRangedWeapon(session, layout, token);
+        if (weapon.IsGun) return new(weapon, null);
+        var result = ReadCarriedItems(session, layout, InventoryRead.CombatArrows, token, combatWeapon: weapon);
+        return new(weapon, result.Arrows.Quantity > 0 || result.BackpackArrows > 0);
+    }
+
     internal CarriedArrowStock ReadCarriedArrows(SkillGameSession session, WowInventoryLayout layout, CancellationToken token)
     {
         var result = ReadCarriedItems(session, layout, InventoryRead.CarriedArrows, token);
@@ -170,23 +185,30 @@ internal sealed partial class WowSkillUnits
     internal RepairInventory ReadEquippedDurability(SkillGameSession session, WowInventoryLayout layout, CancellationToken token) =>
         ReadCarriedItems(session, layout, InventoryRead.EquippedDurability, token).Durability;
 
+    internal bool HasFreeBagSlot(SkillGameSession session, WowInventoryLayout layout, CancellationToken token) =>
+        ReadCarriedItems(session, layout, InventoryRead.FreeSlot, token).FreeBagSlots > 0;
+
     internal MaintenanceBagSpace ReadMaintenanceBagSpace(SkillGameSession session, WowInventoryLayout layout, CancellationToken token)
     {
         var result = ReadCarriedItems(session, layout, InventoryRead.BagSpace, token);
         return new(result.BagSlots, result.FreeBagSlots);
     }
 
+    private WowInventoryLayout? _slotLayout;
+    internal WowInventoryLayout CarriedSlotLayout() => _slotLayout ??=
+        WowInventoryLayout.Resolve(memory.Relative, InventoryLayoutScope.Slots);
+
     private WowInventoryLayout? _lootInventoryLayout;
 
     internal bool CarriesEntry(SkillGameSession session, uint entry, CancellationToken token)
     {
-        var layout = _lootInventoryLayout ??= WowInventoryLayout.Resolve(memory.Relative, lootCountOnly: true);
-        return ReadCarriedItems(session, layout, InventoryRead.LootCount, token, lootEntry: entry).Inventory.Items.Length > 0;
+        var layout = _lootInventoryLayout ?? CarriedSlotLayout();
+        return ReadCarriedItems(session, layout, InventoryRead.Presence, token, lootEntry: entry).Inventory.Items.Length > 0;
     }
 
     private LootPossessionLimit? ReadLootLimit(SkillGameSession session, uint entry, CancellationToken token)
     {
-        var layout = _lootInventoryLayout ??= WowInventoryLayout.Resolve(memory.Relative, lootCountOnly: true);
+        var layout = _lootInventoryLayout ??= WowInventoryLayout.Resolve(memory.Relative, InventoryLayoutScope.LootLimit);
         var catalog = new WowInventoryCatalog(memory, layout);
         var maximum = catalog.PossessionLimit(entry);
         if (maximum <= 0) return null;
@@ -196,14 +218,14 @@ internal sealed partial class WowSkillUnits
         return new(entry, bags.Inventory.Items.Sum(item => (long)item.Quantity), maximum);
     }
 
-    private enum InventoryRead { Bags, Listing, Quiver, CarriedArrows, Durability, EquippedDurability, Supplies, MaintenanceCheck, BagSpace, Equipment, BagExpansion, LootCount }
+    private enum InventoryRead { Bags, Listing, Quiver, CarriedArrows, CombatArrows, Durability, EquippedDurability, Supplies, MaintenanceCheck, BagSpace, FreeSlot, Equipment, BagExpansion, LootCount, Presence, UsableItems }
 
     private (BagInventory Inventory, QuiverArrowStock Arrows, ImmutableHashSet<Guid> UnobservedDetails,
         ImmutableHashSet<Guid> UnobservedPrices, RepairInventory Durability,
         int BagSlots, int FreeBagSlots, long BackpackArrows, BagGear[] Candidates, EquippedGear[] Equipped, BagExpansionInventory? Expansion)
         ReadCarriedItems(SkillGameSession session, WowInventoryLayout layout, InventoryRead kindOfRead, CancellationToken token,
             Guid transactionItem = default, IReadOnlySet<Guid>? damaged = null, uint lootEntry = 0,
-            List<UnreadBagItem>? unread = null)
+            List<UnreadBagItem>? unread = null, EquippedRangedWeapon? combatWeapon = null)
     {
         const int carriedBagSlots = 5;
         const int ordinaryBagEquipmentSlots = 4;
@@ -213,14 +235,19 @@ internal sealed partial class WowSkillUnits
         var checkedReads = new List<(ulong Address, byte[] Data, string? Operation)>();
         var equippedOnly = kindOfRead == InventoryRead.EquippedDurability;
         var arrowsOnly = kindOfRead == InventoryRead.Quiver;
-        var ammunition = kindOfRead is InventoryRead.Quiver or InventoryRead.CarriedArrows or InventoryRead.Supplies;
-        var weapon = ammunition ? ReadRangedWeapon(session, layout, token) : null;
+        var probeAmmo = kindOfRead == InventoryRead.CombatArrows;
+        var ammunition = probeAmmo || kindOfRead is InventoryRead.Quiver or InventoryRead.CarriedArrows or InventoryRead.Supplies;
+        var weapon = combatWeapon ?? (ammunition ? ReadRangedWeapon(session, layout, token) : null);
         var forGun = weapon?.IsGun == true;
         var itemOnly = transactionItem != Guid.Empty;
         var transactionRead = itemOnly || damaged is not null;
-        var lootCount = kindOfRead == InventoryRead.LootCount;
-        var readCurrent = arrowsOnly || transactionRead || lootCount;
-        var equipped = equippedOnly ? [] : Capture(session.Module + layout.EquippedBags, carriedBagSlots * guidSize, "equipped_bag_guids");
+        var presence = kindOfRead == InventoryRead.Presence;
+        var lootCount = presence || kindOfRead == InventoryRead.LootCount;
+        var usableItems = kindOfRead == InventoryRead.UsableItems;
+        var readCurrent = arrowsOnly || probeAmmo || transactionRead || lootCount || usableItems;
+        var probeSpace = kindOfRead == InventoryRead.FreeSlot;
+        byte[] Containers() => Capture(session.Module + layout.EquippedBags, carriedBagSlots * guidSize, "equipped_bag_guids");
+        var equipped = equippedOnly || probeSpace || presence || transactionRead ? [] : Containers();
         // Reuse the classification of unchanged containers while reading the quiver contents every time.
         var knownQuivers = arrowsOnly && _quiverContainers is { } known && known.Session == session && known.Manager == manager && known.ForGun == forGun &&
             equipped.AsSpan().SequenceEqual(known.EquippedBags) ? known.Mask : (int?)null;
@@ -235,6 +262,7 @@ internal sealed partial class WowSkillUnits
         List<EquippedGear> worn = [];
         var equipment = kindOfRead == InventoryRead.Equipment;
         var expansion = kindOfRead == InventoryRead.BagExpansion;
+        List<(Guid Id, int Bag, int Slot)>? expansionSlots = expansion ? [] : null;
         var bagCandidates = expansion ? new List<BagExpansionCandidate>() : null;
         List<BagExpansionCandidate>? openable = expansion ? [] : null;
         var equippedOrdinary = expansion ? Enumerable.Range(0, ordinaryBagEquipmentSlots)
@@ -248,18 +276,20 @@ internal sealed partial class WowSkillUnits
         var quiverFreeSlots = 0;
         var bagSlots = 0;
         var freeBagSlots = 0;
-        var allArrows = kindOfRead == InventoryRead.CarriedArrows;
+        var allArrows = probeAmmo || kindOfRead == InventoryRead.CarriedArrows;
         var maintenance = kindOfRead is InventoryRead.Supplies or InventoryRead.MaintenanceCheck;
-        var countBagSpace = maintenance || kindOfRead == InventoryRead.BagSpace;
+        var countBagSpace = probeSpace || maintenance || kindOfRead == InventoryRead.BagSpace;
         var repair = kindOfRead == InventoryRead.Durability;
-        if (!arrowsOnly)
+        if (!arrowsOnly && !probeAmmo) ReadPlayerSlots();
+
+        void ReadPlayerSlots()
         {
             var player = Resolve(ref _player, manager, 0x60, session.Player, token);
             resolved.Add(player);
             var mainSlots = Capture(player.Object + 0x9460, 16, "player_slot_header");
             var totalSlots = ReadInt32LittleEndian(mainSlots);
             var slots = Pointer(mainSlots.AsSpan(8));
-            if (equipment || repair || equippedOnly || itemOnly || maintenance)
+            if (equipment || repair || equippedOnly || (itemOnly && !usableItems) || maintenance)
             {
                 const int equipmentSlots = 19;
                 Require(totalSlots >= equipmentSlots, "装备槽位超出有效范围。");
@@ -274,30 +304,76 @@ internal sealed partial class WowSkillUnits
             }
         }
 
+        // In combat, try dedicated quivers before opening any ordinary container.
+        List<(ulong Address, int Bag)>? ordinaryBags = probeAmmo ? [] : null;
+        if (probeSpace && freeBagSlots == 0 || presence && items.Count == 0 ||
+            transactionRead && !TransactionItemsLocated()) equipped = Containers();
         for (var bag = 0; bag < equipped.Length / guidSize; bag++)
         {
-            if (TransactionItemsLocated()) break;
+            if (TransactionItemsLocated() || probeSpace && freeBagSlots > 0 ||
+                probeAmmo && arrows > 0 || presence && items.Count != 0) break;
             if (knownQuivers is { } mask && (mask & (1 << bag)) == 0) continue;
             var id = new Guid(equipped.AsSpan(bag * guidSize, guidSize));
             if (id == Guid.Empty) continue;
             var container = ReadObject(id, 0x04, bag + 1);
-            if (itemOnly && id == transactionItem)
+            if (itemOnly && !usableItems && id == transactionItem)
             {
                 Require(listed.Add(id), "多个背包格引用了同一物品实例。");
                 items.Add(new(id, ReadEntry(container, "item_entry"), null, -1, null, bag + 1, 1));
                 break;
             }
-            var skipKind = repair || itemOnly || lootCount;
+            var skipKind = repair || (itemOnly && !usableItems) || lootCount;
             var entryId = skipKind ? 0 : ReadEntry(container, "container_item_id");
             var kind = skipKind ? default : catalog.Kind(entryId);
             var arrowBag = ammunition && kind == (11u, forGun ? 3u : 2u);
             if (arrowBag) quiverMask |= 1 << bag;
             if (!skipKind && !arrowBag && (arrowsOnly || kind != (1u, 0u))) continue;
-            var slots = Capture(container.Object + 0xAC0, 16, transactionRead ? "container_slot_header" : "quiver_slot_header");
+            if (ordinaryBags is not null && !arrowBag)
+            {
+                ordinaryBags.Add((container.Object, bag + 1));
+                continue;
+            }
+            ReadContainer(container.Object, bag + 1, arrowBag, entryId);
+        }
+        if (ordinaryBags is not null && arrows == 0)
+        {
+            ReadPlayerSlots();
+            foreach (var (address, bag) in ordinaryBags)
+            {
+                if (backpackArrows > 0) break;
+                ReadContainer(address, bag, false, null);
+            }
+        }
+
+        void ReadContainer(ulong address, int bag, bool arrowBag, uint? containerEntry)
+        {
+            var slots = Capture(address + layout.ContainerSlots, 16, transactionRead ? "container_slot_header" : "quiver_slot_header");
             var capacity = ReadInt32LittleEndian(slots);
             Require(capacity is > 0 and <= 128, "随身背包槽位数量无效。");
-            ReadSlots(Pointer(slots.AsSpan(8)), capacity, bag + 1, !itemOnly && kindOfRead == InventoryRead.Bags ? catalog.Name(entryId) : null,
-                arrowBag, readDurability: repair);
+            ReadSlots(Pointer(slots.AsSpan(8)), capacity, bag, containerEntry, arrowBag, readDurability: repair);
+        }
+
+        // Slot identity is also the receipt for opening an item. Only resolve candidates
+        // for actions which can still be performed after counting all ordinary slots.
+        if (expansionSlots is not null)
+        {
+            var canInstall = equippedOrdinary.Contains(Guid.Empty);
+            var canOpen = listed.Count < bagSlots;
+            if (canInstall || canOpen)
+            {
+                foreach (var (id, bag, slot) in expansionSlots)
+                {
+                    token.ThrowIfCancellationRequested();
+                    var entry = ReadEntry(ReadObject(id, 0x02, bag), "expansion_item_id");
+                    if (catalog.Kind(entry) == (1u, 0u))
+                    {
+                        if (canInstall && catalog.Name(entry) is { } name)
+                            bagCandidates!.Add(new(id, entry, name, bag, slot));
+                    }
+                    else if (canOpen && catalog.HasLootFlag(entry) && catalog.Name(entry) is { } title)
+                        openable!.Add(new(id, entry, title, bag, slot));
+                }
+            }
         }
 
         foreach (var (location, original, operation) in checkedReads)
@@ -367,12 +443,34 @@ internal sealed partial class WowSkillUnits
             return entry;
         }
 
-        void ReadSlots(ulong location, int capacity, int bag, string? bagName, bool arrowBag = false,
+        void ReadSlots(ulong location, int capacity, int bag, uint? containerEntry, bool arrowBag = false,
             bool readDurability = false, bool readWorn = false, bool canList = true)
         {
             var ordinarySpace = countBagSpace && !arrowBag && !readDurability;
             if (arrowBag) quiverSlots += capacity;
             else if (ordinarySpace || expansion) bagSlots += capacity;
+            if (probeSpace)
+            {
+                // Stop before the next page once an ordinary slot has been confirmed empty.
+                for (var remaining = capacity; remaining > 0;)
+                {
+                    var count = TablePages.Batch(location, remaining, guidSize);
+                    var page = Capture(location, count * guidSize, "carried_slot_guids");
+                    for (var offset = 0; offset < page.Length; offset += guidSize)
+                    {
+                        var id = new Guid(page.AsSpan(offset, guidSize));
+                        if (id == Guid.Empty)
+                        {
+                            freeBagSlots++;
+                            return;
+                        }
+                        Require(listed.Add(id), "多个背包格引用了同一物品实例。");
+                    }
+                    location += (uint)page.Length;
+                    remaining -= count;
+                }
+                return;
+            }
             var slots = Capture(location, capacity * guidSize, transactionRead ? "carried_slot_guids" : "quiver_slot_guids");
             for (var i = 0; i < capacity; i++)
             {
@@ -388,9 +486,14 @@ internal sealed partial class WowSkillUnits
                 var gearSlot = (HunterGearSlot)(i + 1);
                 if (readWorn && !Enum.IsDefined(gearSlot)) continue;
                 if (ordinarySpace) continue;
+                if (expansionSlots is not null)
+                {
+                    expansionSlots.Add((id, bag, i + 1));
+                    continue;
+                }
                 if (kindOfRead == InventoryRead.Bags && !itemOnly)
                 {
-                    ReadBagItem(id, bag, bagName, i + 1);
+                    ReadBagItem(id, bag, containerEntry is { } entryId ? catalog.Name(entryId) : null, i + 1);
                     continue;
                 }
                 var item = ReadObject(id, 0x02, bag);
@@ -404,20 +507,13 @@ internal sealed partial class WowSkillUnits
                     continue;
                 }
                 var entry = ReadEntry(item, itemOnly ? "item_entry" : "quiver_item_id");
-                if (lootCount && entry != lootEntry) continue;
-                if (itemOnly || lootCount)
+                if ((lootCount || usableItems && !itemOnly) && entry != lootEntry) continue;
+                if (itemOnly || lootCount || usableItems)
                 {
                     var currentQuantity = ReadUInt32LittleEndian(Capture(item.Object + 0x190, 4, "submitted_item_quantity"));
                     Require(currentQuantity > 0, "背包物品堆叠数量无效。");
-                    items.Add(new(id, entry, null, canList ? bag : -1, null, i + 1, currentQuantity));
-                    continue;
-                }
-                if (bagCandidates is not null)
-                {
-                    if (catalog.Kind(entry) == (1u, 0u) && catalog.Name(entry) is { } name)
-                        bagCandidates.Add(new(id, entry, name, bag, i + 1));
-                    else if (catalog.HasLootFlag(entry) && catalog.Name(entry) is { } title)
-                        openable!.Add(new(id, entry, title, bag, i + 1));
+                    items.Add(new(id, entry, usableItems ? catalog.Name(entry) : null, canList ? bag : -1, null, i + 1, currentQuantity));
+                    if (presence) return;
                     continue;
                 }
                 if (readWorn)
@@ -429,7 +525,7 @@ internal sealed partial class WowSkillUnits
                 {
                     var (itemClass, subclass) = catalog.Kind(entry);
                     if (AutoEquipRules.GetKind(itemClass, subclass) is not { } gearKind) continue;
-                    var (quality, _, _) = catalog.Details(entry, item.Object, (location, size) => Capture(location, size), out var failed);
+                    var (quality, _, _) = catalog.Details(entry, item.Object, (location, size) => Capture(location, size), out var failed, qualityOnly: true);
                     Require(!failed, "背包装备品质读取不完整。");
                     if (quality is { } confirmed && catalog.Name(entry) is { } equipmentName)
                         candidates.Add(new(id, equipmentName, bag, i + 1, confirmed, gearKind));
@@ -447,6 +543,7 @@ internal sealed partial class WowSkillUnits
                 else if (allArrows) backpackArrows += quantity;
                 else if (kindOfRead == InventoryRead.Listing)
                     items.Add(new(id, entry, catalog.Name(entry), bag, null, i + 1, quantity));
+                if (probeAmmo) return;
             }
         }
 

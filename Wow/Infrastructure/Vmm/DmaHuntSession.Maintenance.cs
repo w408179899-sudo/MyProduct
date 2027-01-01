@@ -28,13 +28,19 @@ internal sealed partial class DmaHuntSession
 
     internal async Task ReconcileTradeOnStartAsync(Func<CancellationToken, Task> releaseInput, CancellationToken token)
     {
+        if (await snapshots.PublishedTradeSessionAsync(token).ConfigureAwait(false) is { } session)
+        {
+            if (!await snapshots.ReconcileTradeAsync(session, token, wait: false).ConfigureAwait(false))
+                logger?.Warn("maintenance.trade.deferred");
+            return;
+        }
         var missedWorld = false;
         while (true)
         {
             try
             {
                 HuntWorld? world = null;
-                await RunStepAsync(async ct => { world = await ReadWorldAsync(ct).ConfigureAwait(false); }, token)
+                await RunStepAsync(async ct => { world = (await snapshots.ReadHuntWorldPublicationAsync(ct).ConfigureAwait(false)).Value; }, token)
                     .ConfigureAwait(false);
                 if (!await ReconcileTradeOnceAsync(world!, token).ConfigureAwait(false))
                     logger?.Warn("maintenance.trade.deferred");
@@ -49,6 +55,9 @@ internal sealed partial class DmaHuntSession
             await Task.Delay(500, token).ConfigureAwait(false);
         }
     }
+
+    public Task<bool?> TryHasFreeSlotAsync(SkillGameSession session, CancellationToken token) =>
+        snapshots.TryHasFreeSlotAsync(session, token);
 
     public string? LastEquipmentSignature { get; private set; }
 
@@ -73,7 +82,7 @@ internal sealed partial class DmaHuntSession
 
     public Task<EquippedRangedWeapon> ReadRangedWeaponAsync(CancellationToken token) => snapshots.ReadRangedWeaponAsync(token);
 
-    public Task<CarriedArrowStock> ReadCombatArrowsAsync(CancellationToken token) => snapshots.ReadCombatArrowsAsync(token);
+    public Task<CombatAmmoState> ReadCombatAmmoAsync(CancellationToken token) => snapshots.ReadCombatAmmoAsync(token);
 
     public Task<bool> TryOpenMerchantAsync(HuntWorld expected, CleanupNpcBinding npc, CancellationToken token) =>
         TryOpenMerchantAsync(expected, npc, retrySelection: false, token);
@@ -197,7 +206,7 @@ internal sealed partial class DmaHuntSession
         var restored = await snapshots.RecoverAuctionWindowAsync(arrived.Session, position, opening,
             (verify, cancel) => ReloadGameUiAsync(verify, cancel), token).ConfigureAwait(false);
         if (restored is not { Window.IsEmpty: true, Blocked: false } || snapshots.HasPendingTrade()) return null;
-        var current = await ReadWorldAsync(token).ConfigureAwait(false);
+        var current = await ReadServiceWorldAsync(token).ConfigureAwait(false);
         if (current.Session != arrived.Session || current.Target is { Defending: true, Health: > 0 }) return null;
         await DmaMerchantSale.FaceAuctioneerAsync(npc, current, this, token).ConfigureAwait(false);
         return current;

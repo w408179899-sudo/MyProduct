@@ -59,6 +59,16 @@ internal static partial class HuntTests
             (await provider.ReadHuntWorldPublicationAsync(deadline.Token, true)).Value.OtherPlayers;
         reader.Players = new(Sample(a, 10), true);
         Check((await Read())[a].X == 10, "挂机快照应提供其他玩家坐标");
+        var input = new RecordingInput();
+        var game = new DmaHuntSession(provider, input, input, includePlayers: true);
+        reader.PlayerRead = () => throw new InvalidOperationException("有效玩家发布不应重复扫描");
+        Check((await game.ReadWorldAsync(deadline.Token)).OtherPlayers[a].X == 10, "连续挂机读取复用近期玩家发布");
+        reader.WorldRead = () => throw new InvalidOperationException("整备位置不能查询选怪等级");
+        reader.ServiceWorldRead = () => new(reader.World with { PlayerLevel = null }, true);
+        var serviceWorld = await game.ReadServiceWorldAsync(deadline.Token);
+        Check(serviceWorld.OtherPlayers.IsEmpty && serviceWorld.PlayerLevel is null, "整备位置复核不依赖玩家分布或等级");
+        reader.WorldRead = null;
+        reader.PlayerRead = null;
         reader.Players = new(Sample(b, 20), false);
         Check((await Read()).Count == 2, "部分玩家列表按身份合并");
         reader.Players = new(Sample(a, 30), false);

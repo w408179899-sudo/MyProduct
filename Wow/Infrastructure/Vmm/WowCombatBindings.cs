@@ -96,7 +96,12 @@ internal sealed class WowCombatBindings
         }
 
         // Rebuild only on catalog/configuration changes. Resolve also diagnoses unbound slots.
-        var entries = _spells.Where(id => !_attackToggle || id != MeleeStart.Spell)
+        AvailabilityRanges = RangesFor(_spells);
+    }
+
+    internal ImmutableArray<(int Offset, int Length)> RangesFor(IEnumerable<uint> spells)
+    {
+        var entries = spells.Where(id => !_attackToggle || id != MeleeStart.Spell)
             .SelectMany(id => _confirmed.GetValueOrDefault(id, []))
             .Select(slot => slot.Slot - 1).Distinct().Order();
         var ranges = ImmutableArray.CreateBuilder<(int Offset, int Length)>();
@@ -107,7 +112,7 @@ internal sealed class WowCombatBindings
             else
                 ranges.Add((entry, 1));
         }
-        AvailabilityRanges = ranges.ToImmutable();
+        return ranges.ToImmutable();
     }
 
     internal ImmutableArray<SkillBarEntry>? Slots(uint id) =>

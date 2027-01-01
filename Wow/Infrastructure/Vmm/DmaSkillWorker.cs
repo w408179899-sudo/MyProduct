@@ -315,7 +315,6 @@ internal sealed class DmaSkillWorker(DeviceProbeGuard guard, string installRoot,
 
                             async Task RunWorkAsync(Action requestRecovery, CancellationToken cancellationToken)
                             {
-                                var reconcile = true;
                                 while (authorized())
                                 {
                                     cancellationToken.ThrowIfCancellationRequested();
@@ -330,8 +329,7 @@ internal sealed class DmaSkillWorker(DeviceProbeGuard guard, string installRoot,
                                     else
                                     {
                                         await session.ConfigureAutomationAsync(resolved, cancellationToken).ConfigureAwait(false);
-                                        await RunPhaseAsync(requestRecovery, resolved, reconcile, cancellationToken).ConfigureAwait(false);
-                                        if (resolved.AutoHuntEnabled) reconcile = false;
+                                        await RunPhaseAsync(requestRecovery, resolved, cancellationToken).ConfigureAwait(false);
                                     }
                                     cancellationToken.ThrowIfCancellationRequested();
                                     if (!authorized()) return;
@@ -367,7 +365,7 @@ internal sealed class DmaSkillWorker(DeviceProbeGuard guard, string installRoot,
                                 }
                             }
 
-                            async Task RunPhaseAsync(Action requestRecovery, AccountAutomationSettings runAutomation, bool reconcile,
+                            async Task RunPhaseAsync(Action requestRecovery, AccountAutomationSettings runAutomation,
                                 CancellationToken cancellationToken)
                             {
                                 var stall = new HuntStallTracker(requestRecovery, pendingTrade: session.HasActiveTrade, logger: logger);
@@ -376,7 +374,7 @@ internal sealed class DmaSkillWorker(DeviceProbeGuard guard, string installRoot,
                                 var monitor = automation.AutoHuntEnabled
                                     ? stall.Progress.WatchAsync(session.HasActiveTrade, stall.RequestProgressRecovery, logger, watch.Token)
                                     : Task.CompletedTask;
-                                try { await RunSkillsAsync(stall, runAutomation, reconcile, cancellationToken).ConfigureAwait(false); }
+                                try { await RunSkillsAsync(stall, runAutomation, cancellationToken).ConfigureAwait(false); }
                                 finally
                                 {
                                     watch.Cancel();
@@ -385,7 +383,7 @@ internal sealed class DmaSkillWorker(DeviceProbeGuard guard, string installRoot,
                                 }
                             }
 
-                            async Task RunSkillsAsync(HuntStallTracker stall, AccountAutomationSettings runAutomation, bool reconcile,
+                            async Task RunSkillsAsync(HuntStallTracker stall, AccountAutomationSettings runAutomation,
                                 CancellationToken cancellationToken)
                             {
                                 var game = new DmaHuntSession(session, keyboard, keyboard,
@@ -408,7 +406,7 @@ internal sealed class DmaSkillWorker(DeviceProbeGuard guard, string installRoot,
                                         .ConfigureAwait(false);
                                     return;
                                 }
-                                if (workflows is not null && (reconcile || session.HasPendingTrade()))
+                                if (workflows is not null && session.HasPendingTrade())
                                 {
                                     reportActivity?.Invoke("核对交易");
                                     await game.ReconcileTradeOnStartAsync(ReleaseForTransitionAsync, cancellationToken).ConfigureAwait(false);

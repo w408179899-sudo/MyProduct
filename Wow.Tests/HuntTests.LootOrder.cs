@@ -125,7 +125,9 @@ internal static partial class HuntTests
         if (leaveRange)
             game.OnMove = () => game.World = game.World with { Position = Position(new(-1, 0, 0)) };
         var moves = game.Moves.Count;
+        var reads = game.FullLootReads;
         await bot.TickAsync(default);
+        if (leaveRange) Check(game.FullLootReads == reads + 1, "接近途中只看尸体状态，不重复读取窗口。");
         if (leaveRange)
             Check(game.Moves.Count == moves + 1 && game.World.Position.Point.X == -1 &&
                 log.Entries.Any(e => e.EventName == "hunt.loot.skipped" && e.Fields["reason"] is "too_far"),
@@ -222,6 +224,84 @@ internal static partial class HuntTests
         }
         Guid[] expected = submitted ? [original.Id, threat.Id] : [threat.Id, original.Id];
         Check(game.LootTargets.SequenceEqual(expected), "未发键的重新排序，已发键的不得重发");
+    }
+
+    internal static async Task SkinRetryAsync(bool defense, bool lateWindow = false)
+    {
+        var old = FreeMonster("原尸体", 15, 1);
+        var threat = FreeMonster("反击", 15, 2) with { Target = Scope.Player };
+        var game = FreeGame(old);
+        var clock = new Clock();
+        var bot = FreeBot(game, clock, new FakeHuntNavigation());
+        await bot.TickAsync(default);
+        ConfirmTarget(game, old);
+        await bot.TickAsync(default);
+        game.Corpses[old.Id] = new(old.Position!.Value, false, true);
+        game.World = game.World with { Target = NoTarget };
+        game.Monsters = new(Scope, []);
+        await bot.TickAsync(default);
+        clock.Advance(600);
+        await bot.TickAsync(default);
+        Check(game.LootActions.SequenceEqual([HuntLootAction.Skin]), "首次剥皮");
+        if (defense)
+        {
+            game.Monsters = new(Scope, [threat]);
+            await bot.TickAsync(default);
+            ConfirmTarget(game, threat);
+            game.World = game.World with { Target = game.World.Target with { Defending = true } };
+            await bot.TickAsync(default);
+            Check(bot.State == HuntState.Fight, "剥皮中进入反击");
+            clock.Advance(11000);
+            game.Corpses[threat.Id] = new(threat.Position!.Value, true, false);
+            game.World = game.World with { Target = NoTarget };
+            game.Monsters = new(Scope, []);
+            game.Loot = LootFrame(old.Id, Start, game.Corpses[old.Id]) with
+                { Selected = Guid.Empty, SoftInteract = threat.Id };
+            for (var i = 0; i < 4 && game.LootTargets.Count == 1; i++)
+            {
+                clock.Advance(150);
+                await bot.TickAsync(default);
+            }
+            Check(game.LootTargets.SequenceEqual([old.Id, threat.Id]), "反击后先拾取当前交互尸体");
+            game.Loot = null;
+            game.Corpses[threat.Id] = game.Corpses[threat.Id] with { Lootable = false };
+        }
+        else
+        {
+            clock.Advance(1999);
+            await bot.TickAsync(default);
+            Check(game.LootTargets.Count == 1, "未满两秒不重复剥皮");
+            clock.Advance(1);
+            if (lateWindow)
+            {
+                await bot.TickAsync(default);
+                clock.Advance(700);
+                game.Loot = LootFrame(old.Id, Start, game.Corpses[old.Id]) with
+                    { SoftInteract = old.Id, OwnWindow = true, WindowOpen = true };
+                await bot.TickAsync(default);
+                game.Loot = game.Loot with { OwnWindow = false, WindowOpen = false };
+                for (var i = 0; i < 5; i++)
+                {
+                    clock.Advance(650);
+                    await bot.TickAsync(default);
+                }
+                Check(game.LootTargets.Count == 1 && bot.State != HuntState.Loot, "迟到的产物窗口阻止重发");
+                return;
+            }
+        }
+        for (var i = 0; i < 7 && game.LootTargets.Count < (defense ? 3 : 2); i++)
+        {
+            await bot.TickAsync(default);
+            clock.Advance(400);
+        }
+        Check(game.LootTargets.Count(id => id == old.Id) == 2 && game.LootActions.Last() == HuntLootAction.Skin,
+            "重新核对后补剥原尸体");
+        for (var i = 0; i < 9; i++)
+        {
+            clock.Advance(500);
+            await bot.TickAsync(default);
+        }
+        Check(game.LootTargets.Count(id => id == old.Id) == 2 && bot.State != HuntState.Loot, "重试仍无响应就结束");
     }
 
     internal static async Task LootVisibleFirstAsync()

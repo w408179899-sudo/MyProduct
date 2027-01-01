@@ -197,17 +197,16 @@ internal sealed class WowSkillBook(WowSkillMemory memory)
             var meta = Pointer(table.AsSpan(8));
             Require(memory.String(memory.UInt64(meta), 64) == "SpellName", "技能名称表身份无效。");
             var data = Pointer(table.AsSpan(0x160));
-            var storage = memory.Read(data, 0xE0);
+            var storage = memory.Read(data, 0xC0);
             var stride = ReadUInt32LittleEndian(storage.AsSpan(0x38));
             var low = ReadUInt32LittleEndian(storage.AsSpan(0x40));
             var high = ReadUInt32LittleEndian(storage.AsSpan(0x44));
             var physical = ReadUInt16LittleEndian(storage.AsSpan(0x48));
             var packedRows = ReadUInt64LittleEndian(storage.AsSpan(8));
             Require(stride == 4 && low <= high, "技能名称表记录布局无效。");
-            var indexCount = BoundedCount(ReadUInt64LittleEndian(storage.AsSpan(0xB8)), 1000000);
-            var sparseCount = BoundedCount(ReadUInt64LittleEndian(storage.AsSpan(0xD8)), 500000);
+            var denseIds = ids.Count(id => id >= low && id <= high);
             var found = new Dictionary<uint, string>();
-            ReadIndex(0xB0, indexCount, 8, (tableRows, offset) =>
+            if (denseIds > 0 && physical != 0 && IsPointer(packedRows)) ReadIndex(storage.AsSpan(0xB0), 1000000, 8, denseIds, (tableRows, offset) =>
             {
                 var row = tableRows.AsSpan(offset);
                 var id = (ulong)ReadUInt32LittleEndian(row) + low;
@@ -215,7 +214,13 @@ internal sealed class WowSkillBook(WowSkillMemory memory)
                 if (id <= high && ids.Contains((uint)id) && rowNumber < physical && IsPointer(packedRows))
                     ReadName((uint)id, packedRows + stride * rowNumber);
             });
-            ReadIndex(0xD0, sparseCount, 16, (tableRows, offset) =>
+            byte[]? sparse = null;
+            if (found.Count < ids.Count)
+            {
+                try { sparse = memory.Read(data + 0xD0, 16); }
+                catch (Exception error) when (IsReadIssue(error)) { }
+            }
+            if (sparse is not null) ReadIndex(sparse, 500000, 16, ids.Count, (tableRows, offset) =>
             {
                 var row = tableRows.AsSpan(offset);
                 var id = ReadUInt32LittleEndian(row);
@@ -223,24 +228,33 @@ internal sealed class WowSkillBook(WowSkillMemory memory)
                     ReadName(id, pointer);
             });
             Require(memory.Relative(memory.Layout.SpellNames + 0x160, 8).AsSpan().SequenceEqual(table.AsSpan(0x160)) &&
-                memory.Read(data + 0xB0, 0x30).AsSpan().SequenceEqual(storage.AsSpan(0xB0)), "技能名称表在读取期间变化。");
+                memory.Read(data + 0xB0, 16).AsSpan().SequenceEqual(storage.AsSpan(0xB0)) &&
+                (sparse is null || memory.Read(data + 0xD0, 16).AsSpan().SequenceEqual(sparse)), "技能名称表在读取期间变化。");
             return found;
 
-            void ReadIndex(int field, int count, int rowSize, Action<byte[], int> readRow)
+            void ReadIndex(ReadOnlySpan<byte> header, int maximum, int rowSize, int needed, Action<byte[], int> readRow)
             {
-                if (count == 0) return;
-                token.ThrowIfCancellationRequested();
-                var address = ReadUInt64LittleEndian(storage.AsSpan(field));
+                var count = BoundedCount(ReadUInt64LittleEndian(header[8..]), maximum);
+                var address = ReadUInt64LittleEndian(header);
                 if (!IsPointer(address)) return;
-                if (ReadRows(address, count)) return;
-
-                // A short read on one page does not invalidate the other index rows.
-                for (var remaining = count; remaining > 0;)
+                // Probe one page first. Bound later batches without making a DMA call for every page.
+                for (var remaining = count; remaining > 0 && found.Count < needed;)
                 {
                     token.ThrowIfCancellationRequested();
-                    var pageBytes = (int)(0x1000 - (address & 0xFFF));
-                    var rows = Math.Min(remaining, Math.Max(1, pageBytes / rowSize));
-                    ReadRows(address, rows);
+                    var page = TablePages.Batch(address, remaining, rowSize);
+                    var rows = remaining == count ? page : Math.Min(remaining, 65536 / rowSize);
+                    if (!ReadRows(address, rows) && rows > page)
+                    {
+                        // Retry only the failed batch page by page, preserving names from other pages.
+                        for (var offset = 0; offset < rows && found.Count < needed;)
+                        {
+                            token.ThrowIfCancellationRequested();
+                            var start = address + (uint)(offset * rowSize);
+                            var size = TablePages.Batch(start, rows - offset, rowSize);
+                            ReadRows(start, size);
+                            offset += size;
+                        }
+                    }
                     address += (uint)(rows * rowSize);
                     remaining -= rows;
                 }
@@ -250,7 +264,7 @@ internal sealed class WowSkillBook(WowSkillMemory memory)
                     byte[] bytes;
                     try { bytes = memory.Read(start, rows * rowSize); }
                     catch (Exception error) when (IsReadIssue(error)) { return false; }
-                    for (var offset = 0; offset < bytes.Length; offset += rowSize) readRow(bytes, offset);
+                    for (var offset = 0; offset < bytes.Length && found.Count < needed; offset += rowSize) readRow(bytes, offset);
                     return true;
                 }
             }

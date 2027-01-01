@@ -677,14 +677,20 @@ internal static partial class HuntTests
             var game = FreeGame(elite);
             var clock = new Clock();
             var nav = new FakeHuntNavigation();
-            var bot = FreeBot(game, clock, nav);
+            var stealth = reason == "ordinary";
+            if (stealth) game.World = game.World with
+            {
+                OtherPlayers = game.World.OtherPlayers.Add(Guid.NewGuid(), Start), StealthKey = "F8"
+            };
+            var bot = FreeBot(game, clock, nav, stealth ? Settings with { Mode = HuntMode.Free,
+                PlayerStrategy = NearbyPlayerStrategy.RogueStealth, PlayerRadius = 60 } : null);
             bool? continued = null;
             game.FollowMovement = async (request, keep, token) =>
             {
                 Check(request.EscapeTurn && request.EscapeArcClear is { } clear &&
                     clear(Start, new(-2,0,0)) && !clear(Start, new(2,0,0)),
                     "撤离起步弧线只允许远离已覆盖角色的精英。");
-                game.World = game.World with { Position = Position(new(-4,0,0)) };
+                game.World = game.World with { Position = Position(new(-4,0,0)), OtherPlayers = game.World.OtherPlayers.Clear() };
                 clock.Advance(750);
                 Check(await keep(game.World, token), "原路线安全时持续行走。");
                 game.Monsters = reason switch
@@ -700,6 +706,8 @@ internal static partial class HuntTests
                 return HuntMove.Interrupted;
             };
             await bot.TickAsync(default);
+            if (stealth) Check(game.StealthKeys.SequenceEqual(["F8"]), "撤离期间未查玩家不等于玩家已经离开");
+            Check(game.SafetyReads > 0, "危险圈起步复核不能等待附近玩家列表");
             Check(continued == (reason == "attack") && nav.RecoveryCalls == 0, $"{reason} 受击继续撤离，路线失效才中断。");
             if (reason != "new") continue;
             game.FollowMovement = null;
@@ -750,6 +758,8 @@ internal static partial class HuntTests
         });
         await bot.TickAsync(default);
         Check(nav.RecoveryCalls == 1 && game.Moves.Single().Route.Points.Last() == exit, "圈内先走一小段安全退路。");
+        Check(game.SafetyReads == 3 && game.Moves.Single() is { IsEscape: true, EscapeTurn: false },
+            "无完整出口时起点、出发和落点复核都不读玩家，保留原有小步转向");
         await bot.TickAsync(default);
         Check(game.Moves.Count == 2 && game.Moves.Last().Route.Points.Last() == destination, "出圈后继续前往原目的地。");
     }

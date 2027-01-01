@@ -67,7 +67,6 @@ internal sealed partial class WowSkillReader(WowReadOnlyVmm vmm, bool contest = 
         _statusPlan = new(automation.ObservedStatusSkills());
         care = automation.Care;
         _careRules = care.Rules.Where(rule => rule.IsConfigured).ToArray();
-        _careActions = _careRules.Select(rule => rule.Action).Distinct().ToArray();
         ConfigureCombatSkills(automation);
     }
 
@@ -194,6 +193,9 @@ internal sealed partial class WowSkillReader(WowReadOnlyVmm vmm, bool contest = 
             _statusBindings = null;
             _ranges = new(_memory);
             _inventoryLayout = null;
+            _spaceLayout = null;
+            _bagUseLayout = null;
+            _equippedOnlyLayout = null;
             _durabilityLayout = null;
             _walletCopperOffset = null;
             _recoveryUi = null;
@@ -238,6 +240,19 @@ internal sealed partial class WowSkillReader(WowReadOnlyVmm vmm, bool contest = 
         return slots;
     }
 
+    internal static (ImmutableArray<LearnedSkill> Skills, bool Complete, ImmutableDictionary<uint, string> Names) ReadCatalogSkills(
+        WowSkillBook book, ImmutableArray<SkillBarEntry> slots, bool includePet, CancellationToken token)
+    {
+        if (includePet) return book.Read(token);
+
+        // Startup needs only action IDs. SpellName is independent of the learned-spell table.
+        var ids = slots.Where(s => !s.PetBar && s.Kind == SkillBarActionKind.Spell && s.Id != 0)
+            .Select(s => s.Id).Distinct().Order().ToArray();
+        var names = book.ObserveNames(ids, token);
+        return (ids.Select(id => new LearnedSkill(id, names.GetValueOrDefault(id) ?? $"技能 #{id}", false))
+            .ToImmutableArray(), true, names);
+    }
+
     private SkillObservation<SkillCatalog> ObserveCatalog(CancellationToken token, bool includePet)
     {
         var layout = _memory.Layout;
@@ -272,28 +287,18 @@ internal sealed partial class WowSkillReader(WowReadOnlyVmm vmm, bool contest = 
             Add(i + 1, petBar: true, kind, id);
         }
 
-        ImmutableArray<LearnedSkill> learned;
-        var names = ImmutableDictionary<uint, string>.Empty;
-        bool playerBookComplete;
-        string? bookIssue = null;
-        try { (learned, playerBookComplete, names) = _book.Read(token, includePet); }
-        catch (Exception error) when (!includePet && IsReadIssue(error))
-        {
-            learned = [];
-            playerBookComplete = false;
-            bookIssue = error.Message;
-        }
+        var entries = slots.ToImmutable();
+        var (learned, playerBookComplete, names) = ReadCatalogSkills(_book, entries, includePet, token);
         Require(ReadPage() == page &&
             ReadSlots().AsSpan().SequenceEqual(raw) &&
             (!includePet || _memory.Relative(layout.ActivePets, 16).AsSpan().SequenceEqual(pet)) &&
             (!hasPet || _memory.Relative(layout.PetSlots, petRows.Length).AsSpan().SequenceEqual(petRows)),
             "技能快捷栏在读取期间变化。");
-        return new(new(bindingPage, learned, slots.ToImmutable()), incompleteKeys.Count == 0 && playerBookComplete)
+        return new(new(bindingPage, learned, entries) { ActionBarOnly = !includePet }, incompleteKeys.Count == 0 && playerBookComplete)
         {
             SpecialActionBar = page.Special,
             SkillNames = names,
             PlayerBookComplete = playerBookComplete,
-            Issue = bookIssue,
             StartupKeyIssue = firstKeyIssue,
             StartupKeyFailure = keyFailure,
             UnobservedSkillKeys = incompleteKeys.ToImmutable(),
@@ -332,42 +337,60 @@ internal sealed partial class WowSkillReader(WowReadOnlyVmm vmm, bool contest = 
     public SkillObservation<SkillCombatFrame> ObserveCombatInput(SkillGameSession session, uint spellId, CancellationToken token) =>
         ObserveCombat(session, token, spellId);
 
-    private SkillObservation<SkillCombatFrame> ObserveCombat(SkillGameSession session, CancellationToken token, uint? inputSpellId)
+    public SkillObservation<SkillCombatFrame> ObserveCombatInput(SkillGameSession session, uint spellId, bool opening, CancellationToken token) =>
+        ObserveCombat(session, token, spellId, opening);
+
+    internal static uint[] CombatScope(uint[] configured, AccountSkillSettings? rogue, uint? requested, bool opening)
+    {
+        if (requested is not { } id || id == MeleeStart.Spell) return configured;
+        if (!configured.Contains(id)) return [];
+        // RoguePlanner.Choose must be able to veto a changed priority at dispatch.
+        if (opening || rogue is null) return [id];
+        return configured.Where(candidate => candidate == id || rogue.Priority.Any(skill => skill.SpellId == candidate)).ToArray();
+    }
+
+    private SkillObservation<SkillCombatFrame> ObserveCombat(SkillGameSession session, CancellationToken token, uint? inputSpellId,
+        bool openingInput = false)
     {
         var layout = _memory.Layout;
         var now = ReadUInt32LittleEndian(_memory.Relative(layout.GameClock, 4));
-        var selector = _memory.Relative(layout.SelectedTarget, 20);
+        var requestedSkills = CombatScope(_configured, RogueSkills, inputSpellId, openingInput);
         var verifyEffects = inputSpellId is { } requested && _effectUtilities.Contains(requested);
         var units = _units.Read(session, token, contest, _huntSession == session ? _hunt : null,
             _huntSession == session ? PetCombat() : null, RogueSkills is not null ? now : null, _sliceIds,
-            verifyEffects || _effectUtilities.Count > 0 || RecordCombatDetails && _huntSession == session ? now : null,
-            inputSpellId is null, _watchTargetCast, verifyEffects, _rearSkills.Count!=0);
-        var cooldowns = ReadCooldowns(token);
+            verifyEffects || inputSpellId is null && (_effectUtilities.Count > 0 || RecordCombatDetails && _huntSession == session) ? now : null,
+            inputSpellId is null, _watchTargetCast, verifyEffects, _rearSkills.Overlaps(requestedSkills));
+        ImmutableArray<SkillCooldown> cooldowns = [];
         var page = default((int Page, bool Special));
         byte[] requirements = [], resources = [];
         MeleeStartReadings? attack = null;
         var attackMissed = false;
         var actions = ImmutableArray.CreateBuilder<CombatSpellReadings>();
         var failures = new List<(uint SpellId, Exception Error)>();
-        ushort? difficulty = null;
-        if (units.Target.Attackable && _configured.Length != 0)
+        WowSkillRanges.Sample? rangeSample = null;
+        if (units.Target.Attackable && requestedSkills.Length != 0)
         {
             page = ReadPage();
-            if (!page.Special && (_combatBindings.Page is not { } startupPage || page.Page == startupPage))
+            var blocked = _combatBindings.PageBlock(page.Page, page.Special) is not null || units.Rogue is { Stealthed: true };
+            // Ordinary combat samples can still be confirming a previous key through the GCD.
+            cooldowns = ReadBarCooldowns(_memory, token, blocked && inputSpellId.HasValue);
+            if (!blocked)
             {
                 requirements = new byte[SlotCount];
                 resources = new byte[SlotCount];
-                foreach (var (offset, length) in _combatBindings.AvailabilityRanges)
+                var ranges = ReferenceEquals(requestedSkills, _configured) ? _combatBindings.AvailabilityRanges :
+                    _combatBindings.RangesFor(requestedSkills);
+                foreach (var (offset, length) in ranges)
                 {
                     _memory.Relative(layout.ActionRequirements + (uint)offset, length).CopyTo(requirements, offset);
                     _memory.Relative(layout.ActionResources + (uint)offset, length).CopyTo(resources, offset);
                 }
             }
-            foreach (var id in _configured)
+            foreach (var id in requestedSkills)
             {
                 token.ThrowIfCancellationRequested();
                 var slots = _combatBindings.Slots(id);
-                if (RogueSkills is not null && inputSpellId == id && slots is { } boundSlots)
+                if (!blocked && RogueSkills is not null && inputSpellId == id && slots is { } boundSlots)
                 {
                     foreach (var slot in boundSlots)
                     {
@@ -409,7 +432,7 @@ internal sealed partial class WowSkillReader(WowReadOnlyVmm vmm, bool contest = 
                 {
                     try
                     {
-                        range = _ranges.Read(id, difficulty ??= _ranges.ReadDifficulty());
+                        range = _ranges.Read(id, rangeSample ??= new(_ranges.ReadDifficulty()));
                         if (checkOpeningRange || hunterShot && range is { Maximum: > 5 } shot && (shot.Minimum > 0 || (shot.Flags & 2) != 0))
                         {
                             checkShot = hunterShot;
@@ -437,7 +460,7 @@ internal sealed partial class WowSkillReader(WowReadOnlyVmm vmm, bool contest = 
                 { ChaseUtility = _chaseUtilities.Contains(id), RequiresRear = _rearSkills.Contains(id) });
             }
             Require(ReadPage() == page, "战斗动作页在读取期间变化。");
-            if (difficulty is { } before)
+            if (rangeSample?.Difficulty is { } before)
                 Require(_ranges.ReadDifficulty() == before, "技能射程读取期间世界难度已变化。");
         }
 
@@ -449,6 +472,7 @@ internal sealed partial class WowSkillReader(WowReadOnlyVmm vmm, bool contest = 
             catch (Exception error) when (IsReadIssue(error)) { failures.Add((hawk.SpellId, error)); }
         }
 
+        var selector = units.InitialSelector;
         Require(_memory.Relative(layout.SelectedTarget, selector.Length).AsSpan().SequenceEqual(selector),
             "锁定目标在技能读取期间变化。");
         var frame = new SkillCombatFrame(session, units.Target.Id, false, now, units.Casting, units.CastStart, units.Channel,
@@ -468,7 +492,7 @@ internal sealed partial class WowSkillReader(WowReadOnlyVmm vmm, bool contest = 
             RangedSkillReadFailures = failures,
             CombatActions = new(now, cooldowns, units.Distance, units.Reach, _hunterMelee.Count != 0,
                 limitHuntSkillReach, page.Page, page.Special, _combatBindings.Page, requirements, resources,
-                actions.ToImmutable(), difficulty, hawkSummons, attackLimit, attack)
+                actions.ToImmutable(), rangeSample?.Difficulty, hawkSummons, attackLimit, attack)
         };
     }
 
@@ -480,9 +504,20 @@ internal sealed partial class WowSkillReader(WowReadOnlyVmm vmm, bool contest = 
 
     // The 71346 SpellCategories table confirms these Arcane Shot ranks share cooldown 1173.
     // A different spell can start the shared cooldown before we observe an Arcane Shot row.
-    private ImmutableArray<SkillCooldown> ReadCooldowns(CancellationToken token, WowSkillMemory? source = null)
+    private ImmutableArray<SkillCooldown> ReadCooldowns(CancellationToken token, WowSkillMemory? source = null) =>
+        ReadCooldownChain(source ?? _memory, token);
+
+    internal static ImmutableArray<SkillCooldown> ReadBarCooldowns(WowSkillMemory memory, CancellationToken token,
+        bool blocked, CareAction[]? actions = null)
     {
-        var memory = source ?? _memory;
+        // A key-only consumable has no item ID to match. Skills still need the global cooldown.
+        if (blocked || actions is not null && !actions.Any(a => a.Method == CareMethod.Skill || a.ActionId != 0))
+            return [];
+        return ReadCooldownChain(memory, token);
+    }
+
+    private static ImmutableArray<SkillCooldown> ReadCooldownChain(WowSkillMemory memory, CancellationToken token)
+    {
         // The player SpellHistory is independent from the pet (+0xB8) and the charges head (+0x40).
         var head = ReadUInt64LittleEndian(memory.Relative(memory.Layout.History + 0x10, 8));
         var pointer = head;
@@ -491,14 +526,13 @@ internal sealed partial class WowSkillReader(WowReadOnlyVmm vmm, bool contest = 
         while (pointer != 0 && (pointer & 1) == 0)
         {
             token.ThrowIfCancellationRequested();
-            Require(seen.Add(pointer) && seen.Count <= 4096, "技能冷却记录链无效。");
-            var node = memory.Read(pointer, 0x40);
-            var spell = ReadUInt32LittleEndian(node.AsSpan(0x10));
-            var category = ReadUInt32LittleEndian(node.AsSpan(0x24));
-            output.Add(new(spell, U32(0x1C), U32(0x20), category, U32(0x28), U32(0x2C),
-                U32(0x38), U32(0x34), U32(0x3C), node[0x30] != 0, U32(0x14)));
-            pointer = ReadUInt64LittleEndian(node.AsSpan(8));
-            uint U32(int offset) => ReadUInt32LittleEndian(node.AsSpan(offset));
+            Require(IsPointer(pointer) && seen.Add(pointer) && seen.Count <= 4096, "技能冷却记录链无效。");
+            const int start = 8; // The previous link is not used during forward traversal.
+            var node = memory.Read(pointer + start, 0x40 - start);
+            output.Add(new(U32(0x10), U32(0x1C), U32(0x20), U32(0x24), U32(0x28), U32(0x2C),
+                U32(0x38), U32(0x34), U32(0x3C), node[0x30 - start] != 0, U32(0x14)));
+            pointer = ReadUInt64LittleEndian(node);
+            uint U32(int offset) => ReadUInt32LittleEndian(node.AsSpan(offset - start));
         }
         Require(ReadUInt64LittleEndian(memory.Relative(memory.Layout.History + 0x10, 8)) == head,
             "技能冷却链在读取期间变化。");
@@ -510,7 +544,7 @@ internal sealed partial class WowSkillReader(WowReadOnlyVmm vmm, bool contest = 
         var memory = source ?? _memory;
         var layout = memory.Layout;
         var page = ReadInt32LittleEndian(memory.Relative(layout.MainPage, 4));
-        var bonus = ReadInt32LittleEndian(memory.Relative(layout.BonusPage, 4));
+        var bonus = page == 0 ? ReadInt32LittleEndian(memory.Relative(layout.BonusPage, 4)) : -1;
         var flags = ReadUInt32LittleEndian(memory.Relative(layout.PageFlags, 4));
         Require(page is >= 0 and < 34 && bonus is >= -1 and < 34, "技能动作页编号无效。");
         if (page == 0 && bonus >= 0) page = bonus;

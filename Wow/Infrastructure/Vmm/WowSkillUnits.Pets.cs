@@ -10,13 +10,16 @@ internal sealed partial class WowSkillUnits
 {
     private readonly Dictionary<Guid, UnitRef> _petUnits = [];
 
-    private ImmutableArray<HuntPetCombat> ReadLocalPets(SkillGameSession session, ulong manager,
-        WowPetCombatLayout layout, CancellationToken token, out bool hasActivePet, bool readTarget = true)
-        => ReadLocalPets(session,manager,layout,token,out hasActivePet,out _,readTarget);
+    private enum PetReadScope { World, Care, CombatOnly }
+
+    private bool HasPetInCombat(SkillGameSession session, ulong manager, WowPetCombatLayout layout, CancellationToken token) =>
+        !ReadLocalPets(session, manager, layout, token, out _, out _, out _, PetReadScope.CombatOnly).IsEmpty;
 
     private ImmutableArray<HuntPetCombat> ReadLocalPets(SkillGameSession session, ulong manager,
-        WowPetCombatLayout layout, CancellationToken token, out bool hasActivePet, out PetVitals? observedPets, bool readTarget = true)
+        WowPetCombatLayout layout, CancellationToken token, out bool hasActivePet, out PetVitals? observedPets,
+        out CareResource? firstLivingHealth, PetReadScope scope = PetReadScope.World)
     {
+        firstLivingHealth = null;
         var unresolved = false;
         var dead = 0;
         double? lowest = null;
@@ -44,15 +47,16 @@ internal sealed partial class WowSkillUnits
             _petUnits[id] = pet;
             var owner = new Guid(memory.Read(pet.Object + layout.OwnerOffset, 16));
             var inCombat = owner == session.Player && IsInCombat(pet);
-            if (owner == session.Player)
+            if (owner == session.Player && (scope != PetReadScope.CombatOnly || inCombat))
             {
                 var hp = Health(pet.Object);
                 if (!hp.Alive) dead++;
                 else
                 {
+                    firstLivingHealth ??= new(hp.Current, hp.Maximum);
                     lowest = Math.Min(lowest ?? 100,100d*hp.Current/hp.Maximum);
                     hasActivePet = true;
-                    combat.Add(new(id, readTarget && inCombat ? layout.ReadTarget(pet.Object, memory.Read) : Guid.Empty, inCombat));
+                    combat.Add(new(id, scope == PetReadScope.World && inCombat ? layout.ReadTarget(pet.Object, memory.Read) : Guid.Empty, inCombat));
                 }
             }
             Require(Valid(pet) && new Guid(memory.Read(pet.Object + layout.OwnerOffset, 16)) == owner &&
@@ -63,7 +67,7 @@ internal sealed partial class WowSkillUnits
             "活动宠物列表在读取期间变化。");
         foreach (var id in _petUnits.Keys.Where(id => !seen.Contains(id)).ToArray())
             _petUnits.Remove(id);
-        observedPets = unresolved ? null : new(combat.Count,dead,lowest);
+        observedPets = unresolved || scope != PetReadScope.World ? null : new(combat.Count, dead, lowest);
         return combat.ToImmutable();
 
         bool IsInCombat(UnitRef pet) =>

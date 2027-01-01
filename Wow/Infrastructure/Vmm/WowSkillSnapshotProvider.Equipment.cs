@@ -58,7 +58,7 @@ internal sealed partial class WowSkillReader : IWowInventoryAccessSource
     public SkillObservation<EquipmentInventory> ObserveEquipmentInventory(SkillGameSession session, CancellationToken token)
     {
         var memory = EquipmentMemory(session);
-        _equipmentLayout ??= WowInventoryLayout.Resolve(memory.Relative).WithDurability(memory.Relative);
+        _equipmentLayout ??= WowInventoryLayout.Resolve(memory.Relative, InventoryLayoutScope.Equipment);
         return new(_equipmentUnits.ReadEquipmentInventory(session, _equipmentLayout, token), true);
     }
 
@@ -130,8 +130,9 @@ internal sealed partial class WowSkillSnapshotProvider
             (SkillObservation<T>)(object)new SkillObservation<BagExpansionInventory>(new(current.Session, false, 0, [], []), true);
     }
 
-    internal Task<PublishedWowSnapshot<EquipmentInventory>?> TryScanEquipmentAsync(SkillGameSession session, CancellationToken token) =>
-        TryScanInventoryAsync(EquipmentItems, session, token);
+    internal Task<PublishedWowSnapshot<EquipmentInventory>?> TryScanEquipmentAsync(SkillGameSession session, CancellationToken token, bool confirming = true) =>
+        confirming ? TryScanInventoryAsync(EquipmentItems, session, token) :
+            TryOptionalBagScanAsync(EquipmentItems, session, token);
 
     internal Task<PublishedWowSnapshot<EquipmentInventory>?> TryReadEquipmentPublicationAsync(SkillGameSession session, CancellationToken token) =>
         ReadPublishedAsync(EquipmentItems, token, expectedSession: session);

@@ -13,6 +13,7 @@ internal sealed partial class HuntController
     private static readonly TimeSpan LootTimeout = TimeSpan.FromSeconds(20);
     private static readonly TimeSpan LootOpenTimeout = TimeSpan.FromSeconds(2);
     private static readonly TimeSpan SkinTimeout = TimeSpan.FromSeconds(10);
+    private static readonly TimeSpan SkinFeedbackWait = TimeSpan.FromSeconds(2);
     private static readonly TimeSpan LootWindowTimeout = TimeSpan.FromMilliseconds(1500);
     private static readonly TimeSpan MaintenanceLootTimeout = TimeSpan.FromSeconds(5);
     private static readonly TimeSpan LootPlanLimit = TimeSpan.FromSeconds(2);
@@ -81,7 +82,7 @@ internal sealed partial class HuntController
             var pending = bestEffort
                 ? queue.TakeAt(Math.Max(0, queue.Pending.FindIndex(pending => pending.Target == frame.Target.Id)))
                 : await TakeNearestLootAsync(frame, queue, survey, token).ConfigureAwait(false);
-            queue.Active = new(pending.Target) { QueueSize = queue.Pending.Count + 1 };
+            queue.Start(pending);
         }
         var attempt = queue.Active;
         attempt.Resume(_clock.GetUtcNow());
@@ -120,16 +121,16 @@ internal sealed partial class HuntController
         {
             var target = queue.InterruptedTargets.First();
             if (bestEffort) queue.InterruptedTargets.Remove(target);
-            var loot = await game.ReadLootAsync(target, token).ConfigureAwait(false);
+            var original = await game.ReadEngagementAsync(frame.Session, target, token).ConfigureAwait(false);
             if (!bestEffort) queue.InterruptedTargets.Remove(target);
-            if (loot.Session != frame.Session || loot.Id != target || loot.Corpse is not { } corpse)
+            if (original?.Session != frame.Session || original.Id != target || original.CorpsePosition is not { } position)
             {
                 learning?.FinishDeferred(target, killed: false);
                 continue;
             }
 
-            RecordConfirmedKill(target,frame,corpse.Position);
-            if (settings.EnableLoot) queue.Enqueue(target, corpse.Position);
+            RecordConfirmedKill(target, frame, position);
+            if (settings.EnableLoot) queue.Enqueue(target, position);
             _returnAfterFight |= settings.ReturnHomeAfterCombat && settings.Mode == HuntMode.Stationary;
         }
     }
@@ -180,16 +181,17 @@ internal sealed partial class HuntController
                 if (entry.Position is not { } position)
                 {
                     // Death can be known before the selected target exposes a corpse position.
-                    HuntLoot observed;
-                    try { observed = await game.ReadLootAsync(entry.Target, token).ConfigureAwait(false); }
+                    HuntEngagement? observed;
+                    try { observed = await game.ReadEngagementAsync(frame.Session, entry.Target, token).ConfigureAwait(false); }
                     catch (HuntSnapshotTimeoutException error) when (!token.IsCancellationRequested)
                     {
                         logger.Warn("hunt.loot.position_unavailable", new Dictionary<string, object?>
                             { ["target"] = entry.Target, ["channel"] = error.Channel });
                         continue;
                     }
-                    if (observed.Session != frame.Session || observed.Id != entry.Target || observed.Corpse is not { } corpse) continue;
-                    position = corpse.Position;
+                    if (observed?.Session != frame.Session || observed.Id != entry.Target ||
+                        observed.CorpsePosition is not { } point) continue;
+                    position = point;
                     queue.Pending[index] = entry with { Position = position };
                 }
 
@@ -260,11 +262,14 @@ internal sealed partial class HuntController
             LogLoot(ownWindow ? "hunt.loot.step_window_still_open" : "hunt.loot.step_window_gone", attempt, loot);
             return false;
         }
+        if (attempt.SkinRetry && attempt.Phase == LootPhase.CheckSkin && (ownWindow || loot.Skinning))
+            attempt.SetPhase(LootPhase.WaitSkin, now);
         if (attempt.Phase == LootPhase.Find && ownWindow) attempt.SetPhase(LootPhase.WaitLoot, now);
         attempt.WindowSeen |= ownWindow;
 
         if (attempt.Phase == LootPhase.WaitSkin && loot.Skinning)
         {
+            attempt.DefenseInterrupted = false;
             attempt.SkinCastSeen = true;
             if (bestEffort) return WaitForLoot(attempt, loot, elapsed, SkinTimeout, "hunt.skin.unconfirmed");
             attempt.Since = now;
@@ -302,6 +307,31 @@ internal sealed partial class HuntController
                 attempt.Completed = true;
                 return false;
             }
+            // Only a still-skinnable corpse with no active interaction permits a second input.
+            if (!bestEffort && (attempt.DefenseInterrupted || elapsed >= SkinFeedbackWait) &&
+                loot.Corpse is { Skinnable: true, Lootable: false } corpse && !loot.TargetAlive)
+            {
+                if (attempt.SkinRetry)
+                {
+                    LogLootEnd(attempt, "retry_unconfirmed", "hunt.skin.unconfirmed", loot, SkinFeedbackWait);
+                    return false;
+                }
+                var current = loot.Selected != Guid.Empty && loot.Selected != attempt.Target
+                    ? loot.Selected : loot.SoftInteract;
+                var index = _huntLoot.Pending.FindIndex(p => p.Target == current);
+                LogLoot("hunt.skin.retry_pending", attempt, loot,
+                    index >= 0 ? "other_corpse_first" : attempt.DefenseInterrupted ? "defense" : "no_feedback");
+                if (index >= 0)
+                {
+                    var next = _huntLoot.TakeAt(index);
+                    _huntLoot.Pending.Add(new(attempt.Target, corpse.Position, SkinRetry: true));
+                    _huntLoot.Start(next);
+                }
+                else attempt.PrepareSkinRetry();
+                return true;
+            }
+            if (!bestEffort && !attempt.SkinCastSeen && elapsed >= SkinFeedbackWait)
+                return WaitForLoot(attempt, loot, elapsed, SkinFeedbackWait, "hunt.skin.unconfirmed");
             if (loot.Corpse is { Skinnable: true } or { Lootable: true })
             {
                 attempt.SkinResultAt = null;
@@ -333,8 +363,9 @@ internal sealed partial class HuntController
 
         var action = attempt.Phase == LootPhase.Find && loot.Corpse is { Lootable: true }
             ? HuntLootAction.Loot : HuntLootAction.Skin;
-        var timeout = action == HuntLootAction.Loot ? lootTimeout : SkinTimeout;
+        var timeout = action == HuntLootAction.Loot ? lootTimeout : attempt.SkinRetry ? SkinFeedbackWait : SkinTimeout;
         // Resolve submitted interactions above before considering a new approach.
+        if (attempt.SkinRetry && loot.TargetAlive) return false;
         if (SkipDistantCorpse(loot)) return false;
         if (loot.Selected != Guid.Empty && loot.Selected != attempt.Target)
         {
@@ -455,7 +486,7 @@ internal sealed partial class HuntController
         if (await game.TryLootAsync(loot, action, token, current => current.Corpse is { } live &&
             ClearLootLine(current.Position, live.Position, token)).ConfigureAwait(false))
         {
-            if (action == HuntLootAction.Loot) attempt.Since = _clock.GetUtcNow();
+            if (action == HuntLootAction.Loot || !bestEffort) attempt.Since = _clock.GetUtcNow();
             LogLoot(action == HuntLootAction.Loot ? "hunt.loot.request" : "hunt.skin.request", attempt, loot);
         }
         else
@@ -523,7 +554,7 @@ internal sealed partial class HuntController
             }
             attempt.ResetFailures();
 
-            var current = await game.ReadWorldAsync(token).ConfigureAwait(false);
+            var current = await game.ReadServiceWorldAsync(token).ConfigureAwait(false);
             if (current.Session != frame.Session || current.Life != HuntLife.Alive ||
                 PathRecordingBuffer.Distance(current.Position.Point, route.Start) > 1.5 ||
                 !await KeepCorpseAsync(current, token).ConfigureAwait(false)) return HuntMove.Interrupted;
@@ -562,17 +593,24 @@ internal sealed partial class HuntController
                 interruptedForDefense = true;
                 return false;
             }
-            var value = await game.ReadLootAsync(target, cancellation).ConfigureAwait(false);
-            if (value.Session != frame.Session || current.Session != frame.Session || value.Id != target ||
+            if (current.Session != frame.Session) return false;
+            var value = await game.ReadCorpseApproachAsync(frame.Session, target, cancellation).ConfigureAwait(false);
+            if (value?.Session != frame.Session || value.Id != target ||
                 value.Life != HuntLife.Alive || value.Selected != Guid.Empty && value.Selected != target ||
                 value.Corpse is not { } corpse ||
                 (action == HuntLootAction.Loot ? !corpse.Lootable : corpse.Lootable || !corpse.Skinnable)) return false;
-            outsideRange |= SkipDistantCorpse(value);
+            var distance = PathRecordingBuffer.Distance(value.Position.Point, corpse.Position);
+            if (distance > MaxLootDistance)
+            {
+                outsideRange = true;
+                LogLootEnd(attempt, "too_far", approach: value);
+            }
             if (outsideRange) return false;
             if (!approaching) return true;
-            if (!walkingStraight && !value.CorpseWithinReach) return true;
+            var withinReach = distance <= (double)HuntLoot.Reach;
+            if (!walkingStraight && !withinReach) return true;
             var visible = ClearLootLine(value.Position, corpse.Position, cancellation);
-            reachedInteractionRange = value.CorpseWithinReach && visible;
+            reachedInteractionRange = withinReach && visible;
             if (reachedInteractionRange) return false;
             return (!walkingStraight || visible) && PathRecordingBuffer.Distance(position, corpse.Position) < .5;
         }
@@ -585,14 +623,24 @@ internal sealed partial class HuntController
     private void ScheduleLootInventoryChecks()
     {
         _nextAutoEquip = default;
+        _nextBagSpaceCheck = default;
+        if (_nextSupplyCheck <= _clock.GetUtcNow() + SupplyCheckInterval) _nextSupplyCheck = default;
         _bagExpansionPending = bagExpansion is not null;
-        _initialBagCheck = false;
     }
 
     private void LogLootEnd(LootAttempt attempt, string reason, string eventName = "hunt.loot.skipped",
-        HuntLoot? snapshot = null, TimeSpan? budget = null, string? waitOutcome = null, double? waitMs = null)
+        HuntLoot? snapshot = null, TimeSpan? budget = null, string? waitOutcome = null, double? waitMs = null,
+        HuntCorpseApproach? approach = null)
     {
         var fields = LootFields(attempt, snapshot);
+        if (approach?.Corpse is { } corpse)
+        {
+            fields["distance"] = PathRecordingBuffer.Distance(approach.Position.Point, corpse.Position);
+            fields["heightDelta"] = corpse.Position.Z - approach.Position.Point.Z;
+            fields["selectedId"] = approach.Selected;
+            fields["lootable"] = corpse.Lootable;
+            fields["skinnable"] = corpse.Skinnable;
+        }
         fields["reason"] = reason;
         fields["budgetMs"] = budget?.TotalMilliseconds;
         fields["waitOutcome"] = waitOutcome;
@@ -642,6 +690,13 @@ internal sealed partial class HuntController
                 Pending.Add(new(target, position));
         }
 
+        [System.Diagnostics.CodeAnalysis.MemberNotNull(nameof(Active))]
+        internal void Start(PendingLoot pending)
+        {
+            Active = new(pending.Target) { QueueSize = Pending.Count + 1 };
+            if (pending.SkinRetry) Active.PrepareSkinRetry();
+        }
+
         internal PendingLoot TakeAt(int index)
         {
             var pending = Pending[index];
@@ -671,6 +726,17 @@ internal sealed partial class HuntController
         internal bool Completed;
         internal bool WasSubmitted;
         internal bool SkinCastSeen;
+        internal bool DefenseInterrupted;
+        internal bool SkinRetry;
+
+        internal void PrepareSkinRetry()
+        {
+            SetPhase(LootPhase.CheckSkin, null);
+            SkinRetry = true;
+            DefenseInterrupted = false;
+            SkinCastSeen = false;
+            SkinResultAt = null;
+        }
         internal bool Faced;
         internal bool PlanApproach;
         internal bool Approaching;
@@ -702,7 +768,7 @@ internal sealed partial class HuntController
             _pausedAt = null;
         }
 
-        internal void SetPhase(LootPhase phase, DateTimeOffset now)
+        internal void SetPhase(LootPhase phase, DateTimeOffset? now)
         {
             ResetFailures();
             Phase = phase;
@@ -717,6 +783,6 @@ internal sealed partial class HuntController
         }
     }
 
-    private sealed record PendingLoot(Guid Target, HuntRoutePoint? Position);
+    private sealed record PendingLoot(Guid Target, HuntRoutePoint? Position, bool SkinRetry = false);
     private enum LootPhase { Find, WaitLoot, CheckSkin, WaitSkin }
 }

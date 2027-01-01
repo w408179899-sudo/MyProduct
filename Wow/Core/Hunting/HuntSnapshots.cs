@@ -113,7 +113,11 @@ internal sealed record HuntMonsters(SkillGameSession Session, IReadOnlyList<Near
 }
 internal sealed record HuntRevivalSurvey(SkillGameSession Session, IReadOnlyList<NearbyMonster> Units,
     IReadOnlyList<HuntContact> Contacts);
+internal sealed record HuntEngagement(SkillGameSession Session, Guid Id, Guid Selected, bool TargetAlive,
+    HuntRoutePoint? CorpsePosition);
 internal sealed record HuntLootCorpse(HuntRoutePoint Position, bool Lootable, bool Skinnable);
+internal sealed record HuntCorpseApproach(SkillGameSession Session, RoutePosition Position, HuntLife Life,
+    Guid Id, Guid Selected, HuntLootCorpse? Corpse);
 internal sealed record HuntLoot(SkillGameSession Session, RoutePosition Position, HuntLife Life, Guid Id,
     Guid Selected, Guid SoftInteract, HuntLootCorpse? Corpse,
     bool WindowOpen, bool OwnWindow, bool Busy, bool Skinning)
@@ -153,10 +157,14 @@ internal interface IHuntSession : ISkillCombatSession
     Task<MonsterView?> ReadMonsterViewAsync(SkillGameSession session, CancellationToken token) =>
         Task.FromResult<MonsterView?>(null);
     Task<HuntWorld> ReadWorldAsync(CancellationToken token);
+    Task<HuntWorld> ReadSafetyWorldAsync(CancellationToken token) => ReadWorldAsync(token);
+    Task<HuntWorld> ReadServiceWorldAsync(CancellationToken token) => ReadWorldAsync(token);
     Task<bool?> ReadReclaimButtonAsync(HuntWorld expected, CancellationToken token);
     Task<HuntMonsters> ReadMonstersAsync(CancellationToken token);
     Task<HuntMonsters?> ReadMonstersInSessionAsync(SkillGameSession session, CancellationToken token);
     Task<HuntRevivalSurvey?> ReadRevivalSurveyAsync(SkillGameSession session, CancellationToken token);
+    Task<HuntCorpseApproach?> ReadCorpseApproachAsync(SkillGameSession session, Guid id, CancellationToken token);
+    Task<HuntEngagement?> ReadEngagementAsync(SkillGameSession session, Guid id, CancellationToken token);
     Task<HuntLoot> ReadLootAsync(Guid id, CancellationToken token);
     async Task<HuntLoot?> ReadLootConfirmationAsync(Guid id, CancellationToken token) =>
         await ReadLootAsync(id, token).ConfigureAwait(false);

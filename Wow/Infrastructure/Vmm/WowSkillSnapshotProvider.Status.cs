@@ -19,6 +19,12 @@ internal sealed partial class WowSkillSnapshotProvider : IStatusSkillSession
     internal Task<CityBuffState?> ReadCityBuffsAsync(CancellationToken token) =>
         ReadHuntSampleAsync(CityBuffs, ct => CapturePublication(CityBuffs, ct)?.Value, token);
 
+    private static readonly Channel<StatusAuraFeedback> StatusFeedback = new("skill.status_feedback",
+        (source, session, _, token) => ((IWowStatusObservationSource)source).ObserveStatusFeedback(session, token));
+
+    public Task<StatusAuraFeedback?> ReadStatusFeedbackAsync(CancellationToken token) =>
+        ReadHuntSampleAsync(StatusFeedback, ct => Capture(StatusFeedback, ct, requireComplete: true), token);
+
     private static readonly Channel<StatusSkillFrame> Status = new("skill.status",
         (source, session, _, token) => ((IWowStatusObservationSource)source).ObserveStatus(session, token));
 

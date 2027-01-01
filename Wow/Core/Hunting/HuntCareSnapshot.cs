@@ -58,6 +58,8 @@ internal sealed record HuntCareSnapshot(SkillGameSession Session, HuntLife Life,
 internal interface IHuntCareSession
 {
     Task<HuntCareSnapshot> ReadCareAsync(CancellationToken token);
+    async Task<HuntCareSnapshot?> ReadCareForRulesAsync(SkillGameSession session, CareRule[] rules,
+        CareRestSettings? rest, CancellationToken token) => await ReadCareAsync(token).ConfigureAwait(false);
     async Task<HuntCareSnapshot?> ReadCareFeedbackAsync(SkillGameSession session, CareRule? rule, CareRestSettings? rest,
         CancellationToken token) => await ReadCareAsync(token).ConfigureAwait(false);
     Task<bool> TryCarePostureAsync(HuntCareSnapshot expected, CareRestSettings rest, bool sit, CancellationToken token);

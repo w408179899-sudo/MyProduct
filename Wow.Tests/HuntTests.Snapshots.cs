@@ -287,8 +287,12 @@ internal static partial class HuntTests
         Check(root is not null, "Source tree required for the snapshot boundary audit.");
         var prohibited = new Dictionary<string, string[]>
         {
+            ["Wow/Infrastructure/Vmm/WowSkillSnapshotProvider.Equipment.cs"] = [".WithDurability("],
+            ["Wow/Infrastructure/Vmm/DmaSkillWorker.cs"] = ["var reconcile = true;"],
+            ["Wow/Infrastructure/Vmm/WowSkillReader.Care.cs"] = ["Relative(layout.ActionSlots, ActionBytes)", "input is null ? _careActions"],
+            ["Wow/Infrastructure/Vmm/WowSkillReader.Status.cs"] = ["Relative(layout.ActionSlots, ActionBytes)"],
             ["Wow/Infrastructure/Vmm/WowSkillSnapshotProvider.cs"] = ["var radarPosition = value switch", "if (value is HuntWorld publishedWorld)"],
-            ["Wow/Infrastructure/Vmm/WowSkillReader.cs"] = ["_cooldownCategories[", "HunterCombatDistance.AllowsInput", ".Blocks(now,", "SummonLimitReached", "PlayerOutOfCombat"],
+            ["Wow/Infrastructure/Vmm/WowSkillReader.cs"] = ["foreach (var id in _configured)", "_cooldownCategories[", "HunterCombatDistance.AllowsInput", ".Blocks(now,", "SummonLimitReached", "PlayerOutOfCombat"],
             ["Wow/Infrastructure/Vmm/DmaHuntSession.NaturalTracking.cs"] = ["SkillObservation<", "ReadUncached(", "WowSkillReader", "ObserveSelectionTracking("],
             ["Wow.Runtime/Application/Input/FeedbackMouseMover.Tracking.cs"] = ["Wow.Infrastructure", "SkillObservation<", "ReadUncached("],
             ["Wow/Application/Skills/SkillRotation.Rogue.cs"] = ["Wow.Infrastructure", "CombatActionReadings", "SkillObservation<", "ReadRogue(", "ReadUncached("],

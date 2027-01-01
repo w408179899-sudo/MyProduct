@@ -318,7 +318,7 @@ internal sealed partial class HuntController
             if (selected != 0) route = best[selected].Route;
             var end = route.Waypoints[^1];
             var risk = DangerExit.Risk(route.Start, route.Waypoints, 0, planning);
-            var current = await game.ReadWorldAsync(token).ConfigureAwait(false);
+            var current = await game.ReadSafetyWorldAsync(token).ConfigureAwait(false);
             if (current.Session != frame.Session || current.Life != HuntLife.Alive ||
                 PathRecordingBuffer.Distance(current.Position.Point, route.Start) > .6) return true;
             var progress = new HuntRouteProgress();
@@ -389,7 +389,7 @@ internal sealed partial class HuntController
                 return true;
             }
             if (moved != HuntMove.Blocked) return true;
-            frame = await game.ReadWorldAsync(token).ConfigureAwait(false);
+            frame = await game.ReadSafetyWorldAsync(token).ConfigureAwait(false);
             if (frame.Session != current.Session || frame.Life != HuntLife.Alive ||
                 await ReadMovementMonsterObstaclesAsync(frame, token).ConfigureAwait(false) is not { } latest ||
                 !latest.CoversDanger(frame.Position.Point)) return true;
@@ -514,7 +514,10 @@ internal sealed partial class HuntController
     {
         if (navigation is null || _clock.GetUtcNow() < _nextNavigationRecovery) return HuntMove.Blocked;
         _nextNavigationRecovery = _clock.GetUtcNow() + ExplorationRetry;
-        var origin = await game.ReadWorldAsync(token).ConfigureAwait(false);
+        var dangerRecovery = _leavingDanger;
+        Task<HuntWorld> ReadStepAsync() => dangerRecovery
+            ? game.ReadSafetyWorldAsync(token) : game.ReadWorldAsync(token);
+        var origin = await ReadStepAsync().ConfigureAwait(false);
         if (origin.Session != frame.Session || origin.Life != frame.Life) return HuntMove.Interrupted;
         var returning = _maintenanceTrip?.Phase == MaintenancePhase.Return && ignoreDanger;
         var monsterObstacles = returning ? HuntMonsterObstacles.Empty :
@@ -566,7 +569,7 @@ internal sealed partial class HuntController
             return HuntMove.Blocked;
         }
 
-        var current = await game.ReadWorldAsync(token).ConfigureAwait(false);
+        var current = await ReadStepAsync().ConfigureAwait(false);
         if (current.Session != origin.Session || current.Life != origin.Life ||
             PathRecordingBuffer.Distance(current.Position.Point, route.Start) > .6) return HuntMove.Interrupted;
         var anchor = route.Waypoints[0];
@@ -575,13 +578,13 @@ internal sealed partial class HuntController
         while (tried.Count > 12) tried.Dequeue();
         var guard = returning ? keepMoving : GuardMovementAgainstMonsterGroups(current, keepMoving,
             (next, observed) => !observed.Blocks(next.Position.Point, anchor), ignoreDanger: ignoreDanger);
-        var request = route.ToWalkRequest();
+        var request = route.ToWalkRequest() with { DangerRecovery = dangerRecovery };
         var preciseStep = sideStep is not null || startStep is not null;
         if (preciseStep) request = request with { ReachDistance = .30m };
         var moved = await MoveAsync(current, request, guard, token, recoveryStep: true).ConfigureAwait(false);
         if (moved != HuntMove.Arrived) return moved;
 
-        var after = await game.ReadWorldAsync(token).ConfigureAwait(false);
+        var after = await ReadStepAsync().ConfigureAwait(false);
         if (after.Session != current.Session || after.Life != current.Life) return HuntMove.Interrupted;
         var distance = PathRecordingBuffer.Distance(current.Position.Point, after.Position.Point);
         if (!dynamicOnly && goal is { } original && heading is { } obstruction)

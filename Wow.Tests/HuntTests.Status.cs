@@ -36,6 +36,11 @@ internal static partial class HuntTests
                 System.Buffers.Binary.BinaryPrimitives.WriteUInt64LittleEndian(bytes.AsSpan(5 * 8), Hawk.SpellId);
             return bytes;
         });
+        var emptyBar = new WowSkillMemory(module, layout, (_, size) => new byte[size]);
+        var emptyReader = new WowSkillReader(null!);
+        Check(ReadStatusActions(emptyReader, new([Hawk]), false, [], 0, emptyBar, default)
+            is { Bindings.Count: 0, Cooldowns.Length: 0, Names.Count: 0 },
+            "空快捷栏没有可供匹配的等级，不应依赖名称表。");
         var statusReader = new WowSkillReader(null!);
         var noKeys = new WowSkillMemory(module, layout, (_, _) => throw new InvalidOperationException("时机不符无需读取动作栏。"));
         Check(ReadStatusActions(statusReader, new([Hawk with { Timing = CareTiming.InCombat }]), false, [], 0, noKeys, default) is null,
@@ -67,6 +72,13 @@ internal static partial class HuntTests
     [UnsafeAccessor(UnsafeAccessorKind.Method, Name = "ReadStatusActions")]
     private static extern StatusActionReadings? ReadStatusActions(WowSkillReader reader, StatusReadPlan plan,
         bool inCombat, ImmutableHashSet<uint> auras, uint now, WowSkillMemory memory, CancellationToken token);
+
+    internal static void VerifyStatusReadDependencies(WowSkillMemory memory)
+    {
+        var facts = ReadStatusActions(new WowSkillReader(null!), new([Hawk]), false, [], 0, memory, default);
+        Check(facts is { Cooldowns.Length: 0 } && facts.Bindings[Hawk.SpellId] is { Key: "D1", Requirements: 0, Resources: null },
+            "状态技能条件不满足时只核验绑定和条件。");
+    }
 
     internal static void StatusSkillBinding()
     {
@@ -139,6 +151,7 @@ internal static partial class HuntTests
         game.Frame = StatusFrame();
         clock.Advance(250);
         Check(await status.TickAsync(game, default), "冷却结束且 Buff 仍缺失时补一次。");
+        var fullReads = game.FullReads;
         clock.Advance(999);
         game.Unavailable = true;
         Check(!await status.TickAsync(game, default), "读不到可信新快照时不补放。");
@@ -148,6 +161,7 @@ internal static partial class HuntTests
         game.Frame = game.Frame with { Auras = [Hawk.SpellId] };
         clock.Advance(250);
         Check(!await status.TickAsync(game, default) && game.Inputs.SequenceEqual([HawkAction]), "见到自身 Buff 后完成确认。");
+        Check(game.FullReads == fullReads, "发键后等待自身增益不应重扫技能栏和冷却。");
         game.Frame = StatusFrame(HawkAction with { Key = "F8" });
         clock.Advance(250);
         Check(await status.TickAsync(game, default) && game.Inputs[^1].Key == "F8", "移除 Buff 后按当前实际绑定补放。");
@@ -169,6 +183,17 @@ internal static partial class HuntTests
         var reader = new FakeReader { Scope = frame.Session, StatusRead = () => new(frame, true) };
         var input = new RecordingInput();
         using var provider = new WowSkillSnapshotProvider(reader, NoOpAppLogger.Instance, input);
+        var memory = new PetMemory(new(0x820D988, 0x1D88, 0x1DB8, 0x1E58, 0x80000)) { RejectPetList = true };
+        reader.StatusFeedbackRead = memory.ObserveStatusFeedback;
+        var observed = await provider.ReadStatusFeedbackAsync(default);
+        Check(observed is { Life: HuntLife.Alive } && observed.Auras.SetEquals([13165u]) &&
+            memory.SelectorReads == 0 && memory.BindingTableReads == 0, "确认只读自身增益，不碰宠物、目标和键位。");
+        reader.StatusFeedbackRead = () => new(observed!, false);
+        Check(await provider.ReadStatusFeedbackAsync(default) is null, "确认短读不得复用上一份增益。");
+        reader.StatusFeedbackRead = () => new(observed! with { Session = Scope with { Player = Guid.NewGuid() } }, true);
+        Check(await provider.ReadStatusFeedbackAsync(default) is null, "其他角色的增益不能确认本次发键。");
+        reader.StatusFeedbackRead = () => throw new IOException("模拟确认缺页");
+        Check(await provider.ReadStatusFeedbackAsync(default) is null, "回执缺页不等待、不沿用旧增益。");
         var phaseRule = Hawk with { Timing = CareTiming.InCombat };
         var expected = (await provider.ReadStatusAsync(default))!;
 
@@ -224,7 +249,15 @@ internal static partial class HuntTests
         internal Func<CancellationToken, Task<StatusSkillFrame?>>? Read;
         internal readonly List<StatusSkillAction> Inputs = [];
 
-        public Task<StatusSkillFrame?> ReadStatusAsync(CancellationToken token) => Read?.Invoke(token) ?? Task.FromResult(Unavailable ? null : Frame);
+        public Task<StatusAuraFeedback?> ReadStatusFeedbackAsync(CancellationToken token) =>
+            Task.FromResult<StatusAuraFeedback?>(Unavailable ? null : new(Frame.Session, Frame.Life, Frame.Auras));
+
+        internal int FullReads;
+        public Task<StatusSkillFrame?> ReadStatusAsync(CancellationToken token)
+        {
+            FullReads++;
+            return Read?.Invoke(token) ?? Task.FromResult(Unavailable ? null : Frame);
+        }
         public Task<bool> TryStatusSkillAsync(StatusSkillFrame expected, StatusSkill skill, StatusSkillAction action, CancellationToken token)
         {
             Inputs.Add(action);
@@ -236,6 +269,9 @@ internal static partial class HuntTests
     {
         internal Func<SkillObservation<CityBuffState>>? CityBuffRead;
         public SkillObservation<CityBuffState> ObserveCityBuffs(SkillGameSession session, CancellationToken token) => CityBuffRead!();
+        internal Func<SkillObservation<StatusAuraFeedback>>? StatusFeedbackRead;
+        public SkillObservation<StatusAuraFeedback> ObserveStatusFeedback(SkillGameSession session, CancellationToken token) =>
+            StatusFeedbackRead!();
         internal Func<SkillObservation<StatusSkillFrame>>? StatusRead;
         public SkillObservation<StatusSkillFrame> ObserveStatus(SkillGameSession session, CancellationToken token) => StatusRead!();
     }
@@ -247,6 +283,8 @@ internal static partial class HuntTests
                 ? new(frame.Session, frame.Life, frame.InCombat, frame.Auras) : null);
 
         internal StatusGame? Status;
+        public Task<StatusAuraFeedback?> ReadStatusFeedbackAsync(CancellationToken token) =>
+            Status?.ReadStatusFeedbackAsync(token) ?? Task.FromResult<StatusAuraFeedback?>(null);
         public Task<StatusSkillFrame?> ReadStatusAsync(CancellationToken token) => Status?.ReadStatusAsync(token) ?? Task.FromResult<StatusSkillFrame?>(null);
         public Task<bool> TryStatusSkillAsync(StatusSkillFrame expected, StatusSkill skill, StatusSkillAction action, CancellationToken token) =>
             Status?.TryStatusSkillAsync(expected, skill, action, token) ?? Task.FromResult(false);

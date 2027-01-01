@@ -119,6 +119,7 @@ internal static partial class Program
         System.Windows.Forms.Application.SetCompatibleTextRenderingDefault(false);
         (string Name, Action Test)[] tests =
         [
+            ("三级剥皮 按需检查刀具及专业", () => HuntTests.SkinningReadScopeAsync().GetAwaiter().GetResult()),
             ("三级剥皮 满箭和非猎人跨地图自动选师", () => HuntTests.LevelThreeSkinningAsync().GetAwaiter().GetResult()),
             ("三级剥皮 下坡卡点与专业确认", SkinningTests.RouteAndPrompt),
             ("三级剥皮 单把小刀与箭束分开", SkinningTests.Knife),
@@ -131,6 +132,7 @@ internal static partial class Program
             ("按需定位 宠物与目标跨缺页及目标未核实", HuntTests.ObjectPageLookup),
             ("按需定位 剥皮只读取指定桶", HuntTests.SkinningBuckets),
             ("移动隔离 玩家表分段和身份核验", HuntTests.PlayerScanBoundedReads),
+            ("移动隔离 始终按住右键换目标", () => HuntTests.KeepRightOnRetargetAsync().GetAwaiter().GetResult()),
             ("移动隔离 拖动中途危险和死亡立即打断", () => HuntTests.InterruptDragAsync().GetAwaiter().GetResult()),
             ("移动隔离 行进发键前复核新朝向", () => HuntTests.MovingCastRechecksYawAsync().GetAwaiter().GetResult()),
             ("移动隔离 玩家扫描超时和角色切换", () => HuntTests.MovementPlayersAndSessionAsync().GetAwaiter().GetResult()),
@@ -588,8 +590,13 @@ internal static partial class Program
             ("整备名单全名匹配与保留丢弃优先", MerchantSaleTests.BagExactNames),
             ("维护页血蓝原地恢复、维护规则、账号和方案保存", CareSettingsFlow),
             ("维护页刷新技能与背包，下拉选择并保存动作", CareActionSelections),
+            ("按需读取 维护仅核验达到阈值的动作", () => HuntTests.CareReadsOnlyTriggeredActionsAsync().GetAwaiter().GetResult()),
             ("维护技能键位待确认时仍可执行其他已核实的规则", () => HuntTests.CareWithPendingSkillKeyAsync().GetAwaiter().GetResult()),
+            ("按需读取 维护动作资源", SkillTests.CareResourceScope),
+            ("按需读取 额外动作页", SkillTests.ActionPageScope),
+            ("按需读取 动作页与技能物品冷却链", SkillTests.ActionCooldownReads),
             ("技能名称索引短读保留已核实的技能名称", SkillTests.SpellNamesSurviveShortIndex),
+            ("维护消耗品悬停后堆叠变化禁止右键", () => MerchantSaleTests.CareBagItemAsync(false, changeStack: true).GetAwaiter().GetResult()),
             ("维护消耗品通过背包右键使用", () => MerchantSaleTests.CareBagItemAsync(false).GetAwaiter().GetResult()),
             ("维护消耗品悬停名称不符时禁止右键", () => MerchantSaleTests.CareBagItemAsync(true).GetAwaiter().GetResult()),
             ("维护消耗品悬停期间进入冷却时禁止右键", () => MerchantSaleTests.CareBagItemAsync(false, cooldownOnHover: true).GetAwaiter().GetResult()),
@@ -809,6 +816,8 @@ internal static partial class Program
             ("低级补箭 3～6 级上限三组，7 级起按箭袋容量补给", () => MerchantSaleTests.StarterArrowStockLimitAsync().GetAwaiter().GetResult()),
             ("友方选择键区分空桶和损坏的按键链", HuntTests.FriendlyBindingHandlesEmptyBucketsAndDamagedChains),
             ("锁怪固定 Tab 键位表短读仍可按键", () => HuntTests.EnemySelectionUsesTabWithoutReadingBindingsAsync().GetAwaiter().GetResult()),
+            ("盗贼光环按需采样和临发核实", HuntTests.RogueAuraReadCount),
+            ("丢锁按需确认生死和位置，不读拾取窗口", () => HuntTests.EngagementWithoutLootAsync().GetAwaiter().GetResult()),
             ("拾取固定 F 键位表短读仍可按键", () => HuntTests.LootUsesFixedFWithoutReadingBindingsAsync().GetAwaiter().GetResult()),
             ("所有交互入口固定 F 不反查绑定", HuntTests.FixedInteractionDoesNotResolveBindings),
             ("补箭 商人特征码货物行只选可购买的整组箭或轻弹丸", MerchantSaleTests.DecodeArrowOffers),
@@ -996,6 +1005,8 @@ internal static partial class Program
             ("启动技能等当前会话确认技能栏", () => SkillTests.WorkerStartupWaitsForConfirmedCatalogAsync().GetAwaiter().GetResult()),
             ("启动技能绑定每会话确认一次并在换角色时重建", () => SkillTests.WorkerStartupKeepsOneConfirmedCatalogPerSessionAsync().GetAwaiter().GetResult()),
             ("启动技能绑定用于瞄准射击、重试、换目标和实时出手复核", () => SkillTests.CombatUsesConfirmedStartupBindingsAsync().GetAwaiter().GetResult()),
+            ("维护按需读取 读条临发与恢复反馈", HuntTests.BusyCareReadScope),
+            ("射程按需读取 压缩行和列布局", SkillTests.RangeReadScope),
             ("后台首次出手前识别奥术射击的共享冷却", () => HuntTests.FreshCombatReaderRespectsSharedCooldownAsync().GetAwaiter().GetResult()),
             ("启动技能 只采集可用动作页及键位所需字节", SkillTests.StartupSlotReads),
             ("启动技能 持续键位短读限频、页面诊断和恢复", () => HuntTests.StartupKeyRecoveryAsync().GetAwaiter().GetResult()),
@@ -1113,7 +1124,7 @@ internal static partial class Program
             ("通用恢复 可选开窗不触发", () => HuntTests.TestCommonRecoveryAsync("optional").GetAwaiter().GetResult()),
             ("通用恢复 按键超时升级", () => HuntTests.TestCommonRecoveryAsync("timeout").GetAwaiter().GetResult()),
             ("切角启动 持续读取异常限频刷新", () => HuntTests.StartupCacheRecoveryAsync().GetAwaiter().GetResult()),
-            ("切角启动 背包检查重试预算", () => HuntTests.StartupBagRetryAsync().GetAwaiter().GetResult()),
+            ("切角启动 按需读取背包不预扫物品", () => HuntTests.StartupBagRetryAsync().GetAwaiter().GetResult()),
             ("通用恢复 商人交互保护", () => HuntTests.MerchantRecoveryGuardAsync().GetAwaiter().GetResult()),
             ("公共等待 按原通道及分区复核后重载", () => HuntTests.CommonWaitReloadAsync().GetAwaiter().GetResult()),
             ("持续停滞 复核故障通道后仅重载一次", () => HuntTests.StaleReloadAsync().GetAwaiter().GetResult()),
@@ -1244,6 +1255,7 @@ internal static partial class Program
             ("紧急转向 镜头反馈和松键", () => SmoothPursuitTurnTests.EscapeFeedbackAsync().GetAwaiter().GetResult()),
             ("紧急转向 战斗和普通转向对照", () => RouteExecutionTests.FastCombatTurnAsync().GetAwaiter().GetResult()),
             ("挂机转向补读 连续超时原地等角度", () => RouteExecutionTests.ConfirmDelayedTurnAsync().GetAwaiter().GetResult()),
+            ("挂机转向补读 始终按住右键时行进微调反馈延迟", () => RouteExecutionTests.HeldSteeringRetryAsync().GetAwaiter().GetResult()),
             ("挂机转向补读 走路和微调保留原路线", () => RouteExecutionTests.PauseForCameraAsync(false).GetAwaiter().GetResult()),
             ("挂机转向补读 取消危险换图和持续异常", () => RouteExecutionTests.PauseForCameraAsync(true).GetAwaiter().GetResult()),
             ("挂机转向补读 拖动期间危险及时打断", () => RouteExecutionTests.InterruptDragAsync().GetAwaiter().GetResult()),
@@ -1268,6 +1280,9 @@ internal static partial class Program
             ("拾取剥皮三米边界允许交互", () => HuntTests.LootAndSkinAtThreeMetersAsync().GetAwaiter().GetResult()),
             ("拾取剥皮三米边界前往尸体旁并保留待拾取尸体", () => HuntTests.FreeLootApproachesWithinThreeMetersAsync().GetAwaiter().GetResult()),
             ("拾取剥皮三米边界发键前复核实际距离", () => HuntTests.LootInputChecksThreeDimensionalDistanceAsync().GetAwaiter().GetResult()),
+            ("拾取 剥皮重试 反击切换尸体", () => HuntTests.SkinRetryAsync(true).GetAwaiter().GetResult()),
+            ("拾取 剥皮重试 无反馈限一次", () => HuntTests.SkinRetryAsync(false).GetAwaiter().GetResult()),
+            ("拾取 剥皮重试 迟到窗口不重发", () => HuntTests.SkinRetryAsync(false, lateWindow: true).GetAwaiter().GetResult()),
             ("拾取 反击后重排未发键尸体", () => HuntTests.LootResumeDefenseAsync(false).GetAwaiter().GetResult()),
             ("拾取 反击后不重复发键", () => HuntTests.LootResumeDefenseAsync(true).GetAwaiter().GetResult()),
             ("拾取 刚击杀的怪仍在攻击者列表时先捡尸", () => HuntTests.LootAfterStaleAttackerAsync(false).GetAwaiter().GetResult()),
@@ -1286,12 +1301,13 @@ internal static partial class Program
             ("防守切换后的原怪 三具尸体按距离拾取", () => HuntTests.HuntsLootAfterDefenseInterruptsTargetLossAsync(enableLoot: true, originalDead: true).GetAwaiter().GetResult()),
             ("防守切换后的原怪 未确认死亡不计数或拾取", () => HuntTests.HuntsLootAfterDefenseInterruptsTargetLossAsync(enableLoot: true, originalDead: false).GetAwaiter().GetResult()),
             ("防守切换后的原怪 关闭拾取仍统计已确认死亡", () => HuntTests.HuntsLootAfterDefenseInterruptsTargetLossAsync(enableLoot: false, originalDead: true).GetAwaiter().GetResult()),
-            ("拾取开窗时限 发键后等开窗最多 2 秒，剥皮等待 10 秒", () => HuntTests.LootAndSkinTimeoutsAsync().GetAwaiter().GetResult()),
+            ("拾取开窗时限 发键后等开窗最多 2 秒，剥皮忙碌等待 10 秒", () => HuntTests.LootAndSkinTimeoutsAsync().GetAwaiter().GetResult()),
             ("拾取开窗时限 到期时取消快照等待并继续选怪", () => HuntTests.LootOpenDeadlineCancelsSnapshotWaitAsync().GetAwaiter().GetResult()),
             ("拾取仅剩已达持有上限物品时短按 W", () => HuntTests.LootPossessionLimitAsync().GetAwaiter().GetResult()),
             ("拾取无需 Esc 窗口持续打开到时限后继续选怪", () => HuntTests.LootWindowDeadlineContinuesHuntingAsync().GetAwaiter().GetResult()),
             ("拾取无需 Esc 等到窗口自然关闭才确认", () => HuntTests.LootWindowNaturalCloseConfirmsLootAsync().GetAwaiter().GetResult()),
             ("挂机拾取分区、读失败与交互拦截", () => HuntTests.LootSnapshotAndDispatchAsync().GetAwaiter().GetResult()),
+            ("拾取底层按需读取来源和物品槽", HuntTests.LootWindowReadScope),
             ("挂机拾取窗口与剥皮字段特征码", HuntTests.LootSignatures),
             ("挂机技能确认前按节拍有限重试同一技能", () => HuntTests.SkillRetryUsesOriginalAttemptAsync().GetAwaiter().GetResult()),
             ("WOWwow 全业务读取只消费注册的类型化快照", HuntTests.TypedSnapshotBoundary),
@@ -3037,8 +3053,16 @@ internal static partial class Program
             Require(Equals(grid.Rows[0].Cells["skill"].Value, "雄鹰守护  [F8]"));
             Find<CheckBox>(dialog, "skillRotationEnabled").Checked = true;
             Find<TextBox>(dialog, "accountSchemeName").Text = "状态技能测试";
-            Find<Button>(dialog, "saveAccountSettings").PerformClick();
-            PumpUntil(() => dialog.HasSaved);
+            var save = Find<Button>(dialog, "saveAccountSettings");
+            var previous = SynchronizationContext.Current;
+            try
+            {
+                if (previous is not WindowsFormsSynchronizationContext)
+                    SynchronizationContext.SetSynchronizationContext(new WindowsFormsSynchronizationContext());
+                save.PerformClick();
+                PumpUntil(() => dialog.HasSaved && save.Enabled);
+            }
+            finally { SynchronizationContext.SetSynchronizationContext(previous); }
             dialog.Close();
         }
 

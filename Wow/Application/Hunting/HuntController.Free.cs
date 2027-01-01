@@ -304,6 +304,8 @@ internal sealed partial class HuntController
             return;
         }
 
+        // Travel can include looting or a map transition. Recheck before the first new pull.
+        if (!_freeStarted) _nextBagSpaceCheck = default;
         _freeCenterLanding = route.ProjectedGoal;
         if (_escape is not null) ResetEscape("center_reached", current.Position.Point);
         _blocks.Arrived(center.Point);

@@ -13,6 +13,45 @@ internal sealed partial class WowSkillSnapshotProvider
 {
     private static readonly Channel<HuntCareSnapshot> Care = new("hunt.care",
         (source, session, _, token) => ((IWowHuntCareObservationSource)source).ObserveCare(session, token), MergeCare);
+    private static readonly Channel<HuntCareSnapshot> CareVitals = new("hunt.care_vitals", null);
+
+    private SkillObservation<HuntCareSnapshot>? CompleteCareActions(SkillObservation<HuntCareSnapshot> care,
+        IWowCareActionSource source, SkillGameSession scope, CancellationToken token)
+    {
+        var vitals = Publish(CareVitals, Guid.Empty, care.Value);
+        var current = vitals.Value;
+        if (current.Life != HuntLife.Alive || current.Casting) return care;
+        var required = (care.RequestedCareRules ?? source.CareRules).Where(rule => rule.Allows(current.InCombat) && current.Needs(rule))
+            .Select(rule => rule.Action).Distinct().ToArray();
+        if (required.Length == 0) return care;
+        CareActionReadings? actions = null;
+        string? issue = null;
+        try { actions = source.ReadCareActions(current.GameTick, required, false, token); }
+        catch (Exception ex) when (WowSkillMemory.IsReadIssue(ex)) { issue = ex.Message; }
+        token.ThrowIfCancellationRequested();
+        if (ObserveSession(Care.Name, "verify_actions", token) != scope ||
+            vitals.Stamp.Generation != _publicationGeneration) return null;
+        if (actions is null) return care with { Complete = false, Issue = issue };
+        var facts = Publish(CareFacts, Guid.Empty, actions);
+        var ready = EvaluateCare(current, facts, PublishCooldownCategories(facts.Value.Cooldowns));
+        return care with { Value = ready, Complete = care.Complete && ready.ObservedActionCount == required.Length,
+            RequiredCareActionCount = required.Length, CareActions = actions };
+    }
+
+    // A scoped read cannot populate the ordinary care cache with unrequested fields.
+    private static readonly Channel<HuntCareSnapshot> ScopedCare = new("hunt.care_scoped", null);
+
+    internal async Task<HuntCareSnapshot?> ReadCareForRulesAsync(SkillGameSession session, CareRule[] rules,
+        CareRestSettings? rest, CancellationToken token)
+    {
+        var source = (IWowHuntCareObservationSource)reader;
+        var result = await ReadPublishedAsync(ScopedCare, token, expectedSession: session, forHunt: true,
+            requireFresh: true, action: new(Assemble: (_, sample) => sample,
+                Observe: (_, scope, ct) => source.ObserveCareForRules(scope, rules, rest, ct)
+                    with { RequestedCareRules = rules })).ConfigureAwait(false);
+        return result?.Value;
+    }
+
     private static readonly Channel<HuntCareSnapshot> CareFeedback = new("hunt.care_feedback", null);
 
     internal async Task<HuntCareSnapshot?> ReadCareFeedbackAsync(SkillGameSession session, CareRule? rule,
@@ -162,8 +201,7 @@ internal sealed partial class WowSkillSnapshotProvider
         var care = CaptureInputPublication(Care, token, new(CareAction: rule.Action), out var fields)?.Value;
         return care is not null && care.Session == expected.Session && fields.CareBagItem && care.CanUseBagItem(rule) &&
             IsCareRecipientVerified(expected, rule, care, fields) &&
-            Capture(Inventory, token)?.Items.Any(now => now.Id == item.Id && now.EntryId == item.EntryId &&
-                now.Bag == item.Bag && now.Slot == item.Slot && now.Quantity == item.Quantity && now.Name == item.Name) == true &&
+            VerifyBagItem(expected.Session, item, token) &&
             generation == _publicationGeneration;
     }
 
