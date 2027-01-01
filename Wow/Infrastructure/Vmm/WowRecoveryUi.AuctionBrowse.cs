@@ -34,16 +34,9 @@ internal sealed partial class WowRecoveryUi
             if (id == 0) return new(session, true, null);
             var spent = NumberField(table, "spent");
             Require(spent is >= 0 and <= 9007199254740991 && Math.Truncate(spent.Value) == spent.Value, "插件成交金额无效。");
-            var unpriced = Get(table, "unpriced");
-            var unpricedQty = Get(table, "unpricedQty");
-            var legacy = unpriced.Kind == Nil && unpricedQty.Kind == Nil;
             var stats = new PluginPurchaseStats(id, Text(Get(table, "name")), Count("requests"), Count("orders"),
-                Count("quantity"), (long)spent.GetValueOrDefault(), Count("failed"), Count("skipped"), Count("unknown"), Count("pending"),
-                legacy ? 0 : Integer(unpriced, 0, int.MaxValue) ?? throw new InvalidDataException("待核价订单数无效。"),
-                legacy ? 0 : Integer(unpricedQty, 0, int.MaxValue) ?? throw new InvalidDataException("待核价件数无效。"));
+                Count("quantity"), (long)spent.GetValueOrDefault(), Count("failed"), Count("skipped"), Count("unknown"), Count("pending"));
             Require(!string.IsNullOrWhiteSpace(stats.Name) && stats.Pending <= 1 &&
-                stats.Unpriced <= stats.Unknown && stats.Unpriced <= stats.UnpricedQty &&
-                (stats.Unpriced == 0) == (stats.UnpricedQty == 0) && (long)stats.Quantity + stats.UnpricedQty <= int.MaxValue &&
                 (long)stats.Orders + stats.Skipped + stats.Failed + stats.Unknown + stats.Pending <= stats.Requests &&
                 stats.Orders <= stats.Quantity && (stats.Quantity == 0 ? stats.Spent == 0 : stats.Spent >= stats.Quantity),
                 "插件成交统计不一致。");

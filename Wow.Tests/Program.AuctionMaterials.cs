@@ -166,13 +166,8 @@ internal static partial class Program
             Require(grid.RowCount == 0 && stats.Text.Contains("银叶草"));
             var oneKey = Find<RadioButton>(dialog, "auctionPlugin");
             var picker = Find<Button>(dialog, "auctionPickKey");
-            var interval = Find<TrackBar>(dialog, "auctionKeyInterval");
-            Require(!interval.Enabled && interval.Value == 23);
             Require(!oneKey.Checked && !picker.Enabled);
             oneKey.Checked = true;
-            Require(interval.Enabled && interval.Minimum == 10 && interval.Maximum == 200);
-            interval.Value = 40;
-            Require(Find<Label>(dialog, "auctionIntervalLabel").Text.Contains("40 ms"));
             Require(picker.Enabled && !Find<RadioButton>(dialog, "auctionStandard").Checked);
             submitted = null;
             Find<Button>(dialog, "auctionStart").PerformClick();
@@ -180,23 +175,16 @@ internal static partial class Program
             DriveDialog(picker.PerformClick, child => child.Name == "KeyboardPickerDialog", child =>
                 child.Controls.OfType<Button>().Single(button => Equals(button.Tag, "Ctrl+D1")).PerformClick());
             Find<Button>(dialog, "auctionStart").PerformClick();
-            Require(submitted is { OneKeyPurchase: true, PurchaseKey: "Ctrl+D1", PurchaseIntervalMs: 40 });
+            Require(submitted is { OneKeyPurchase: true, PurchaseKey: "Ctrl+D1" });
             var sales = Find<Label>(dialog, "auctionPluginSales");
             Require(sales.Visible && sales.Text.Contains("成交 2 单 / 3 件") && sales.Text.Contains("花费 24 银 0 铜") &&
                 sales.Text.Contains("待核实 1") && dialog.RectangleToScreen(dialog.ClientRectangle).Contains(sales.RectangleToScreen(sales.ClientRectangle)));
             Require(stats.Text.Contains("已发键 1 次") && stats.Text.Contains("平均速度") && stats.Text.Contains("用时"));
-            completion = new TaskCompletionSource<string>();
-            Find<Button>(dialog, "auctionStart").PerformClick();
-            Require(interval.Enabled && !picker.Enabled);
-            interval.Value = 50;
-            Require(activeScan!.LiveIntervalMs == 50);
-            completion.SetResult("完成");
-            PumpUntil(() => Find<Button>(dialog, "auctionStart").Enabled);
             Find<Button>(dialog, "saveAccountSettings").PerformClick();
             PumpUntil(() => form.HasSaved && Find<Button>(dialog, "saveAccountSettings").Enabled);
         });
         Require(accounts.Load().Single(x => x.Id == id).Automation.AuctionScan is
-            { OneKeyPurchase: true, PurchaseKey: "Ctrl+D1", PurchaseIntervalMs: 50 } saved && saved.Mailbox == mailbox);
+            { OneKeyPurchase: true, PurchaseKey: "Ctrl+D1" } saved && saved.Mailbox == mailbox);
         Require(accounts.Load().Single(x => x.Id == other).Automation.AuctionScan is { Mailbox: null, ReserveCopper: 2000, HourlyService: true });
         using var reopened = new AccountSettingsForm(accounts.Load().Single(x => x.Id == id), accounts, schemes);
         DriveDialog(() => reopened.ShowDialog(), dialog => dialog == reopened, dialog =>

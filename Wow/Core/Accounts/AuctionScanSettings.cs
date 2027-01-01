@@ -17,8 +17,6 @@ internal sealed record AuctionScanSettings(string Item = "魔纹布", long MaxCo
     int TimeoutSeconds = 2, int Quantity = 1, bool RetryUncharged = false, int ItemId = 0)
 {
     internal const int MaxQuantity = 20000;
-    internal const int MinPeriodMs = 10, MaxPeriodMs = 200, DefaultPeriodMs = 23;
-    public int PurchaseIntervalMs { get; init; } = DefaultPeriodMs;
     public bool OneKeyPurchase { get; init; }
     public string PurchaseKey { get; init; } = "";
     public bool HourlyService { get; init; } = true;
@@ -29,7 +27,6 @@ internal sealed record AuctionScanSettings(string Item = "魔纹布", long MaxCo
     internal AuctionScanSettings Normalize() => this with
     {
         TimeoutSeconds = Math.Clamp(TimeoutSeconds, 1, 60),
-        PurchaseIntervalMs = Math.Clamp(PurchaseIntervalMs, MinPeriodMs, MaxPeriodMs),
         Quantity = Math.Clamp(Quantity, 1, MaxQuantity),
         ItemId = Math.Max(0, ItemId),
         Item = Item?.Trim() ?? "",

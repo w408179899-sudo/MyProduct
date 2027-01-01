@@ -56,7 +56,7 @@ internal sealed partial class DmaMerchantSale
             }) { RepeatChord = true };
             using var polling = CancellationTokenSource.CreateLinkedTokenSource(ct);
             var monitor = Task.Run(() => MonitorPluginAsync(hardware, progress, polling.Token));
-            try { return await RepeatPurchaseKeyAsync(input, rule.PurchaseKey, progress, ct, rule.PurchaseIntervalMs).ConfigureAwait(false); }
+            try { return await RepeatPurchaseKeyAsync(input, rule.PurchaseKey, progress, ct).ConfigureAwait(false); }
             finally
             {
                 polling.Cancel();
@@ -137,18 +137,17 @@ internal sealed partial class DmaMerchantSale
         }
     }
 
-    internal static int PurchasePeriodMs(Random random, int target = AuctionScanSettings.DefaultPeriodMs)
+    internal static int PurchasePeriodMs(Random random)
     {
-        target = Math.Clamp(target, AuctionScanSettings.MinPeriodMs, AuctionScanSettings.MaxPeriodMs);
         while (true)
         {
-            var ms = (int)Math.Round(NaturalMotion.SampleNormal(random, target, 3));
-            if (Math.Abs(ms - target) <= Math.Min(7, target / 3)) return ms;
+            var ms = (int)Math.Round(NaturalMotion.SampleNormal(random, 23, 3));
+            if (ms is >= 16 and <= 30) return ms;
         }
     }
 
     internal static async Task<string> RepeatPurchaseKeyAsync(IKeyboardInput input, string key,
-        AuctionScanProgress progress, CancellationToken token, int initialIntervalMs = AuctionScanSettings.DefaultPeriodMs)
+        AuctionScanProgress progress, CancellationToken token)
     {
         if (string.IsNullOrWhiteSpace(key) || !KmBoxNetKeyboardInput.SupportsKey(key))
             throw new InvalidOperationException("请重新选择插件购买热键。");
@@ -158,8 +157,7 @@ internal sealed partial class DmaMerchantSale
         while (true)
         {
             token.ThrowIfCancellationRequested();
-            var live = progress.LiveIntervalMs;
-            var period = PurchasePeriodMs(Random.Shared, live > 0 ? live : initialIntervalMs);
+            var period = PurchasePeriodMs(Random.Shared);
             var hold = TimeSpan.FromMilliseconds(Math.Round(period * 0.5));
             var start = Stopwatch.GetTimestamp();
             var result = await input.PressKeyAsync(key, hold, token).ConfigureAwait(false);

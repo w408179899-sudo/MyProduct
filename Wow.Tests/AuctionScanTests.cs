@@ -4,10 +4,6 @@ internal static class AuctionScanTests
 {
     internal static void Price()
     {
-        var summary = new Wow.Core.Accounts.PluginPurchaseStats(1, "太阳草", 7, 2, 4, 800, 1, 1, 3, 0, 2, 4).Summary();
-        if (!summary.Contains("成交 4 单 / 8 件") || !summary.Contains("2 单金额待核实") ||
-            !summary.Contains("待核实 1") || summary.Contains("均价"))
-            throw new InvalidOperationException("混价成交的件数和金额必须分开统计");
         var root = new DirectoryInfo(AppContext.BaseDirectory);
         while (root != null && !File.Exists(Path.Combine(root.FullName, "Wow", "Wow.csproj"))) root = root.Parent;
         var scan = File.ReadAllText(Path.Combine(root!.FullName, "Wow", "Infrastructure", "Vmm", "DmaAuctionScan.cs"));
