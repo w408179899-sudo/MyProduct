@@ -11,6 +11,52 @@ public sealed class SchedulingTests : IDisposable
     public void Dispose() => Directory.Delete(root, true);
 
     [Fact]
+    public async Task MissingFieldRecoveryKeepsOneJobAndFencesPreviousOwner()
+    {
+        string Read(string name) => File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "Fixtures", name));
+        var schema = Read("m1.json").Replace("\"features\": {",
+            """ "trainingRequires":["extra"],"features":{"extra":{"type":"int","unit":"cell","knownBy":"known"},"known":{"type":"bool","unit":"flag"},""");
+        Assert.Throws<InvalidDataException>(() => new SchemaCatalog(schema.Replace("[\"extra\"]", "[\"typo\"]")));
+        void Append(ExperienceStore db, int first, bool known)
+        {
+            for (int n = first; n < first + 3; n++)
+            {
+                var data = Read("golden.jsonl").Replace("map001", "map" + n).Replace("\"s\"", "\"s" + n + "\"")
+                    .Replace("\"eid\":\"ev", "\"eid\":\"copy" + n + "ev")
+                    .Replace("\"state\":{", known ? "\"state\":{\"extra\":0,\"known\":true," : "\"state\":{\"known\":false,");
+                string path = Path.Combine(root, n + ".jsonl");
+                File.WriteAllText(path, data);
+                Assert.Equal(10, db.Import("sandbox", schema, path).Inserted);
+            }
+        }
+        string job;
+        using (var db = new ExperienceStore(root))
+        {
+            var empty = db.Discover(schema)!;
+            Assert.Equal("WaitingForData", empty.Status);
+            job = empty.JobId;
+            Append(db, 1, false);
+            var blocked = db.Discover(schema)!;
+            Assert.Equal("WaitingForCapability", blocked.Status);
+            Assert.Equal("extra", Assert.Single(blocked.Missing));
+            Assert.Equal(job, blocked.JobId);
+            Assert.Null(db.NextReady(1));
+            Assert.Null(db.Claim("sandbox", job, "A", 1, 10));
+            Append(db, 4, true);
+        }
+        using var a = new ExperienceStore(root);
+        using var b = new ExperienceStore(root);
+        var results = await Task.WhenAll(Task.Run(() => a.Discover(schema)), Task.Run(() => b.Discover(schema)));
+        Assert.All(results, item => Assert.Equal(job, item!.JobId));
+        Assert.Equal(results[0]!.Dataset, results[1]!.Dataset);
+        var old = a.Claim("sandbox", job, "A", 1, 10)!;
+        var live = b.Claim("sandbox", job, "B", 10, 20)!;
+        Assert.False(a.Step(old, 11, "Evaluating", "stale"));
+        Assert.True(b.Step(live, 11, "Evaluating", "now"));
+        Assert.Single(a.Work("sandbox"), w => w.Kind == "job");
+    }
+
+    [Fact]
     public void PressureAndClockJumpNeedSpacedHealthyReadings()
     {
         var governor = new TrainingGovernor(new(10, 5, 40));

@@ -108,14 +108,14 @@ try
                 await Task.Delay(TimeSpan.FromSeconds(seconds), cancel.Token);
                 continue;
             }
-            var data = known.Count == 0 || !(scan || revision != previousRevision || inserted > 0 || quarantined > 0) ? null : store.PendingTraining(project, catalog.Id);
+            var discovery = scan || revision != previousRevision || inserted > 0 || quarantined > 0 ? store.Discover(manifest) : null;
             previousRevision = revision;
             scan = false;
             object? training = null;
-            if (data != null) training = TrainingJob.Run(store, Arg("data-root"), project, data.Id, cancel.Token, resources: resources);
+            if (discovery is { Status: "Ready", Dataset: { } dataset }) training = TrainingJob.Run(store, Arg("data-root"), project, dataset, cancel.Token, scheduled: discovery.JobId, resources: resources);
             else if (store.NextReady(DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(), project, catalog.Id) is { } retry)
                 training = TrainingJob.Run(store, Arg("data-root"), project, retry.Task.id, cancel.Token, retry.Task.seed, retry.Id, resources);
-            Console.WriteLine(JsonSerializer.Serialize(new { inserted, quarantined, training }, options));
+            Console.WriteLine(JsonSerializer.Serialize(new { inserted, quarantined, discovery, training }, options));
             if (seconds == 0 || cancel.IsCancellationRequested) break;
             await Task.Delay(TimeSpan.FromSeconds(seconds), cancel.Token);
         } while (!cancel.IsCancellationRequested);

@@ -57,6 +57,29 @@ try {
     $forecast = Invoke-CheckedDotnet $worker forecast @lab --digest $result.digest --partition test --limits docs/implementation-v1/grid-limits.json --horizon 12 --time-limit 0 | ConvertFrom-Json
     if ($forecast.trajectories -ne 4 -or $forecast.accepted -le 0) { throw 'Forecast partition mismatch' }
     Write-Output "Forecast $($forecast.trajectories) trajectories with $($forecast.accepted) accepted steps"
+    $inbox = "$root/capability/inbox"
+    New-Item -ItemType Directory -Path $inbox | Out-Null
+    $manifestPath = "$root/capability/masked.json"
+    $manifestText = Get-Content docs/implementation-v1/m1.json -Raw -Encoding UTF8
+    $manifestText = $manifestText.Replace('"features": {','"trainingRequires":["extra"],"features":{"extra":{"type":"int","unit":"cell","knownBy":"known"},"known":{"type":"bool","unit":"flag"},')
+    [IO.File]::WriteAllText((Join-Path $PSScriptRoot $manifestPath),$manifestText)
+    $checkArgs = @('--data-root', "$root/capability", '--project', 'sandbox', '--input', $inbox, '--manifest', $manifestPath, '--interval', '0')
+    $empty = Invoke-CheckedDotnet $worker watch @checkArgs | ConvertFrom-Json
+    if ($empty.discovery.status -ne 'WaitingForData') { throw 'Empty inbox must wait' }
+    $raw = Get-Content docs/implementation-v1/golden.jsonl -Raw -Encoding UTF8
+    foreach ($n in 1..6) {
+        $state = if ($n -le 3) { '"state":{"known":false,' } else { '"state":{"known":true,"extra":0,' }
+        $episode = $raw.Replace('"state":{',$state).Replace('map001',"map$n").Replace('"s"',('"s'+$n+'"')).Replace('"eid":"ev',('"eid":"copy'+$n+'ev'))
+        [IO.File]::WriteAllText((Join-Path $PSScriptRoot "$inbox/$n.jsonl"),$episode)
+        if ($n -eq 3) {
+            $missing = Invoke-CheckedDotnet $worker watch @checkArgs | ConvertFrom-Json
+            if ($missing.discovery.status -ne 'WaitingForCapability' -or $missing.discovery.missing[0] -ne 'extra' -or
+                $missing.discovery.jobId -ne $empty.discovery.jobId -or $missing.training) { throw 'Missing feature must wait' }
+        }
+    }
+    $resumed = Invoke-CheckedDotnet $worker watch @checkArgs | ConvertFrom-Json
+    $again = Invoke-CheckedDotnet $worker watch @checkArgs | ConvertFrom-Json
+    if ($resumed.training.jobId -ne $empty.discovery.jobId -or !$resumed.training.artifactId -or $again.training) { throw 'Capability resume mismatch' }
     $watchArgs = @('--data-root', "$root/watch", '--project', 'sandbox', '--input', "$root/lab/events", '--manifest', "$root/lab/manifests/grid-off.json", '--interval', '0')
     $first = Invoke-CheckedDotnet $worker watch @watchArgs | ConvertFrom-Json
     $repeat = Invoke-CheckedDotnet $worker watch @watchArgs | ConvertFrom-Json

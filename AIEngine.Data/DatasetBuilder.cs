@@ -6,6 +6,7 @@ namespace AIEngine.Data;
 public sealed record Example(string Root, string Episode, string Source, string State, string[] Candidates,
     string Action, long CostMs, string Next, string[] Lineage,
     [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] string? Ancestor = null);
+public sealed record Discovery(string JobId, string Status, string? Dataset, string[] Missing);
 public sealed record Dataset(string Id, string Project, string Manifest, Example[] Rows);
 
 public sealed partial class ExperienceStore
@@ -18,9 +19,61 @@ public sealed partial class ExperienceStore
     Dataset? BuildDataset(string project, string manifestId, string? id)
     {
         using var tx = db.BeginTransaction();
+        var result = BuildDataset(tx, project, manifestId, id, out _, out _);
+        tx.Commit();
+        return result;
+    }
+
+    // Discovery, dataset freeze and activation of the same waiting job share the write transaction.
+    public Discovery? Discover(string manifestSource)
+    {
+        var catalog = new SchemaCatalog(manifestSource);
+        var project = catalog.Project;
+        var manifestId = catalog.Id;
+        using var tx = db.BeginTransaction();
+        var digest = Hash(Utf8.GetBytes(manifestSource));
+        Execute(tx, "INSERT OR IGNORE INTO manifests VALUES($p0,$p1,$p2,$p3)", project, manifestId, manifestSource, digest);
+        if (!Equals(digest, Scalar(tx, "SELECT digest FROM manifests WHERE project=$p0 AND manifest=$p1", project, manifestId)))
+            throw new InvalidDataException("manifest:changed without new ID");
+        var data = BuildDataset(tx, project, manifestId, null, out var wait, out var missing);
+        string key = "watch/clone-v1/" + manifestId;
+        string? Find(string dedup) => Scalar(tx, "SELECT id FROM jobs WHERE project=$p0 AND dedup=$p1 AND status NOT IN ('Verified','Rejected','Archived')", project, dedup) as string;
+        string? waiting = Find(key);
+        string job = waiting ?? Guid.NewGuid().ToString("N");
+        if (data == null && wait != null)
+        {
+            var descriptor = JsonSerializer.Serialize(new { id = manifestId, watch = true, missing });
+            if (waiting == null) Execute(tx, "INSERT INTO jobs(id,project,dedup,status,config) VALUES($p0,$p1,$p2,$p3,$p4)", job, project, key, wait, descriptor);
+            else Execute(tx, "UPDATE jobs SET status=$p2,config=$p3 WHERE project=$p0 AND id=$p1", project, job, wait, descriptor);
+            tx.Commit();
+            return new(job, wait, null, missing);
+        }
+        var config = data == null ? null : JsonSerializer.Serialize(new JobConfig(project, data.Id));
+        var active = config == null ? null : Find(config);
+        if (waiting != null && (data == null || active != null))
+            Execute(tx, "UPDATE jobs SET status='Archived' WHERE project=$p0 AND id=$p1", project, job);
+        if (data == null) { tx.Commit(); return null; }
+        if (active == null)
+        {
+            if (waiting == null) Execute(tx, "INSERT INTO jobs(id,project,dedup,status,config) VALUES($p0,$p1,$p2,'Ready',$p2)", job, project, config!);
+            else Execute(tx, "UPDATE jobs SET status='Ready',generation=generation+1,dedup=$p2,config=$p2 WHERE project=$p0 AND id=$p1", project, job, config!);
+        }
+        else job = active;
+        var status = (string)Scalar(tx, "SELECT status FROM jobs WHERE project=$p0 AND id=$p1", project, job)!;
+        tx.Commit();
+        return new(job, status, data.Id, []);
+    }
+
+    Dataset? BuildDataset(Microsoft.Data.Sqlite.SqliteTransaction tx, string project, string manifestId, string? id, out string? wait, out string[] missing)
+    {
+        wait = null;
+        missing = [];
         var manifest = Scalar(tx, "SELECT content FROM manifests WHERE project=$p0 AND manifest=$p1", project, manifestId) as string
             ?? throw new InvalidDataException("No manifest");
-        long window = Wire.Parse(manifest).GetProperty("maxTransitionMs").GetInt64();
+        var descriptor = Wire.Parse(manifest);
+        long window = descriptor.GetProperty("maxTransitionMs").GetInt64();
+        string[] required = descriptor.TryGetProperty("trainingRequires", out var names) ? names.EnumerateArray().Select(x => x.GetString()!).ToArray() : [];
+        var absent = new HashSet<string>(StringComparer.Ordinal);
         var all = new List<JsonElement>();
         using (var q = Cmd(tx, """
            SELECT e.payload FROM events e WHERE project=$p0 AND json_extract(e.payload,'$.manifest')=$p1
@@ -63,18 +116,36 @@ public sealed partial class ExperienceStore
             {
                 var ids = sample.EventIds;
                 var decision = payload[ids[1]];
+                if (required.Length > 0)
+                {
+                    var state = payload[ids[0]].GetProperty("state");
+                    var next = payload[ids[3]].GetProperty("state");
+                    bool Known(JsonElement row, string field) => row.TryGetProperty(field, out var value) && value.ValueKind != JsonValueKind.Null;
+                    var unknown = required.Where(key => !Known(state, key) || !Known(next, key)).ToArray();
+                    if (unknown.Length > 0) { absent.UnionWith(unknown); continue; }
+                }
                 var candidates = decision.GetProperty("candidates").EnumerateArray().Select(e => e.GetString()!).Order(StringComparer.Ordinal).ToArray();
                 data.Add(new(root, ids[1], decision.S("source"), payload[ids[0]].GetProperty("state").GetRawText(),
                     candidates, sample.Action, sample.CostMs, payload[ids[3]].GetProperty("state").GetRawText(), ids, root == leaf ? null : root));
             }
         }
         var groups = data.Select(x => x.Root).Distinct().Order(StringComparer.Ordinal).ToArray();
-        if (groups.Length < 3) return null;
+        if (groups.Length < 3)
+        {
+            missing = absent.Order(StringComparer.Ordinal).ToArray();
+            wait = missing.Length > 0 ? "WaitingForCapability" : "WaitingForData";
+            return null;
+        }
         if (id == null)
         {
             // Include feedback revisions and derived labels, not just the segment cursor.
             var knowledge = CurrentKnowledge(tx, project, manifestId);
-            if (!knowledge.Ready) return null;
+            if (!knowledge.Ready)
+            {
+                wait = "WaitingForCapability";
+                missing = knowledge.Items.Where(x => x.Status != "Archived").SelectMany(x => x.Missing).Distinct().Order(StringComparer.Ordinal).ToArray();
+                return null;
+            }
             id = "auto-" + Hash(knowledge.Revision == 0
                 ? JsonSerializer.SerializeToUtf8Bytes(new { project, manifestId, recipe = "clone-v1", data })
                 : JsonSerializer.SerializeToUtf8Bytes(new { project, manifestId, recipe = "clone-v1", knowledge.Revision, data }));
@@ -94,7 +165,6 @@ public sealed partial class ExperienceStore
                 project, id, row.Episode, row.Root, JsonSerializer.Serialize(row));
             foreach (var eid in row.Lineage) Execute(tx, "INSERT INTO lineage VALUES($p0,$p1,$p2,$p3)", project, id, row.Episode, eid);
         }
-        tx.Commit();
         return new(id, project, manifestId, data.ToArray());
     }
 

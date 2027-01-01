@@ -74,6 +74,13 @@ public sealed class SchemaCatalog
         foreach (var mask in masks.Values)
             if (features.GetValueOrDefault(mask) != "bool" || masks.ContainsKey(mask))
                 throw new InvalidDataException(mask + ":required-bool");
+        if (Manifest.TryGetProperty("trainingRequires", out var required))
+        {
+            var seen = new HashSet<string>(StringComparer.Ordinal);
+            if (required.ValueKind != JsonValueKind.Array || required.EnumerateArray().Any(x =>
+                x.ValueKind != JsonValueKind.String || !features.ContainsKey(x.GetString()!) || !seen.Add(x.GetString()!)))
+                throw new InvalidDataException("trainingRequires:invalid feature");
+        }
         if (actions.Count == 0 || features.Count == 0) throw new InvalidDataException("manifest:empty");
     }
 

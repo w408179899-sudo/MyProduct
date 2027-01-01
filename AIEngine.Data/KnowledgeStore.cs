@@ -54,6 +54,7 @@ public sealed partial class ExperienceStore
         Execute(tx, """
           UPDATE jobs SET status=$p2,generation=generation+1,owner=NULL,lease_until=NULL
           WHERE project=$p0 AND status IN ('Ready','WaitingForCapability','Running','Evaluating','Retry')
+          AND dedup NOT LIKE 'watch/clone-v1/%'
           AND json_extract(CASE WHEN json_valid(config) THEN config ELSE '{}' END,'$.id')
               IN (SELECT dataset FROM datasets WHERE project=$p0 AND manifest=$p1)
           """, state.Project, state.Manifest, state.Ready ? "Ready" : "WaitingForCapability");
