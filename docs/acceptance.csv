@@ -1,7 +1,7 @@
 case,ticket,test,evidence,limit
 T01,A01,ShadowCannotChangeRoute,独立发布目录拔插和路线断言,格网
 T02,A05,ShadowIsImmediateAndLateAdviceIsDiagnosticOnly,延迟建议只记诊断并比较提交路线,格网
-T03,A03,BadAndConflictingEvents,冲突隔离及游标续读,未模拟物理断电
+T03,A03,BadAndConflictingEvents,冲突隔离和真实进程中断后万条事件游标恢复及回放,未模拟物理断电
 T04,B02,LaunchReconnectRestoresExactParameters,重连沿用原画像,本地宿主
 T05,C03,DiversityExtremes,单候选与等频熵,合成分布
 T06,C03,TrainingAndUnapprovedHumanSessionsCannotServeAsEvidence,独立盲评和授权检查且无证据时未验证,合成评分只验流程

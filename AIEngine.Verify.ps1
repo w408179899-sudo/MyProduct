@@ -38,6 +38,41 @@ try {
     }
     $replay = Invoke-CheckedDotnet $worker replay @gold --session s --episode ep1 | ConvertFrom-Json
     if ($replay.transitions -ne 1 -or $replay.disagreements -ne 1 -or $replay.terminalLabels -ne 0 -or $replay.samples[0].costMs -ne 120) { throw 'Replay mismatch' }
+    # Use a separate, owned import process. Stop only after a complete transaction is observable.
+    $crash = @('--project','sandbox','--data-root',"$root/interrupted")
+    $tape = "$root/crash.jsonl"
+    $base = (Get-Content docs/implementation-v1/golden.jsonl -Raw -Encoding UTF8).TrimEnd()
+    $stream = New-Object IO.StreamWriter((Join-Path $PSScriptRoot $tape),$false,(New-Object Text.UTF8Encoding($false)))
+    try {
+        foreach ($n in 1..1000) {
+            $stream.WriteLine($base.Replace('"s"',('"session'+$n+'"')).Replace('"eid":"ev',('"eid":"run'+$n+'ev')))
+        }
+    } finally { $stream.Dispose() }
+    $resumeArgs = @('--manifest','docs/implementation-v1/m1.json','--input',$tape,'--generation','test-interrupted')
+    $crashProcess = Start-Process -FilePath dotnet -ArgumentList (@($worker,'import')+$crash+$resumeArgs) -PassThru -WindowStyle Hidden -RedirectStandardError "$root/interruption-errors.txt"
+    try {
+        $deadline = [DateTime]::UtcNow.AddSeconds(15)
+        do {
+            Start-Sleep -Milliseconds 40
+            if ($crashProcess.HasExited -or [DateTime]::UtcNow -gt $deadline) { throw 'No in-progress segment observed' }
+        } while (!(Test-Path "$root/interrupted/experience.db-wal") -or (Get-Item "$root/interrupted/experience.db-wal").Length -lt 300000)
+        $live = Invoke-CheckedDotnet $worker overview @crash | ConvertFrom-Json
+        if ($live.totals.events -le 0 -or $crashProcess.HasExited) { throw 'No partial import observed' }
+    } finally {
+        if (!$crashProcess.HasExited) { Stop-Process -Id $crashProcess.Id }
+        $crashProcess.WaitForExit()
+    }
+    $partial = Invoke-CheckedDotnet $worker overview @crash | ConvertFrom-Json
+    $committed = $partial.totals.events
+    if ($committed -le 0 -or $committed -ge 10000 -or $committed % 128 -ne 0) { throw 'Incomplete batch leaked' }
+    $resumedImport = Invoke-CheckedDotnet $worker import @crash @resumeArgs | ConvertFrom-Json
+    $done = Invoke-CheckedDotnet $worker import @crash @resumeArgs | ConvertFrom-Json
+    $post = Invoke-CheckedDotnet $worker overview @crash | ConvertFrom-Json
+    $crossing = 'session'+(1+[int][Math]::Floor($committed/10))
+    $afterCrash = Invoke-CheckedDotnet $worker replay @crash --session $crossing --episode ep1 | ConvertFrom-Json
+    if ($resumedImport.inserted + $committed -ne 10000 -or $resumedImport.duplicate -ne 0 -or $done.read -ne 0 -or
+        $post.totals.events -ne 10000 -or $post.totals.invalid -ne 0 -or $post.totals.conflicts -ne 0 -or
+        $afterCrash.transitions -ne 1 -or $afterCrash.samples[0].costMs -ne 120) { throw 'Interrupted import recovery mismatch' }
     $day = Invoke-CheckedDotnet $worker day @gold --date 2027-01-01 --zone 'China Standard Time' --output "$root/daily" | ConvertFrom-Json
     if ($day.validTransitions -ne 1 -or $day.costMs -ne 120 -or $day.watermark -ne 10 -or
         !(Test-Path "$root/daily/summary.txt") -or !(Test-Path "$root/daily/summary.json")) { throw 'Daily report mismatch' }
@@ -207,7 +242,7 @@ try {
     [ordered]@{
         revision=$revision; protocol=1; sdk=(dotnet --version); architecture=$env:PROCESSOR_ARCHITECTURE
         seed=17; tests=$trx.TestRun.ResultSummary.Counters.passed; evidence=$evidence
-        inputs=$inputHashes; importWatermark=$day.watermark; evaluation=$score; outcomes=$outcomes; gridVerdict=$grid.verdict; profiles=$grid.groupReports.Effect; strategyDigest=(Get-FileHash -LiteralPath $library).Hash
+        interruptedImport=@{committed=$committed; recovered=$resumedImport.inserted; confirmed=$afterCrash.confirmed}; inputs=$inputHashes; importWatermark=$day.watermark; evaluation=$score; outcomes=$outcomes; gridVerdict=$grid.verdict; profiles=$grid.groupReports.Effect; strategyDigest=(Get-FileHash -LiteralPath $library).Hash
         disabled=$off; trial=$on; learnedTrial=$trained; alternateTrial=$alternate; offlineShadow=$comparison
         scope='Related tests only. No live deployment, benchmark rerun, human validation or promotion.'
     } | ConvertTo-Json -Depth 10 | Set-Content -Encoding UTF8 "$root/acceptance.json"

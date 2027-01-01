@@ -53,7 +53,7 @@ try
         else ExperienceStore.RestoreIsolated(Arg("backup"), Arg("data-root"));
         Console.WriteLine("{\"restored\":true}"); return 0;
     }
-    using var store = new ExperienceStore(Arg("data-root"));
+    using var store = new ExperienceStore(Arg("data-root"),readOnly:command is "overview" or "reports" or "quarantine" or "trace" or "replay" or "day");
     var project = command is "train" or "evaluate" or "transitions" or "outcomes" && !pairs.ContainsKey("--project")
         ? store.ResolveProject(Arg("dataset")) : Arg("project");
     using var resources = new TrainingResources(Arg("data-root"), budget);
