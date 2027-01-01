@@ -12,5 +12,6 @@
     <ProjectReference Include="../AIEngine.Core/AIEngine.Core.csproj" />
     <ProjectReference Include="../AIEngine.Data/AIEngine.Data.csproj" />
     <ProjectReference Include="../AIEngine.Learning/AIEngine.Learning.csproj" />
+    <ProjectReference Include="..\AIEngine.Adapters.Wow\AIEngine.Adapters.Wow.csproj" />
   </ItemGroup>
 </Project>

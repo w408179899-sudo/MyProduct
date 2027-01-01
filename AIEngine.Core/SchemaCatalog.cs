@@ -50,6 +50,8 @@ public sealed class SchemaCatalog
     public string Profile => Manifest.GetProperty("profile").S("id");
     readonly HashSet<string> actions = new(StringComparer.Ordinal);
     readonly Dictionary<string, string> features = new(StringComparer.Ordinal);
+    readonly Dictionary<string, string> masks = new(StringComparer.Ordinal);
+    public bool Allows(string action) => actions.Contains(action);
     public SchemaCatalog(string source)
     {
         Manifest = Wire.Parse(source);
@@ -67,7 +69,11 @@ public sealed class SchemaCatalog
             var kind = f.Value.S("type");
             if (kind is not ("int" or "number" or "string" or "bool")) throw new InvalidDataException(f.Name + ":type");
             features.Add(f.Name, kind);
+            if (f.Value.TryGetProperty("knownBy", out _)) masks.Add(f.Name, f.Value.S("knownBy"));
         }
+        foreach (var mask in masks.Values)
+            if (features.GetValueOrDefault(mask) != "bool" || masks.ContainsKey(mask))
+                throw new InvalidDataException(mask + ":required-bool");
         if (actions.Count == 0 || features.Count == 0) throw new InvalidDataException("manifest:empty");
     }
 
@@ -94,22 +100,28 @@ public sealed class SchemaCatalog
             if (p.S("mode") is "shadow" or "collect" or "mechanical" && p.S("source") == "ai")
                 throw new InvalidDataException("payload.source:unauthorized");
         }
-        if (kind == "Observation")
-        {
-            var state = p.GetProperty("state");
-            foreach (var field in state.EnumerateObject())
-            {
-                var type = field.Value.ValueKind;
-                if (!features.TryGetValue(field.Name, out string? expected) ||
-                    type != JsonValueKind.Null && !Matches(field.Value, expected))
-                    throw new InvalidDataException("payload.state." + field.Name + ":type");
-            }
-            if (p.GetProperty("valid").GetBoolean())
-                foreach (var key in features.Keys)
-                    if (!state.TryGetProperty(key, out var v) || v.ValueKind == JsonValueKind.Null)
-                        throw new InvalidDataException("payload.state." + key + ":required");
-        }
+        if (kind == "Observation") ValidateState(p.GetProperty("state"), p.GetProperty("valid").GetBoolean());
         return e;
+    }
+
+    public void ValidateState(JsonElement state, bool valid)
+    {
+        if (state.ValueKind != JsonValueKind.Object) throw new InvalidDataException("payload.state:type");
+        foreach (var field in state.EnumerateObject())
+            if (!features.TryGetValue(field.Name, out var expected) ||
+                field.Value.ValueKind != JsonValueKind.Null && !Matches(field.Value, expected))
+                throw new InvalidDataException("payload.state." + field.Name + ":type");
+        if (!valid) return;
+        foreach (var key in features.Keys)
+        {
+            bool present = state.TryGetProperty(key, out var v) && v.ValueKind != JsonValueKind.Null;
+            if (masks.TryGetValue(key, out var mask))
+            {
+                if (!state.TryGetProperty(mask, out var flag) || flag.ValueKind == JsonValueKind.Null || flag.GetBoolean() != present)
+                    throw new InvalidDataException("payload.state." + key + ":mask");
+            }
+            else if (!present) throw new InvalidDataException("payload.state." + key + ":required");
+        }
     }
 
     // Only the vocabulary used by the bundled, immutable v1 schema is accepted.

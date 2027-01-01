@@ -1,0 +1,23 @@
+{
+  "id": "wow-shadow-v1",
+  "project": "wow",
+  "hostBuild": "fixture-1",
+  "schema": 1,
+  "config": "offline-v1",
+  "environment": "combat",
+  "objective": "compare",
+  "features": {
+    "classId": {"type":"int","unit":"id"},
+    "health": {"type":"int","unit":"hp"},
+    "maximumHealth": {"type":"int","unit":"hp"},
+    "energy": {"type":"int","unit":"energy","knownBy":"energyKnown"},
+    "energyKnown": {"type":"bool","unit":"flag"},
+    "points": {"type":"int","unit":"points","knownBy":"pointsKnown"},
+    "pointsKnown": {"type":"bool","unit":"flag"}
+  },
+  "actions": ["101","102"],
+  "profile": {"id":"offline","generator":"fixed-v1","seed":"1","weights":{"cost":1}},
+  "policy": "replay",
+  "trialArm": "shadow",
+  "maxTransitionMs": 500
+}

@@ -14,6 +14,10 @@ try {
     Invoke-CheckedDotnet restore AIEngine.sln --locked-mode @options -v:q
     Invoke-CheckedDotnet build AIEngine.sln -c Release --no-restore -v:q
     Invoke-CheckedDotnet test AIEngine.Tests -c Release --no-build -v:q
+    $comparison = Invoke-CheckedDotnet $worker compare-wow --manifest docs/implementation-v1/wow-shadow-v1.json --input docs/implementation-v1/combat-shadow.jsonl | ConvertFrom-Json
+    if ($comparison.input -ne 3 -or $comparison.exclusions.unpublished -ne 1 -or $comparison.shadow.rows -ne 2 -or
+        $comparison.shadow.disagreements -ne 1 -or $comparison.shadow.differentFromMechanical -ne 0 -or
+        $comparison.disabled.answered -ne 0 -or !$comparison.sameRecordedSequence) { throw 'Shadow comparison mismatch' }
     $gold = @('--data-root', "$root/gold", '--project', 'sandbox')
     $inputArgs = @('--manifest','docs/implementation-v1/m1.json','--input','docs/implementation-v1/golden.jsonl')
     foreach ($expected in 10,0) {

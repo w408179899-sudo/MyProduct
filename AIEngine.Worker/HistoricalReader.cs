@@ -14,6 +14,7 @@ internal static class HistoricalReader
         var ids = new HashSet<Guid>();
         int count = 0, steps = 0, confirmed = 0, unknown = 0, blocked = 0, eligible = 0, divergence = 0, missing = 0;
         int? expected = null;
+        int withSuggestion = 0, againstBaseline = 0, matchingActual = 0, invalidSuggestion = 0;
         while (reader.ReadLine() is { } line)
         {
             if (expected != null) throw new InvalidDataException("Records after footer");
@@ -42,6 +43,14 @@ internal static class HistoricalReader
                 { missing++; continue; }
                 eligible++;
                 if (actual != baseline.GetUInt32()) divergence++;
+                if (step.TryGetProperty("Suggested", out var suggested) && suggested.ValueKind == JsonValueKind.Number &&
+                    suggested.TryGetUInt32(out var skill) && skill != 0)
+                {
+                    if (!candidates.EnumerateArray().Any(c => c.GetUInt32() == skill)) { invalidSuggestion++; continue; }
+                    withSuggestion++;
+                    if (skill != baseline.GetUInt32()) againstBaseline++;
+                    if (skill == actual) matchingActual++;
+                }
             }
         }
         if (expected != count) throw new InvalidDataException("Missing or incorrect export footer");
@@ -55,6 +64,10 @@ internal static class HistoricalReader
             eligible,
             divergence,
             missing,
+            withSuggestion,
+            againstBaseline,
+            matchingActual,
+            invalidSuggestion,
             mode = "offline-audit-only",
             trainingLabels = 0,
             limitations = "No authoritative session/snapshot chain or guaranteed pure mechanical teacher."

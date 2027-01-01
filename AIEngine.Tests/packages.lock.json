@@ -144,6 +144,12 @@
           "xunit.extensibility.core": "[2.9.3]"
         }
       },
+      "aiengine.adapters.wow": {
+        "type": "Project",
+        "dependencies": {
+          "AIEngine.Core": "[1.0.0, )"
+        }
+      },
       "aiengine.core": {
         "type": "Project"
       },

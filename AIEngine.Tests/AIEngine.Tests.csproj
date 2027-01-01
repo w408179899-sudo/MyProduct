@@ -20,4 +20,7 @@
     <PackageReference Include="xunit.runner.visualstudio" Version="[2.8.2]" PrivateAssets="all" />
   </ItemGroup>
 <ItemGroup><None Include="../docs/implementation-v1/*.json*" CopyToOutputDirectory="PreserveNewest" Link="Fixtures/%(Filename)%(Extension)" /></ItemGroup>
+<ItemGroup>
+  <ProjectReference Include="..\AIEngine.Adapters.Wow\AIEngine.Adapters.Wow.csproj" />
+</ItemGroup>
 </Project>

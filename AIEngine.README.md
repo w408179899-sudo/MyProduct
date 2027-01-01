@@ -80,6 +80,8 @@ EpisodeStart.payload 可提供 ancestor（父轨迹的 root），冻结时沿祖
 
 ## WOWwow 历史字段审计
 
+[独立适配器与离线回放说明](docs/wow-shadow.md) 介绍 compare-wow 的清单、输入及验收结果。
+
 使用 dotnet $w audit-wow --input 文件路径 只读审计 combat-training-v2 压缩导出。数据不进入训练库。
 
 | 来源 | 可用事实 | 限制 |

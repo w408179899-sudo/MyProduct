@@ -34,6 +34,11 @@ try
         var source = pairs.ContainsKey("--source-root") ? new ManagementServer.Source(Arg("project"), Arg("manifest-id"), Arg("source-root"), Arg("index")) : null;
         return await ManagementServer.Run(Arg("data-root"), cancel.Token, budget, source);
     }
+    if (args[0] == "compare-wow")
+    {
+        Console.WriteLine(JsonSerializer.Serialize(await CombatComparison.Read(Arg("input"), Arg("manifest"), CancellationToken.None), options));
+        return 0;
+    }
     if (args[0] == "audit-wow")
     {
         Console.WriteLine(JsonSerializer.Serialize(HistoricalReader.Audit(Arg("input")), options));
