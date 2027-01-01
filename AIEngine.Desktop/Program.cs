@@ -15,7 +15,12 @@ static class Program
         {
             var text = Management.Query(new(Guid.NewGuid(), "overview", "sandbox"), CancellationToken.None).GetAwaiter().GetResult();
             using var report = JsonDocument.Parse(text);
-            return report.RootElement.TryGetProperty("totals", out _) ? 0 : 1;
+            var jobs = Management.Query(new(Guid.NewGuid(), "work", "sandbox"), CancellationToken.None).GetAwaiter().GetResult();
+            using var dashboard = new MainForm();
+            using var operations = new JobForm("sandbox");
+            dashboard.PerformLayout();
+            operations.PerformLayout();
+            return report.RootElement.TryGetProperty("totals", out _) && JsonSerializer.Deserialize<WorkItem[]>(jobs) != null ? 0 : 1;
         }
         Application.Run(new MainForm());
         return 0;
@@ -65,7 +70,11 @@ public sealed class MainForm : Form
             button.Click += async (_, _) => await LoadView(pair.Item2);
             header.Controls.Add(button);
         }
-        list.Columns.Add("会话", 290); list.Columns.Add("任务", 105); list.Columns.Add("事件", 72);
+        var jobs = new Button { Text = "训练与版本", AutoSize = true, FlatStyle = FlatStyle.Flat, BackColor = Color.White, Margin = new(10, 1, 0, 0) };
+        jobs.Click += (_, _) => { using var form = new JobForm(project.Text.Trim()); form.ShowDialog(this); };
+        header.AutoSize = true;
+        header.Controls.Add(jobs);
+        list.Columns.Add("会话", 245); list.Columns.Add("任务", 95); list.Columns.Add("事件", 65); list.Columns.Add("实例", 110);
         list.DoubleClick += async (_, _) => await LoadView("replay");
         var split = new SplitContainer { Dock = DockStyle.Fill, Width = 1140, SplitterDistance = 520, Padding = new(12), SplitterWidth = 10 };
         split.Panel1.Controls.Add(list); split.Panel2.Controls.Add(details);
@@ -84,7 +93,9 @@ public sealed class MainForm : Form
         {
             using var timeout = CancellationTokenSource.CreateLinkedTokenSource(closing.Token);
             timeout.CancelAfter(5000);
-            var json = await Management.Query(new(Guid.NewGuid(), method, project.Text.Trim(), selected?.Text ?? "", selected?.SubItems[1].Text ?? ""), timeout.Token);
+            var active = project.Text.Trim();
+            var json = await Management.Query(new(Guid.NewGuid(), method, active, selected?.Text ?? "", selected?.SubItems[1].Text ?? "", Instance: selected?.SubItems[3].Text ?? ""), timeout.Token);
+            if (closing.IsCancellationRequested || active != project.Text.Trim()) return;
             if (method == "overview")
             {
                 var root = Wire.Parse(json);
@@ -95,7 +106,7 @@ public sealed class MainForm : Form
                 list.Items.Clear();
                 foreach (var e in root.GetProperty("rows").EnumerateArray())
                 {
-                    var item = new ListViewItem(new[] { e.S("session"), e.S("episode"), e.GetProperty("events").ToString() });
+                    var item = new ListViewItem(new[] { e.S("session"), e.S("episode"), e.GetProperty("events").ToString(), e.S("instance") });
                     item.Name = e.GetRawText();
                     list.Items.Add(item); item.Selected = item.Name == key;
                 }

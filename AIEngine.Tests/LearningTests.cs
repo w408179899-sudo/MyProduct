@@ -133,7 +133,13 @@ public sealed class LearningTests : IDisposable
         Assert.True(b.Publish(current, 13, "r2", scope, "ds", revision, 0));
         Assert.Equal(revision, a.ReadRelease("sandbox", scope).Bundle);
         Assert.False(a.Rollback("sandbox", scope, 0));
-        Assert.True(a.Rollback("sandbox", scope, 1));
+        var rollback = new Core.AdminRequest(Guid.NewGuid(), "rollback", "sandbox", Scope: scope, ExpectedRevision: 1, CommandId: Guid.NewGuid());
+        Assert.Equal("Invalid", a.Command(rollback).Code);
+        rollback = rollback with { CommandId = Guid.NewGuid(), Args = "offline acceptance" };
+        Assert.Equal("OK", a.Command(rollback).Code);
+        Assert.Equal("OK", b.Command(rollback with { Id = Guid.NewGuid() }).Code);
+        Assert.Equal("Conflict", a.Command(rollback with { CommandId = Guid.NewGuid() }).Code);
+        Assert.Equal(2, b.ReadRelease("sandbox", scope).Revision);
         Assert.Equal("mechanical", b.ReadRelease("sandbox", scope).Bundle);
     }
     [Fact]
@@ -196,6 +202,31 @@ public sealed class LearningTests : IDisposable
         Assert.NotNull(store.PendingTraining("sandbox", "m1"));
         Assert.True(Reject(current, 12, 0));
         Assert.Null(store.PendingTraining("sandbox", "m1"));
+    }
+    [Fact]
+    public void ManagementCommandsPersistAcrossReconnectAndFenceOldGeneration()
+    {
+        using var store = new ExperienceStore(dir);
+        Populate(store);
+        var submit = new Core.AdminRequest(Guid.NewGuid(), "submit", "sandbox", Scope: "ds", CommandId: Guid.NewGuid());
+        var receipt = store.Command(submit);
+        var work = store.NextReady(0)!.Value;
+        Assert.Equal(receipt.Payload, work.Id);
+        using var other = new ExperienceStore(dir);
+        Assert.Equal(receipt, other.Command(submit with { Id = Guid.NewGuid() }));
+        Assert.Equal("Conflict", other.Command(submit with { Scope = "other" }).Code);
+        Assert.Equal(receipt, other.Command(submit with { CommandId = Guid.NewGuid() }));
+        var lease = store.Claim("sandbox", work.Id, "worker", 1, 100)!;
+        var pause = submit with { Method = "pause", CommandId = Guid.NewGuid(), Scope = work.Id };
+        Assert.Equal("Conflict", other.Command(pause).Code);
+        var paused = other.Command(pause with { CommandId = Guid.NewGuid(), ExpectedRevision = lease.Generation });
+        Assert.Equal("OK", paused.Code);
+        Assert.False(store.Step(lease, 3, "Evaluating", "late"));
+        Assert.Null(store.NextReady(3));
+        var resume = pause with { Method = "resume", CommandId = Guid.NewGuid(), ExpectedRevision = paused.Revision };
+        Assert.Equal("OK", other.Command(resume).Code);
+        Assert.Equal(work.Id, store.NextReady(4)!.Value.Id);
+        Assert.Single(store.Work("sandbox"), i => i.Kind == "job");
     }
     [Fact]
     public void SearchIsNotTraining()

@@ -4,11 +4,16 @@ using System.Text.Json;
 
 namespace AIEngine.Core;
 
-public record AdminRequest(Guid Id, string Method, string Project, string Session = "", string Episode = "", string Dataset = "", string Digest = "");
+public record AdminRequest(Guid Id, string Method, string Project, string Session = "", string Episode = "", string Dataset = "", string Digest = "",
+    int Protocol = 1, string Scope = "", long ExpectedRevision = 0, Guid CommandId = default, string Args = "", string Instance = "");
+public record AdminResult(string Code, long Revision, string Payload, string Reason);
+public record JobConfig(string project, string id, string algorithm = "clone-v1", int minGroups = 2, int seed = 17);
+public record WorkItem(string Kind, string Name, string Status, long Revision, string Detail);
 public record AdminReply(Guid Id, bool Success, string Json);
 public static class Management
 {
-    public const string Pipe = "AIEngine.Local.v1";
+    public static string Pipe => Guid.TryParse(Environment.GetEnvironmentVariable("AIENGINE_PIPE_INSTANCE"), out var id)
+        ? "AIEngine.Local.v1." + id.ToString("N") : "AIEngine.Local.v1";
     public const int Limit = 1048576;
     public static async Task Write<T>(Stream stream, T value, CancellationToken token)
     {

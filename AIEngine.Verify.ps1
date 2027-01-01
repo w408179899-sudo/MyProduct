@@ -53,5 +53,27 @@ try {
     Copy-Item AIEngine.Runtime/bin/Release/net8.0/AIEngine.Runtime.dll "$root/host/"
     $on = Invoke-CheckedDotnet $hostDll handoff "$root/on" | ConvertFrom-Json
     if ($off.mode -ne 'mechanical' -or $on.mode -ne 'sandbox-trial' -or $on.late -ne $false -or $on.final -ne 'Off') { throw 'Handoff mismatch' }
+    $priorPipe = $env:AIENGINE_PIPE_INSTANCE
+    $env:AIENGINE_PIPE_INSTANCE = [guid]::NewGuid().ToString()
+    $server = $null
+    try {
+        $server = Start-Process -FilePath dotnet -ArgumentList "$worker serve --data-root $root/recovered" -WindowStyle Hidden -PassThru
+        $endpoint = @('manage', '--project', 'sandbox')
+        $command = @('--method', 'submit', '--scope', 'lab', '--revision', '0', '--command', [guid]::NewGuid().ToString())
+        $submitted = Invoke-CheckedDotnet $worker @endpoint @command | ConvertFrom-Json
+        $again = Invoke-CheckedDotnet $worker @endpoint @command | ConvertFrom-Json
+        if (!$submitted.Payload -or $submitted.Code -ne 'OK' -or $submitted.Payload -ne $again.Payload) { throw 'Command replay mismatch' }
+        $until = [DateTime]::UtcNow.AddSeconds(15)
+        do {
+            Start-Sleep -Milliseconds 200
+            $items = Invoke-CheckedDotnet $worker @endpoint --method work | ConvertFrom-Json
+            $job = $items | Where-Object Name -eq $submitted.Payload
+        } while ($job.Status -ne 'Rejected' -and [DateTime]::UtcNow -lt $until)
+        if ($job.Status -ne 'Rejected' -or $job.Detail -notmatch '[A-F0-9]{64}') { throw 'Scheduler did not seal candidate' }
+        Invoke-CheckedDotnet AIEngine.Desktop/bin/Release/net8.0-windows/AIEngine.Desktop.dll --probe
+    } finally {
+        if ($server -and !$server.HasExited) { Stop-Process -Id $server.Id }
+        $env:AIENGINE_PIPE_INSTANCE = $priorPipe
+    }
     Write-Output "PASS $root"
 } finally { Pop-Location }

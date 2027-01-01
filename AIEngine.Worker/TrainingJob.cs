@@ -7,10 +7,10 @@ internal static class TrainingJob
     static long Now() => DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
 
     // Development evaluation only. A pass on validation alone cannot change the live pointer.
-    public static object Run(ExperienceStore store, string root, string project, string id, CancellationToken stop, int seed = 17)
+    public static object Run(ExperienceStore store, string root, string project, string id, CancellationToken stop, int seed = 17, string? scheduled = null)
     {
-        string key = JsonSerializer.Serialize(new { project, id, algorithm = "clone-v1", minGroups = 2, seed });
-        var job = store.Enqueue(project, key, key);
+        string key = JsonSerializer.Serialize(new AIEngine.Core.JobConfig(project, id, seed: seed));
+        var job = scheduled ?? store.Enqueue(project, key, key);
         long now = Now();
         var lease = store.Claim(project, job, Guid.NewGuid().ToString("N"), now, now + 300000)
             ?? throw new InvalidOperationException("Job already running or paused: " + job);

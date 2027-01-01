@@ -10,6 +10,18 @@ try
     if (args.Length < 1 || args.Length % 2 == 0) throw new ArgumentException("import|replay --project ID --data-root DIR [--manifest FILE --input FILE | --session ID --episode ID]");
     var pairs = args.Skip(1).Chunk(2).ToDictionary(x => x[0], x => x[1]);
     string Arg(string name) => pairs.TryGetValue("--" + name, out var s) && !string.IsNullOrWhiteSpace(s) ? s : throw new ArgumentException("Missing --" + name);
+    if (args[0] == "manage")
+    {
+        var method = Arg("method");
+        var write = method is "submit" or "pause" or "resume" or "rollback";
+        var request = new AIEngine.Core.AdminRequest(Guid.NewGuid(), method, Arg("project"), Scope: write ? Arg("scope") : "",
+            ExpectedRevision: write ? long.Parse(Arg("revision")) : 0, CommandId: write ? Guid.Parse(Arg("command")) : Guid.Empty,
+            Args: pairs.GetValueOrDefault("--reason", ""));
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        var response = await AIEngine.Core.Management.Query(request, deadline.Token);
+        Console.WriteLine(JsonSerializer.Serialize(AIEngine.Core.Wire.Parse(response), options));
+        return 0;
+    }
     if (args[0] == "serve")
     {
         using var cancel = new CancellationTokenSource();
