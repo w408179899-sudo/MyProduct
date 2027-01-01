@@ -194,6 +194,11 @@ public sealed partial class ExperienceStore : IDisposable
     public ReplayReport Replay(string project, string session, string episode, string? instance = null)
     {
         using var tx = db.BeginTransaction(deferred: true);
+        return ReplayAt(tx, project, session, episode, instance);
+    }
+
+    ReplayReport ReplayAt(SqliteTransaction tx, string project, string session, string episode, string? instance)
+    {
         using var cmd = Cmd(tx, """
         SELECT e.payload,m.content,c.eid FROM events e
         JOIN manifests m ON m.project=e.project AND m.manifest=json_extract(e.payload,'$.manifest')

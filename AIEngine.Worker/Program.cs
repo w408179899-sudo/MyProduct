@@ -193,7 +193,7 @@ try
             Scope: Arg("manifest-id"), ExpectedRevision: long.Parse(Arg("revision")), CommandId: Guid.Parse(Arg("command")),
             Digest: Arg("digest"), Args: Arg("evidence")), Arg("manifest-id"), Arg("source-root"), Arg("index")),
         "overview" => store.Overview(project),
-        "day" => store.Day(project, DateOnly.ParseExact(Arg("date"), "yyyy-MM-dd", System.Globalization.CultureInfo.InvariantCulture)),
+        "day" => store.Day(project, DateOnly.ParseExact(Arg("date"), "yyyy-MM-dd", System.Globalization.CultureInfo.InvariantCulture), pairs.GetValueOrDefault("--zone", "UTC")),
         "reports" => store.Reports(project),
         "backup" => new { path = store.BackupSnapshot(Arg("destination")) },
         "freeze" => Freeze(),
@@ -203,7 +203,9 @@ try
         "replay" => store.Replay(project, Arg("session"), Arg("episode"), pairs.GetValueOrDefault("--instance")),
         _ => throw new ArgumentException("Expected import, replay, overview, freeze, pipeline, train, evaluate, day, reports, backup, restore, serve or audit-wow")
     };
-    Console.WriteLine(JsonSerializer.Serialize(output, options));
+    var serialized = JsonSerializer.Serialize(output, options);
+    if (command == "day" && pairs.ContainsKey("--output")) AIEngine.Core.ReportExport.Write(Arg("output"), serialized);
+    Console.WriteLine(serialized);
     return 0;
 }
 catch (Exception e)

@@ -54,7 +54,7 @@ internal static class ManagementServer
                         "submit" or "pause" or "resume" or "rollback" => store.Command(r),
                         "overview" => store.Overview(r.Project),
                         "reports" => store.Reports(r.Project),
-                        "day" => store.Day(r.Project, DateOnly.FromDateTime(DateTime.UtcNow)),
+                        "day" => store.Day(r.Project, r.Scope == "" ? DateOnly.FromDateTime(DateTime.UtcNow) : DateOnly.ParseExact(r.Scope, "yyyy-MM-dd", System.Globalization.CultureInfo.InvariantCulture), r.Args == "" ? "UTC" : r.Args),
                         "quarantine" => store.RecentIssues(r.Project),
                         "replay" => store.Replay(r.Project, r.Session, r.Episode, string.IsNullOrWhiteSpace(r.Instance) ? null : r.Instance),
                         _ => throw new ArgumentException("Unknown management method")

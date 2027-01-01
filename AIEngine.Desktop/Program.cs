@@ -18,6 +18,8 @@ static class Program
             var jobs = Management.Query(new(Guid.NewGuid(), "work", "sandbox"), CancellationToken.None).GetAwaiter().GetResult();
             using var dashboard = new MainForm();
             using var operations = new JobForm("sandbox");
+            using var daily = new DayForm("sandbox");
+            daily.PerformLayout();
             dashboard.PerformLayout();
             operations.PerformLayout();
             using var instance = new InstanceForm("sandbox");
@@ -68,12 +70,15 @@ public sealed class MainForm : Form
         var header = new FlowLayoutPanel { Dock = DockStyle.Top, Height = 68, Padding = new(12, 15, 0, 0), BackColor = Color.FromArgb(24, 45, 61) };
         header.Controls.Add(new Label { Text = "AIEngine     /     项目", AutoSize = true, ForeColor = Color.White, Padding = new(0, 5, 8, 0) });
         header.Controls.Add(project);
-        foreach (var pair in new[] { ("刷新", "overview"), ("回放所选任务", "replay"), ("隔离记录", "quarantine"), ("训练报告", "reports"), ("今日统计", "day") })
+        foreach (var pair in new[] { ("刷新", "overview"), ("回放所选任务", "replay"), ("隔离记录", "quarantine"), ("训练报告", "reports") })
         {
             var button = new Button { Text = pair.Item1, AutoSize = true, FlatStyle = FlatStyle.Flat, BackColor = Color.White, Margin = new(10, 1, 0, 0) };
             button.Click += async (_, _) => await LoadView(pair.Item2);
             header.Controls.Add(button);
         }
+        var day = new Button { Text = "项目日报", AutoSize = true, BackColor = Color.White };
+        day.Click += (_, _) => { using var form = new DayForm(project.Text.Trim()); form.ShowDialog(this); };
+        header.Controls.Add(day);
         var jobs = new Button { Text = "训练与版本", AutoSize = true, FlatStyle = FlatStyle.Flat, BackColor = Color.White, Margin = new(10, 1, 0, 0) };
         jobs.Click += (_, _) => { using var form = new JobForm(project.Text.Trim()); form.ShowDialog(this); };
         header.AutoSize = true;

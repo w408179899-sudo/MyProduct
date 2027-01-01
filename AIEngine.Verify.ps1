@@ -26,6 +26,9 @@ try {
     }
     $replay = Invoke-CheckedDotnet $worker replay @gold --session s --episode ep1 | ConvertFrom-Json
     if ($replay.transitions -ne 1 -or $replay.disagreements -ne 1 -or $replay.terminalLabels -ne 0 -or $replay.samples[0].costMs -ne 120) { throw 'Replay mismatch' }
+    $day = Invoke-CheckedDotnet $worker day @gold --date 2027-01-01 --zone 'China Standard Time' --output "$root/daily" | ConvertFrom-Json
+    if ($day.validTransitions -ne 1 -or $day.costMs -ne 120 -or $day.watermark -ne 10 -or
+        !(Test-Path "$root/daily/summary.txt") -or !(Test-Path "$root/daily/summary.json")) { throw 'Daily report mismatch' }
     Invoke-CheckedDotnet $sandbox demo "$root/demo"
     Invoke-CheckedDotnet $sandbox collect "$root/lab"
     $lab = @('--data-root', "$root/lab", '--project', 'sandbox', '--dataset', 'lab')
