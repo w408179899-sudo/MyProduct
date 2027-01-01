@@ -1,4 +1,5 @@
 using Microsoft.Data.Sqlite;
+using AIEngine.Core;
 using System.Text.Json;
 
 namespace AIEngine.Data;
@@ -52,14 +53,64 @@ public sealed partial class ExperienceStore
         tx.Commit();
         return true;
     }
+    sealed record Evidence(GatePlan Plan, OutcomePair[] Pairs, GateResult Result, string Job, long Generation);
+    public GateResult CompareOutcomes(Lease lease, long now, string report, string candidate, GatePlan plan, OutcomePair[] pairs)
+    {
+        var project = lease.Project;
+        var spec = Bundle.Verify(Bundle.DirectoryFor(Path.GetDirectoryName(db.DataSource)!, project, candidate), candidate);
+        if (spec.Project != project) throw new InvalidDataException("Cross-project comparison");
+        var result = PairedGate.Assess(plan, pairs, now);
+        using var tx = db.BeginTransaction();
+        if (Scalar(tx, """
+            SELECT 1 FROM jobs WHERE project=$p0 AND id=$p1 AND owner=$p2 AND generation=$p3
+            AND lease_until>$p4 AND status='Evaluating' AND checkpoint=$p5 AND config=$p6
+            """, project, lease.Job, lease.Owner, lease.Generation, now, candidate, JsonSerializer.Serialize(plan)) == null)
+            throw new InvalidOperationException("Comparison does not match the registered job");
+        var scope = spec.Algorithm + "/" + spec.Manifest;
+        foreach (var root in pairs.Select(p => p.Root).Distinct())
+            if (Scalar(tx, "SELECT 1 FROM splits WHERE project=$p0 AND dataset=$p1 AND root_id=$p2 AND part!='test'", project, spec.Dataset, root) != null)
+                throw new InvalidDataException("Evaluation group overlaps development data");
+        Execute(tx, "INSERT INTO evaluations VALUES($p0,$p1,$p2,$p3,$p4,$p5,$p6,$p7)",
+            project, report, spec.Dataset, scope, candidate, spec.ParentRevision, result.Verdict,
+            JsonSerializer.Serialize(new Evidence(plan, pairs, result, lease.Job, lease.Generation)));
+        tx.Commit();
+        return result;
+    }
+
     public void AddEvaluation(string project, string scope, string report, string dataset, string candidate,
         long revision, string verdict, string evidence)
     {
+        if (verdict == "pass") throw new ArgumentException("Use a paired outcome comparison");
         using var tx = db.BeginTransaction();
         Execute(tx, "INSERT INTO evaluations VALUES($p0,$p1,$p2,$p3,$p4,$p5,$p6,$p7)",
             project, report, dataset, scope, candidate, revision, verdict, evidence);
         tx.Commit();
     }
+    public bool RejectCandidate(Lease lease, long now, string scope, string report, string dataset, string digest,
+        string bundle, long revision, string verdict, string evidence)
+    {
+        if (verdict is not ("insufficient" or "fail")) throw new ArgumentException("Expected negative verdict");
+        using var tx = db.BeginTransaction();
+        using var close = Cmd(tx, """
+            UPDATE jobs SET status='Rejected',owner=NULL,lease_until=NULL,checkpoint=$p6
+            WHERE project=$p0 AND id=$p1 AND owner=$p2 AND generation=$p3 AND lease_until>$p4
+            AND status='Evaluating' AND checkpoint=$p5
+            AND COALESCE((SELECT revision FROM releases WHERE project=$p0 AND scope=$p7),0)=$p8
+            """, lease.Project, lease.Job, lease.Owner, lease.Generation, now, digest, bundle, scope, revision);
+        if (close.ExecuteNonQuery() != 1) return false;
+        Execute(tx, "INSERT INTO evaluations VALUES($p0,$p1,$p2,$p3,$p4,$p5,$p6,$p7)",
+            lease.Project, report, dataset, scope, bundle, revision, verdict, evidence);
+        tx.Commit();
+        return true;
+    }
+
+    public string ManifestSource(string project, string manifest)
+    {
+        using var tx = db.BeginTransaction(deferred: true);
+        return Scalar(tx, "SELECT content FROM manifests WHERE project=$p0 AND manifest=$p1", project, manifest) as string
+            ?? throw new InvalidDataException("Missing manifest");
+    }
+
     public RegistryState ReadRelease(string project, string scope)
     {
         using var tx = db.BeginTransaction(deferred: true);
@@ -70,10 +121,19 @@ public sealed partial class ExperienceStore
     public bool Publish(Lease lease, long now, string report, string scope, string dataset, string candidate, long revision)
     {
         using var tx = db.BeginTransaction();
-        if (Scalar(tx, """
-            SELECT 1 FROM evaluations WHERE project=$p0 AND report=$p1 AND scope=$p2 AND dataset=$p3
+        var raw = Scalar(tx, """
+            SELECT evidence FROM evaluations WHERE project=$p0 AND report=$p1 AND scope=$p2 AND dataset=$p3
             AND candidate=$p4 AND baseline_rev=$p5 AND verdict='pass'
-            """, lease.Project, report, scope, dataset, candidate, revision) == null) return false;
+            AND NOT EXISTS(SELECT 1 FROM lineage l JOIN conflicts c USING(project,eid) WHERE l.project=$p0 AND l.dataset=$p3)
+            """, lease.Project, report, scope, dataset, candidate, revision) as string;
+        if (raw == null) return false;
+        var proof = JsonSerializer.Deserialize<Evidence>(raw);
+        if (proof == null || proof.Job != lease.Job || proof.Generation != lease.Generation ||
+           PairedGate.Assess(proof.Plan, proof.Pairs, now).Verdict != "pass") return false;
+        var spec = Bundle.Verify(Bundle.DirectoryFor(Path.GetDirectoryName(db.DataSource)!, lease.Project, candidate), candidate);
+        var parent = Scalar(tx, "SELECT current_bundle FROM releases WHERE project=$p0 AND scope=$p1", lease.Project, scope) as string ?? "mechanical";
+        if (spec.ParentRevision != revision || spec.ParentBundle != parent || spec.Dataset != dataset ||
+           spec.Project != lease.Project || spec.Algorithm + "/" + spec.Manifest != scope) return false;
         using var job = Cmd(tx, """
             UPDATE jobs SET status='Verified',owner=NULL,lease_until=NULL WHERE project=$p0 AND id=$p1 AND owner=$p2
             AND generation=$p3 AND lease_until>$p4 AND status='Evaluating' AND checkpoint=$p5

@@ -7,9 +7,9 @@ internal static class TrainingJob
     static long Now() => DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
 
     // Development evaluation only. A pass on validation alone cannot change the live pointer.
-    public static object Run(ExperienceStore store, string root, string project, string id, CancellationToken stop)
+    public static object Run(ExperienceStore store, string root, string project, string id, CancellationToken stop, int seed = 17)
     {
-        string key = JsonSerializer.Serialize(new { project, id, algorithm = "clone-v1", minGroups = 2 });
+        string key = JsonSerializer.Serialize(new { project, id, algorithm = "clone-v1", minGroups = 2, seed });
         var job = store.Enqueue(project, key, key);
         long now = Now();
         var lease = store.Claim(project, job, Guid.NewGuid().ToString("N"), now, now + 300000)
@@ -17,7 +17,8 @@ internal static class TrainingJob
         try
         {
             stop.ThrowIfCancellationRequested();
-            var model = CountPolicy.Fit(store.Partition(project, id, "train"));
+            var train = store.Partition(project, id, "train");
+            var model = CountPolicy.Fit(train);
             string digest = model.Save(root);
             if (!store.Step(lease, Now(), "Evaluating", digest)) throw new InvalidOperationException("Lost lease");
             stop.ThrowIfCancellationRequested();
@@ -25,10 +26,12 @@ internal static class TrainingJob
             var metrics = restored.Evaluate(store.Partition(project, id, "validation"));
             var scope = "clone-v1/" + model.Manifest;
             var baseline = store.ReadRelease(project, scope);
+            var bundle = BundleWriter.Seal(root, restored, digest, train, store.ManifestSource(project, model.Manifest), metrics, baseline);
             string report = Guid.NewGuid().ToString("N");
-            store.AddEvaluation(project, scope, report, id, digest, baseline.Revision, metrics.Verdict, JsonSerializer.Serialize(metrics));
-            if (!store.Step(lease, Now(), "Rejected", digest)) throw new InvalidOperationException("Lost lease");
-            return new { job, report, dataset = id, digest, metrics, activated = false, reason = "No independent outcome comparison" };
+            if (!store.RejectCandidate(lease, Now(), scope, report, id, digest, bundle, baseline.Revision, metrics.Verdict, JsonSerializer.Serialize(metrics)))
+                throw new InvalidOperationException("Lost lease or stale baseline");
+            var inputDigest = AIEngine.Core.Bundle.Digest(JsonSerializer.SerializeToUtf8Bytes(train));
+            return new { job, jobId = job, artifactId = bundle, inputDigest, version = "clone-v1", seed, report, dataset = id, digest, bundle, metrics, activated = false, reason = "No independent outcome comparison" };
         }
         catch (OperationCanceledException)
         {

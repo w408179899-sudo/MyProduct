@@ -33,18 +33,21 @@ public sealed record Grid(int Width, int Barrier, int Extra = -1)
 }
 public sealed record Trial(string Map, string Group, string Path, int Cost, int Fallbacks, bool Reached);
 public sealed record Experiment(int Seed, int Episodes, int States, Trial[] Trials, double MeanSaving,
-    double[] Interval, string Verdict, string Note);
+    double[] Interval, string Verdict, string Note, GridComparison GroupReports, AIEngine.Core.GateResult Gate);
 
 public static class ExperimentRunner
 {
-    public static string[] Search(Grid map)
+    public static string[] Search(Grid map) => Search(map, out _);
+    public static string[] Search(Grid map, out int attempts)
     {
+        attempts = 0;
         var pending = new Queue<(int Pos, string Path)>();
         pending.Enqueue((map.Width, ""));
         var best = new Dictionary<int, int> { { map.Width, 0 } };
         var solutions = new List<string>();
-        while (pending.TryDequeue(out var item) && solutions.Count < 32)
+        while (attempts < 10000 && pending.TryDequeue(out var item) && solutions.Count < 32)
         {
+            attempts++;
             if (item.Pos == map.Goal) { solutions.Add(item.Path); continue; }
             if (item.Path.Length >= 12) continue;
             foreach (var (action, next) in map.Legal(item.Pos))
@@ -60,6 +63,9 @@ public static class ExperimentRunner
 
     public static Experiment Run(int seed, string output)
     {
+        Directory.CreateDirectory(output);
+        var plan = new AIEngine.Core.GatePlan(10, 12, 0, 0, .8, seed + 1, long.MaxValue);
+        File.WriteAllText(Path.Combine(output, "plan.json"), JsonSerializer.Serialize(plan));
         var rng = new Random(seed);
         var train = new[]{new Grid(5,2),new Grid(5,3),new Grid(6,2),new Grid(6,3),new Grid(6,4),
             new Grid(8,2),new Grid(8,4),new Grid(8,6),new Grid(9,2),new Grid(9,4),new Grid(9,6)};
@@ -143,8 +149,15 @@ public static class ExperimentRunner
         var sample = new Random(seed + 1);
         var boots = Enumerable.Range(0, 2000).Select(_ => saves.Average(x => saves[sample.Next(saves.Length)])).Order().ToArray();
         // Each variant remains paired with its own base layout. No automatic promotion.
+        var pairs = test.Select(m =>
+        {
+            var a = trials.Single(t => t.Group == "mechanical" && t.Map == m.Id);
+            var d = trials.Single(t => t.Group == "learned" && t.Map == m.Id);
+            return new AIEngine.Core.OutcomePair($"{m.Width}-{m.Barrier}", m.Id, a.Cost, d.Cost, a.Reached, d.Reached, d.Fallbacks < d.Path.Length, false);
+        }).ToArray();
+        var gate = AIEngine.Core.PairedGate.Assess(plan, pairs, 0);
         var report = new Experiment(seed, train.Length * rounds, q.Count, trials.ToArray(), saves.Average(),
-            [boots[49], boots[1949]], "insufficient", "Related map variants; descriptive interval only. No promotion.");
+            [boots[49], boots[1949]], gate.Verdict, "Related map variants; descriptive interval only. No promotion.", GridComparison.Run(seed), gate);
         File.WriteAllText(Path.Combine(output, "report.json"), JsonSerializer.Serialize(report, new JsonSerializerOptions { WriteIndented = true }));
         return report;
     }

@@ -73,6 +73,17 @@ public sealed partial class ExperienceStore
         return new(id, project, manifestId, data.ToArray());
     }
 
+    public string ResolveProject(string dataset)
+    {
+        using var tx = db.BeginTransaction(deferred: true);
+        using var cmd = Cmd(tx, "SELECT project FROM datasets WHERE dataset=$p0 LIMIT 2", dataset);
+        using var r = cmd.ExecuteReader();
+        if (!r.Read()) throw new InvalidDataException("Dataset not found");
+        string result = r.GetString(0);
+        if (r.Read()) throw new ArgumentException("Ambiguous dataset, specify --project");
+        return result;
+    }
+
     public Dataset Partition(string project, string id, string part)
     {
         if (part is not ("train" or "validation" or "test")) throw new ArgumentException("Unknown partition");

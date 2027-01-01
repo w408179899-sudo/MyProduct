@@ -109,21 +109,32 @@ public sealed class LearningTests : IDisposable
         using var a = new ExperienceStore(dir);
         Populate(a);
         using var b = new ExperienceStore(dir);
-        var job = a.Enqueue("sandbox", "task", "{}");
-        Assert.Equal(job, b.Enqueue("sandbox", "task", "{}"));
+        Core.GatePlan plan = new(3, 12, .5, 0, 1, 17, 16);
+        var config = System.Text.Json.JsonSerializer.Serialize(plan);
+        var job = a.Enqueue("sandbox", "task", config);
+        Assert.Equal(job, b.Enqueue("sandbox", "task", config));
+        var train = a.Partition("sandbox", "ds", "train");
+        var model = CountPolicy.Fit(train);
+        var revision = BundleWriter.Seal(dir, model, model.Save(dir), train, a.ManifestSource("sandbox", "m1"),
+            model.Evaluate(a.Partition("sandbox", "ds", "validation")), new(0, "mechanical", null));
+        var pairs = Enumerable.Range(0, 3).Select(i => new Core.OutcomePair("external-" + i, "trial", 8, 6, true, true, true, false)).ToArray();
         var old = a.Claim("sandbox", job, "A", 1, 10)!;
         Assert.Null(b.Claim("sandbox", job, "B", 9, 20));
         var current = b.Claim("sandbox", job, "B", 10, 20)!;
         Assert.False(a.Step(old, 11, "Evaluating", "model"));
-        Assert.True(b.Step(current, 11, "Evaluating", "model"));
-        b.AddEvaluation("sandbox", "scope", "r1", "ds", "model", 42, "pass", "{}");
-        Assert.False(b.Publish(current, 12, "r1", "scope", "ds", "model", 42));
-        b.AddEvaluation("sandbox", "scope", "r2", "ds", "model", 0, "pass", "{}");
-        Assert.True(b.Publish(current, 12, "r2", "scope", "ds", "model", 0));
-        Assert.Equal("model", a.ReadRelease("sandbox", "scope").Bundle);
-        Assert.False(a.Rollback("sandbox", "scope", 0));
-        Assert.True(a.Rollback("sandbox", "scope", 1));
-        Assert.Equal("mechanical", b.ReadRelease("sandbox", "scope").Bundle);
+        const string scope = "clone-v1/m1";
+        Assert.True(b.Step(current, 11, "Evaluating", revision));
+        Assert.Throws<ArgumentException>(() => b.AddEvaluation("sandbox", scope, "r", "ds", revision, 0, "pass", "{}"));
+        Assert.Throws<InvalidOperationException>(() => b.CompareOutcomes(current, 12, "other", revision, plan with { Seed = 18 }, pairs));
+        Assert.Throws<InvalidDataException>(() => b.CompareOutcomes(current, 12, "leak", revision, plan, [pairs[0] with { Root = train.Rows[0].Root }]));
+        Assert.Equal("pass", b.CompareOutcomes(current, 12, "r2", revision, plan, pairs).Verdict);
+        Assert.False(b.Publish(current, 16, "r2", scope, "ds", revision, 0));
+        Assert.False(b.Publish(current, 13, "r2", scope, "ds", revision, 42));
+        Assert.True(b.Publish(current, 13, "r2", scope, "ds", revision, 0));
+        Assert.Equal(revision, a.ReadRelease("sandbox", scope).Bundle);
+        Assert.False(a.Rollback("sandbox", scope, 0));
+        Assert.True(a.Rollback("sandbox", scope, 1));
+        Assert.Equal("mechanical", b.ReadRelease("sandbox", scope).Bundle);
     }
     [Fact]
     public void BackupRestoresEventsOnlyIntoFreshDirectory()
@@ -136,6 +147,55 @@ public sealed class LearningTests : IDisposable
         using var restored = new ExperienceStore(target);
         Assert.Equal(1, restored.Replay("sandbox", "s0", "ep1").Transitions);
         Assert.Throws<IOException>(() => ExperienceStore.RestoreIsolated(backup, target));
+    }
+    [Fact]
+    public async Task FullSnapshotRestoresVerifiedBundleAndFencesJobs()
+    {
+        using var store = new ExperienceStore(dir);
+        Populate(store);
+        var train = store.Partition("sandbox", "ds", "train");
+        var model = CountPolicy.Fit(train);
+        var digest = model.Save(dir);
+        var metrics = model.Evaluate(store.Partition("sandbox", "ds", "validation"));
+        string Seal() => BundleWriter.Seal(dir, model, digest, train, store.ManifestSource("sandbox", "m1"), metrics, new(0, "mechanical", null));
+        var rev = Seal();
+        Assert.Equal(rev, Seal());
+        store.AddEvaluation("sandbox", "clone-v1/m1", "r", "ds", rev, 0, "insufficient", "{}");
+        var lease = store.Claim("sandbox", store.Enqueue("sandbox", "next", "{}"), "A", 1, 100)!;
+        var archive = store.BackupSnapshot(Path.Combine(dir, "archive"));
+        var restored = Path.Combine(dir, "clean");
+        ExperienceStore.RestoreSnapshot(archive, restored);
+        using var b = new ExperienceStore(restored);
+        Assert.Equal(1, b.Replay("sandbox", "s0", "ep1").Transitions);
+        Assert.False(b.Step(lease, 2, "Evaluating", "obsolete"));
+        await Runtime.CountAdvisor.LoadBundleAsync(restored, rev, "sandbox", "grid-v1", "m1");
+        await Assert.ThrowsAsync<InvalidDataException>(() => Runtime.CountAdvisor.LoadBundleAsync(restored, rev, "sandbox", "wrong", "m1"));
+        var testFile = Path.Combine(Core.Bundle.DirectoryFor(restored, "sandbox", rev), "golden-predictions.json");
+        File.AppendAllText(testFile, " ");
+        await Assert.ThrowsAsync<InvalidDataException>(() => Runtime.CountAdvisor.LoadBundleAsync(restored, rev, "sandbox", "grid-v1", "m1"));
+        File.AppendAllText(Path.Combine(Core.Bundle.DirectoryFor(archive, "sandbox", rev), "model"), "x");
+        var bad = Path.Combine(dir, "bad");
+        Assert.Throws<InvalidDataException>(() => ExperienceStore.RestoreSnapshot(archive, bad));
+        Assert.False(Directory.Exists(bad));
+    }
+    [Fact]
+    public void ExpiredEvaluationCannotSuppressRetraining()
+    {
+        using var store = new ExperienceStore(dir);
+        Populate(store);
+        var id = store.PendingTraining("sandbox", "m1")!.Id;
+        var job = store.Enqueue("sandbox", "k", "{}");
+        var lease = store.Claim("sandbox", job, "a", 0, 10)!;
+        Assert.True(store.Step(lease, 1, "Evaluating", "m"));
+        bool Reject(Lease owner, long now, long revision) => store.RejectCandidate(owner, now, "clone-v1/m1", "r", id, "m", "b", revision, "insufficient", "{}");
+        Assert.False(Reject(lease, 10, 0));
+        var current = store.Claim("sandbox", job, "b", 10, 20)!;
+        Assert.True(store.Step(current, 11, "Evaluating", "m"));
+        Assert.False(Reject(lease, 9, 0));
+        Assert.False(Reject(current, 12, 1));
+        Assert.NotNull(store.PendingTraining("sandbox", "m1"));
+        Assert.True(Reject(current, 12, 0));
+        Assert.Null(store.PendingTraining("sandbox", "m1"));
     }
     [Fact]
     public void SearchIsNotTraining()

@@ -33,7 +33,10 @@ if (args.Length == 7 && args[0] == "run-experiment")
         r.States,
         r.MeanSaving,
         r.Interval,
-        r.Verdict,
+        verdict = r.Verdict,
+        groupReports = r.GroupReports,
+        violations = r.GroupReports.Violations,
+        gate = r.Gate,
         groups = r.Trials.GroupBy(t => t.Group).Select(g => new { g.Key, mean = g.Average(x => x.Cost), completed = g.Count(x => x.Reached), fallbacks = g.Sum(x => x.Fallbacks) })
     }));
     return 0;

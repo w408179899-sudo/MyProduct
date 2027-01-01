@@ -18,12 +18,36 @@ public sealed class CountAdvisor : IAdvisor
             c.Counts == null || c.Counts.Count == 0 || c.Counts.Values.Any(n => n <= 0))) throw new InvalidDataException("Invalid counts");
         policy = digest;
     }
+    public static async Task<CountAdvisor> LoadBundleAsync(string root, string revision, string project,
+        string scenario, string manifest, CancellationToken stop = default)
+    {
+        string dir = Bundle.DirectoryFor(root, project, revision);
+        var spec = Bundle.Verify(dir, revision);
+        if (spec.Project != project || spec.Scenario != scenario || spec.Manifest != manifest)
+            throw new InvalidDataException("Incompatible bundle scope");
+        var advisor = new CountAdvisor(Path.Combine(dir, "model"), spec.ModelRevision);
+        if (advisor.model.Project != project || advisor.model.Manifest != manifest) throw new InvalidDataException("Incompatible model");
+        var cases = JsonSerializer.Deserialize<GoldenCase[]>(await File.ReadAllBytesAsync(Path.Combine(dir, "golden-predictions.json"), stop));
+        if (cases == null || cases.Length == 0 || !cases.Any(x => x.Answer != null)) throw new InvalidDataException("No positive self-test");
+        var binding = new Binding(project, "probe", "probe", "probe", scenario, manifest, "probe", spec.ModelRevision, 0);
+        foreach (var item in cases)
+        {
+            var request = new Request("gold", binding, new("state", 0, 1, "fixture", item.State, true),
+                [.. item.Candidates.Select(id => new Candidate(id, id, "{}", [], true))], 1);
+            var advice = await advisor.DecideAsync(request, stop);
+            if (advice.Id != item.Answer || advice.Score != item.Probability ||
+               advice.Reason != (item.Answer == null ? Reject.Uncovered : Reject.None)) throw new InvalidDataException("Golden prediction mismatch");
+        }
+        advisor.scenario = scenario;
+        return advisor;
+    }
+    string? scenario;
     public ValueTask<Advice> DecideAsync(Request r, CancellationToken stop)
     {
         stop.ThrowIfCancellationRequested();
         ValueTask<Advice> Reply(Reject code, string? id = null, double? score = null) =>
             ValueTask.FromResult(new Advice(r.Id, r.Scope, r.State.Id, id, code, score, null));
-        if (!r.State.Valid || r.Scope.Project != model.Project || r.Scope.Manifest != model.Manifest || r.Scope.Policy != policy)
+        if (!r.State.Valid || (scenario != null && scenario != r.Scope.Scenario) || r.Scope.Project != model.Project || r.Scope.Manifest != model.Manifest || r.Scope.Policy != policy)
             return Reply(Reject.Stale);
         var actions = r.Candidates.Select(x => x.Id).ToArray();
         if (actions.Length < 2 || actions.Distinct().Count() != actions.Length ||

@@ -29,13 +29,23 @@ try {
     $result = Invoke-CheckedDotnet $worker pipeline @lab | ConvertFrom-Json
     if ($result.activated -ne $false -or $result.metrics.hits -le 0) { throw 'Unexpected pipeline result' }
     $result | ConvertTo-Json -Compress
+    $train = Invoke-CheckedDotnet $worker train --task clone-v1 --dataset lab --seed 17 --data-root "$root/lab" | ConvertFrom-Json
+    if (!$train.jobId -or !$train.inputDigest -or $train.artifactId -ne $result.bundle) { throw 'Training contract mismatch' }
+    $score = Invoke-CheckedDotnet $worker evaluate --candidate $train.artifactId --baseline mechanical --dataset lab --objective imitation --data-root "$root/lab" | ConvertFrom-Json
+    if (!$score.reportId -or $score.hits -ne 38 -or $score.verdict -ne 'insufficient') { throw 'Evaluation contract mismatch' }
     Invoke-CheckedDotnet $worker evaluate @lab --digest $result.digest --partition test
     Invoke-CheckedDotnet $worker transitions @lab --digest $result.digest --partition test
     $watchArgs = @('--data-root', "$root/watch", '--project', 'sandbox', '--input', "$root/lab/events", '--manifest', "$root/lab/manifests/grid-off.json", '--interval', '0')
     $first = Invoke-CheckedDotnet $worker watch @watchArgs | ConvertFrom-Json
     $repeat = Invoke-CheckedDotnet $worker watch @watchArgs | ConvertFrom-Json
     if ($first.training.metrics.hits -ne $result.metrics.hits -or $first.quarantined -ne 0 -or $repeat.inserted -ne 0 -or $null -ne $repeat.training) { throw 'Watch restart mismatch' }
-    Invoke-CheckedDotnet $sandbox run-experiment --suite grid --seed 17 --output "$root/grid"
+    $backup = Invoke-CheckedDotnet $worker backup --data-root "$root/lab" --project sandbox --destination "$root/archive" | ConvertFrom-Json
+    Invoke-CheckedDotnet $worker restore --data-root "$root/recovered" --project sandbox --backup $backup.path
+    $recovered = Invoke-CheckedDotnet $worker evaluate --data-root "$root/recovered" --project sandbox --dataset lab --digest $result.digest --partition test | ConvertFrom-Json
+    if ($recovered.hits -ne 38) { throw 'Recovered model mismatch' }
+    $grid = Invoke-CheckedDotnet $sandbox run-experiment --suite grid --seed 17 --output "$root/grid" | ConvertFrom-Json
+    if ($grid.violations -ne 0 -or $grid.groupReports.Independent.Successes -ne 800 -or $grid.verdict -ne 'insufficient') { throw 'Grid comparison mismatch' }
+    $grid | ConvertTo-Json -Depth 8 -Compress
     Invoke-CheckedDotnet publish AIEngine.Sandbox -c Release --no-restore -o "$root/host" -v:q
     $hostDll = "$root/host/AIEngine.Sandbox.dll"
     if (Test-Path "$root/host/AIEngine.Runtime.dll") { throw 'Unexpected plugin dependency' }

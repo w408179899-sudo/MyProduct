@@ -8,6 +8,41 @@ namespace AIEngine.Tests;
 public sealed class ExperimentTests
 {
     [Fact]
+    public void PairedGateChecksIndependentGroupsCoverageAndLosses()
+    {
+        GatePlan plan = new(2, 12, .5, 1, .8, 17, 100);
+        OutcomePair a = new("a", "first", 8, 6, true, true, true, false);
+        var b = a with { Root = "b" };
+        string Result(OutcomePair other) => PairedGate.Assess(plan, [a, other], 1).Verdict;
+        Assert.Equal("pass", Result(b));
+        Assert.Equal("insufficient", Result(a with { Trial = "second" }));
+        Assert.Equal("insufficient", Result(b with { UsedCandidate = false }));
+        Assert.Equal("fail", Result(a));
+        Assert.Equal("fail", Result(b with { Violation = true }));
+        Assert.Equal("fail", Result(b with { CandidateCost = 8 }));
+        Assert.Equal("fail", Result(b with { CandidateCompleted = false, CandidateCost = 13 }));
+        Assert.Equal("stale", PairedGate.Assess(plan, [a, b], 100).Verdict);
+    }
+    [Fact]
+    public void GridComparisonExecutesFrozenCandidates()
+    {
+        var result = GridComparison.Run(17);
+        Assert.Equal(8, result.A.Cost);
+        Assert.Equal(result.A, result.B);
+        Assert.Equal(8, result.ShadowDisagreements);
+        Assert.Equal(result.A, result.C);
+        Assert.False(result.WithoutHistory.Success);
+        Assert.Equal(6, result.BestCost);
+        Assert.Equal(2, result.FrozenRoutes.Length);
+        Assert.Equal(0, result.Violations);
+        Assert.Equal(0, result.Fixed.Diversity.Between);
+        Assert.True(result.Independent.Diversity.Between > 0);
+        Assert.Equal(800, result.Independent.Successes);
+        Assert.Equal(6, result.Independent.MeanCost);
+        Assert.Equal("unverified", result.HumanLikeness);
+    }
+
+    [Fact]
     public void MatchedContexts()
     {
         var result = Wire.Parse(OfflineProbe.Ablation(17));

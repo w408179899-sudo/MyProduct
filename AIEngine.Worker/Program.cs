@@ -21,13 +21,16 @@ try
         Console.WriteLine(JsonSerializer.Serialize(HistoricalReader.Audit(Arg("input")), options));
         return 0;
     }
-    var project = Arg("project");
+    var command = args[0];
     if (args[0] == "restore")
     {
-        ExperienceStore.RestoreIsolated(Arg("backup"), Arg("data-root"));
+        if (Directory.Exists(Arg("backup"))) ExperienceStore.RestoreSnapshot(Arg("backup"), Arg("data-root"));
+        else ExperienceStore.RestoreIsolated(Arg("backup"), Arg("data-root"));
         Console.WriteLine("{\"restored\":true}"); return 0;
     }
     using var store = new ExperienceStore(Arg("data-root"));
+    var project = command is "train" or "evaluate" or "transitions" && !pairs.ContainsKey("--project")
+        ? store.ResolveProject(Arg("dataset")) : Arg("project");
     if (args[0] == "watch")
     {
         using var cancel = new CancellationTokenSource();
@@ -68,6 +71,11 @@ try
     }
     object Train()
     {
+        if (pairs.ContainsKey("--task") || pairs.ContainsKey("--seed"))
+        {
+            if (Arg("task") != "clone-v1" || !int.TryParse(Arg("seed"), out int seed)) throw new ArgumentException("Expected --task clone-v1 --seed INT");
+            return TrainingJob.Run(store, Arg("data-root"), project, Arg("dataset"), CancellationToken.None, seed);
+        }
         var model = CountPolicy.Fit(store.Partition(project, Arg("dataset"), "train"));
         var digest = model.Save(Arg("data-root"));
         return new { model.DatasetId, model.Manifest, cells = model.Cells.Count, digest };
@@ -75,6 +83,36 @@ try
     object Evaluate()
     {
         var dataset = Arg("dataset");
+        if (pairs.ContainsKey("--candidate"))
+        {
+            var candidate = Arg("candidate");
+            var source = AIEngine.Core.Bundle.DirectoryFor(Arg("data-root"), project, candidate);
+            var spec = AIEngine.Core.Bundle.Verify(source, candidate);
+            if (spec.Project != project || spec.Dataset != dataset) throw new InvalidDataException("Wrong project or dataset");
+            var scope = spec.Algorithm + "/" + spec.Manifest;
+            var parent = store.ReadRelease(project, scope);
+            if (parent.Revision != spec.ParentRevision || parent.Bundle != Arg("baseline") || spec.ParentBundle != parent.Bundle)
+                throw new InvalidOperationException("Stale baseline");
+            if (Arg("objective") != "imitation") throw new ArgumentException("Supported objective: imitation");
+            var policy = JsonSerializer.Deserialize<CountPolicy>(File.ReadAllBytes(Path.Combine(source, "model")))
+                ?? throw new InvalidDataException("Missing model");
+            var score = policy.Evaluate(store.Partition(project, dataset, "test"));
+            string reportId = Guid.NewGuid().ToString("N");
+            var result = new
+            {
+                reportId,
+                score.Verdict,
+                score.Coverage,
+                score.Hits,
+                score.Eligible,
+                score.Answered,
+                reason = "Held-out agreement only. Independent paired task outcomes required.",
+                baseline = parent.Bundle,
+                objective = "imitation"
+            };
+            store.AddEvaluation(project, scope, reportId, dataset, candidate, parent.Revision, score.Verdict, JsonSerializer.Serialize(result));
+            return result;
+        }
         var model = CountPolicy.Load(Arg("data-root"), project, dataset, Arg("digest"));
         var part = Arg("partition");
         if (part is not ("validation" or "test")) throw new ArgumentException("Expected validation or test");
@@ -87,7 +125,7 @@ try
         "overview" => store.Overview(project),
         "day" => store.Day(project, DateOnly.ParseExact(Arg("date"), "yyyy-MM-dd", System.Globalization.CultureInfo.InvariantCulture)),
         "reports" => store.Reports(project),
-        "backup" => new { path = store.Backup(Arg("destination")) },
+        "backup" => new { path = store.BackupSnapshot(Arg("destination")) },
         "freeze" => Freeze(),
         "train" => Train(),
         "evaluate" or "transitions" => Evaluate(),
