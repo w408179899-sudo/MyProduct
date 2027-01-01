@@ -46,6 +46,9 @@ public sealed class ControlStore : IDisposable
         }
         else if (version != 1) throw new InvalidDataException("Unknown host schema");
         cmd.CommandText = """
+        CREATE TABLE IF NOT EXISTS wait_windows(project TEXT,instance TEXT,session TEXT,request TEXT,
+            scope TEXT,epoch INTEGER,choice TEXT,source TEXT,clock TEXT,hz INTEGER,start_tick INTEGER,end_tick INTEGER,
+            PRIMARY KEY(project,instance,session,request));
         CREATE TABLE IF NOT EXISTS held(project TEXT,instance TEXT,resource TEXT,action_id TEXT,
           PRIMARY KEY(project,instance,resource));
         CREATE TABLE IF NOT EXISTS bindings(project TEXT,scope TEXT,description TEXT,PRIMARY KEY(project,scope));
@@ -235,7 +238,10 @@ public sealed class ControlStore : IDisposable
     internal bool ClaimMechanical(Request r, string choice, string actionId, Func<long> clock) =>
         Claim(r, new Advice(r.Id, r.Scope, r.State.Id, choice, Reject.None, null, null), actionId, clock, true);
 
-    bool Claim(Request r, Advice a, string actionId, Func<long> clock, bool mechanical)
+    internal bool RegisterWait(Request r, Candidate choice, Advice? advisor, Func<long> clock) =>
+        Claim(r, advisor ?? new Advice(r.Id, r.Scope, r.State.Id, choice.Id, Reject.None, null, null), r.Id, clock, advisor == null, true);
+
+    bool Claim(Request r, Advice a, string actionId, Func<long> clock, bool mechanical, bool waiting = false)
     {
         if (string.IsNullOrWhiteSpace(actionId) || !AdvisorSlot.Valid(r)) return false;
         lock (sync)
@@ -250,6 +256,28 @@ public sealed class ControlStore : IDisposable
                 WHERE project=$0 AND scope=$1 AND epoch=$2 AND remaining>0 AND expires>$3
                 """, b.Project, Scope(b), b.Epoch, clock()) != 1) return false;
             var selected = r.Candidates.Single(c => c.Id == a.Id);
+            if (selected.Kind == "plan" || waiting != (selected.Kind == "wait") ||
+                Get(tx, "SELECT 1 FROM wait_windows WHERE project=$0 AND instance=$1 AND session=$2 AND request=$3",
+                    b.Project, b.Instance, b.Session, r.Id) != null) return false;
+            if (waiting)
+            {
+                var now = clock();
+                if (now < r.State.Tick || now >= r.DeadlineTick || selected.Resources.Length != 0 ||
+                    Get(tx, "SELECT 1 FROM ledger WHERE project=$0 AND instance=$1 AND session=$2 AND request=$3",
+                        b.Project, b.Instance, b.Session, r.Id) != null) return false;
+                long until = r.DeadlineTick;
+                if (Wire.Parse(selected.ParametersJson).TryGetProperty("untilTick", out var end) &&
+                    (end.ValueKind != System.Text.Json.JsonValueKind.Number || !end.TryGetInt64(out until) ||
+                    until <= now || until > r.DeadlineTick)) return false;
+                if (!mechanical && Get(tx, "SELECT 1 FROM active_budget WHERE project=$0 AND scope=$1 AND epoch=$2 AND expires>=$3",
+                    b.Project, Scope(b), b.Epoch, until) == null) return false;
+                Write(tx, "INSERT INTO wait_windows VALUES($0,$1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)",
+                    b.Project, b.Instance, b.Session, r.Id, Scope(b), b.Epoch, selected.Id, mechanical ? "mechanical" : "ai", r.State.Clock, r.State.Hz, now, until);
+                var committedAt = clock();
+                if (committedAt < now || committedAt >= until) return false;
+                tx.Commit();
+                return true;
+            }
             foreach (var resource in selected.Resources.Distinct().Order(StringComparer.Ordinal))
                 if (Write(tx, "INSERT OR IGNORE INTO held VALUES($0,$1,$2,$3)", b.Project, b.Instance, resource, actionId) != 1) return false;
             if (Write(tx, """

@@ -53,10 +53,10 @@ public static class Handoff
             }
         }
         if (late || !host.Done || coordinator.State.Level != Level.Off) throw new InvalidOperationException("Handoff failed");
-        return new { mode = adopted ? "sandbox-trial" : "mechanical", route = host.Route, late, final = coordinator.State.Level.ToString() };
+        return new { mode = adopted ? "sandbox-trial" : "mechanical", route = host.Route, rebuilds = host.Rebuilds, late, final = coordinator.State.Level.ToString() };
     }
 
-    sealed class GridPort : IPublishedHost, ITeacher
+    sealed class GridPort : IPublishedHost, ITeacher, IMechanicalRecovery
     {
         readonly Grid grid = new(5, 2);
         int pos = 5;
@@ -70,8 +70,22 @@ public static class Handoff
             Last = new Request("d" + Route.Length, live, state, grid.Legal(pos).Select(a => new Candidate(a.Action.ToString(), "move", "{}", ["motion"], true)).ToImmutableArray(), 10000);
             return new(FrameSource.Published, Last);
         }
-        public string Suggest(Request request) => grid.TeacherRoute.StartsWith(Route, StringComparison.Ordinal)
-            ? grid.TeacherRoute[Route.Length].ToString() : grid.Recover(pos).ToString();
+        string? recovery;
+        public bool Rebuild(Request published)
+        {
+            if (published != Last) return false;
+            var position = Wire.Parse(published.State.DataJson).GetProperty("pos").GetInt32();
+            recovery = grid.Recover(position).ToString();
+            Rebuilds++;
+            return true;
+        }
+        public int Rebuilds { get; private set; }
+        public string Suggest(Request request)
+        {
+            if (recovery != null) { var step = recovery; recovery = null; return step; }
+            return grid.TeacherRoute.StartsWith(Route, StringComparison.Ordinal)
+                ? grid.TeacherRoute[Route.Length].ToString() : grid.Recover(pos).ToString();
+        }
         public bool StillLegal(Request request, Candidate intent) => request == Last && request.State.Id == "s" + Route.Length &&
             grid.Legal(pos).Any(a => a.Action.ToString() == intent.Id);
         public bool TrySubmit(string id, Candidate intent)

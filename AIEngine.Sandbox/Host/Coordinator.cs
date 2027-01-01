@@ -10,7 +10,7 @@ public sealed record ModuleBatch(Binding Scope, string SnapshotId, string Clock,
 
 public enum FrameSource { Unknown, Published, Training, Raw }
 public sealed record Frame(FrameSource Origin, Request Request);
-public sealed record Submission(string ActionId, string Selected, Choice Source, string Status, Reject Reason, Binding Scope);
+public sealed record Submission(string ActionId, string Selected, Choice Source, string Status, Reject Reason, Binding Scope, long? WaitUntilTick = null);
 public sealed record HostState(Binding Binding, Level Level, bool Stopped, string? DesiredPolicy, string? LastError);
 
 // Only the host has these methods. No executor or ledger crosses the advisor boundary.
@@ -21,6 +21,16 @@ public interface IPublishedHost
     bool TrySubmit(string actionId, Candidate intent);
 }
 
+// Stateful hosts reconstruct their mechanical controller from the next published frame.
+// Stateless hosts compute the fallback directly from the frame and need no callback.
+public interface IMechanicalRecovery
+{
+    bool Rebuild(Request published);
+}
+
+// Implementations must be isolated from the live teacher. Diagnostic output has no submit path.
+public interface IMechanicalShadow : IAdvisor { }
+
 public sealed class Coordinator : IDisposable
 {
     readonly object sync = new();
@@ -28,6 +38,10 @@ public sealed class Coordinator : IDisposable
     readonly IPublishedHost host;
     readonly Func<long> clock;
     readonly AdvisorSlot slot = new();
+    readonly AdvisorSlot background = new();
+    readonly IMechanicalShadow? comparison;
+    bool rebuild;
+    public Diagnostic? LastMechanicalShadow => background.Last;
     readonly TimeSpan budget;
     CancellationTokenSource lifetime = new();
     HostState state;
@@ -38,11 +52,14 @@ public sealed class Coordinator : IDisposable
     long loadVersion;
 
     public Coordinator(ControlStore controls, IPublishedHost host, Binding scope, Func<long> clock,
-        TimeSpan budget, IAdvisor? plugin = null, Level start = Level.Shadow)
+        TimeSpan budget, IAdvisor? plugin = null, Level start = Level.Shadow, IMechanicalShadow? mechanicalShadow = null)
     {
         if (budget <= TimeSpan.Zero || budget > TimeSpan.FromMinutes(1)) throw new ArgumentOutOfRangeException(nameof(budget));
         this.controls = controls;
         this.host = host;
+        if (ReferenceEquals(host, mechanicalShadow)) throw new ArgumentException("Shadow must be isolated");
+        comparison = mechanicalShadow;
+        rebuild = controls.Pending(scope.Project, scope.Instance).Count > 0;
         this.clock = clock;
         this.budget = budget;
         advisor = plugin;
@@ -248,11 +265,25 @@ public sealed class Coordinator : IDisposable
                 };
                 if (!AdvisorSlot.Valid(r)) return null;
             }
-            var baseline = teacher!.Suggest(r);
+            if (comparison != null && captured.Level >= Level.Trial && !ReferenceEquals(teacher, comparison))
+                _ = background.Ask(comparison, r, clock, budget, true, generation);
             if (linked.IsCancellationRequested || Volatile.Read(ref stopping) != 0 || clock() >= r.DeadlineTick) return null;
             var answer = model != null && captured.Level >= Level.Shadow ?
                 await slot.Ask(model, r, clock, budget, captured.Level == Level.Shadow, captured.Level == Level.Shadow ? generation : linked.Token).ConfigureAwait(false)
                 : new AdvisoryResult(null, Reject.Disabled);
+            string? baseline = null;
+            if (answer.Advice == null)
+            {
+                if (linked.IsCancellationRequested || stopping != 0 || clock() >= r.DeadlineTick) return null;
+                if (rebuild)
+                {
+                    if (controls.Pending(r.Scope.Project, r.Scope.Instance).Count != 0) return null;
+                    if (host is IMechanicalRecovery recovery && !recovery.Rebuild(r)) return null;
+                    if (linked.IsCancellationRequested || stopping != 0 || clock() >= r.DeadlineTick) return null;
+                    rebuild = false;
+                }
+                baseline = teacher!.Suggest(r);
+            }
             lock (sync)
             {
                 if (linked.IsCancellationRequested || Volatile.Read(ref stopping) != 0 || captured.Binding != state.Binding || clock() >= r.DeadlineTick) return null;
@@ -260,10 +291,16 @@ public sealed class Coordinator : IDisposable
                 var selected = advice?.Id ?? baseline;
                 var candidate = r.Candidates.FirstOrDefault(x => x.Id == selected);
                 if (candidate == null || !host.StillLegal(r, candidate)) return null;
-                if (candidate.Kind == "wait") return new("", candidate.Id, advice == null ? Choice.Mechanical : Choice.Ai, "Waiting", answer.Reason, r.Scope);
+                if (candidate.Kind == "wait")
+                {
+                    if (stopping != 0 || linked.IsCancellationRequested || !controls.RegisterWait(r, candidate, advice, clock)) return null;
+                    long until = Wire.Parse(candidate.ParametersJson).TryGetProperty("untilTick", out var end) ? end.GetInt64() : r.DeadlineTick;
+                    return new("", candidate.Id, advice == null ? Choice.Mechanical : Choice.Ai, "Waiting", answer.Reason, r.Scope, until);
+                }
                 var action = Guid.NewGuid().ToString("N");
                 if (Volatile.Read(ref stopping) != 0 || linked.IsCancellationRequested) return null;
                 if (!(advice == null ? controls.ClaimMechanical(r, candidate.Id, action, clock) : controls.TryClaim(r, advice, action, clock))) return null;
+                if (advice != null) rebuild = true;
                 string status;
                 try
                 {

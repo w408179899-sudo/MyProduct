@@ -21,14 +21,24 @@ public sealed class CoordinatorTests : IDisposable
         Assert.True(store.Register(permit, new(store.Inspect(binding)!.Revision, 3, "baseline", "after 3", "test"), 1));
         Assert.Equal(Level.Trial, c.Configure(cap, permit).Level);
     }
-    sealed class Port : IPublishedHost, ITeacher
+    sealed class Port : IPublishedHost, ITeacher, IMechanicalRecovery
     {
         public FrameSource Origin = FrameSource.Published;
         public int Count, Checks, StopAt = int.MaxValue;
+        public int Timer, Budget = 5, Rebuilds;
+        public bool CanRecover = true;
+        public bool Rebuild(Request frame)
+        {
+            if (!CanRecover || frame.Id != "r" + Count) return false;
+            Rebuilds++;
+            Timer = Count * 10;
+            return true;
+        }
+        public Candidate? Alternate;
         public bool Throw;
         public string? Last;
         public Frame CapturePublished(Binding live) => new(Origin, new("r" + Count, live, new("snap", 1, 1000, "host", "{}", true),
-            [new("a", "move", "{}", ["motion"], true), new("b", "move", "{}", ["motion"], true)], 10000));
+            [new("a", "move", "{}", ["motion"], true), Alternate ?? new("b", "move", "{}", ["motion"], true)], 10000));
         public bool StillLegal(Request request, Candidate candidate) => ++Checks < StopAt;
         public bool TrySubmit(string id, Candidate candidate)
         {
@@ -36,8 +46,39 @@ public sealed class CoordinatorTests : IDisposable
             if (Throw) throw new IOException();
             return true;
         }
-        public string Suggest(Request request) => "a";
+        public string Suggest(Request request) { Timer++; Budget--; return "a"; }
     }
+    sealed class Isolated : IMechanicalShadow
+    {
+        public ValueTask<Advice> DecideAsync(Request r, CancellationToken stop) =>
+            ValueTask.FromResult(new Advice(r.Id, r.Scope, r.State.Id, "a", Reject.None, null, null));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task MechanicalShadowPreservesBudgetAndRecoveryWaitsForReconciliation(bool enabled)
+    {
+        using var c = new Coordinator(store, host, b, () => 1, TimeSpan.FromSeconds(2), new Probe(),
+            mechanicalShadow: enabled ? new Isolated() : null);
+        Promote(c);
+        var ai = Assert.IsType<Submission>(await c.TickAsync(host));
+        Assert.Equal(Choice.Ai, ai.Source);
+        Assert.Equal("b", ai.Selected);
+        if (enabled) Assert.True(SpinWait.SpinUntil(() => c.LastMechanicalShadow?.Suggestion == "a", 2000));
+        else Assert.Null(c.LastMechanicalShadow);
+        Assert.Equal((0, 5, 0), (host.Timer, host.Budget, host.Rebuilds));
+        c.Unplug();
+        Assert.Null(await c.TickAsync(host));
+        Assert.Equal((0, 5, 0), (host.Timer, host.Budget, host.Rebuilds));
+        Assert.True(store.Record(ai.Scope, ai.ActionId, "done", "Confirmed", "{}"));
+        host.CanRecover = false;
+        Assert.Null(await c.TickAsync(host));
+        host.CanRecover = true;
+        Assert.Equal(Choice.Mechanical, (await c.TickAsync(host))!.Source);
+        Assert.Equal((11, 4, 1), (host.Timer, host.Budget, host.Rebuilds));
+    }
+
     sealed class Probe(bool wait = false) : IAdvisor
     {
         public readonly TaskCompletionSource Entered = new(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -291,6 +332,26 @@ public sealed class CoordinatorTests : IDisposable
         Assert.Empty(store.Pending(b.Project, b.Instance));
         Assert.Equal(0, host.Count);
     }
+    [Fact]
+    public async Task WaitConsumesTrialBudgetOnceWithoutFabricatingExecution()
+    {
+        using var c = Open(new Probe());
+        var ticket = new Permit("one", c.State.Binding, Level.Shadow, Level.Trial, 100);
+        Assert.True(store.Register(ticket, new(1, 1, "baseline", "stop", "test"), 1));
+        c.Configure(cap, ticket);
+        host.Alternate = new("b", "wait", "{\"untilTick\":101}", [], true);
+        Assert.Null(await c.TickAsync(host));
+        host.Alternate = new("b", "wait", "{\"untilTick\":20}", [], true);
+        var first = Assert.IsType<Submission>(await c.TickAsync(host));
+        Assert.Equal("Waiting", first.Status);
+        Assert.Equal("", first.ActionId);
+        Assert.Equal(20L, first.WaitUntilTick);
+        Assert.Empty(store.Pending(b.Project, b.Instance));
+        Assert.Null(await c.TickAsync(host));
+        Assert.Equal(Level.Off, c.State.Level);
+        Assert.Equal(0, host.Count);
+    }
+
     [Fact]
     public async Task LastApprovedSubmissionReturnsToMechanicalNextTick()
     {

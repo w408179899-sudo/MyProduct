@@ -74,7 +74,7 @@ try {
     $off = Invoke-CheckedDotnet $hostDll handoff "$root/off" | ConvertFrom-Json
     Copy-Item AIEngine.Runtime/bin/Release/net8.0/AIEngine.Runtime.dll "$root/host/"
     $on = Invoke-CheckedDotnet $hostDll handoff "$root/on" | ConvertFrom-Json
-    if ($off.mode -ne 'mechanical' -or $off.route -ne 'RLURRRRD' -or $on.mode -ne 'sandbox-trial' -or $on.route -ne 'URRRRD' -or $on.late -ne $false -or $on.final -ne 'Off') { throw 'Handoff mismatch' }
+    if ($off.rebuilds -ne 0 -or $on.rebuilds -ne 1 -or $off.mode -ne 'mechanical' -or $off.route -ne 'RLURRRRD' -or $on.mode -ne 'sandbox-trial' -or $on.route -ne 'URRRRD' -or $on.late -ne $false -or $on.final -ne 'Off') { throw 'Handoff mismatch' }
     $priorPipe = $env:AIENGINE_PIPE_INSTANCE
     $env:AIENGINE_PIPE_INSTANCE = [guid]::NewGuid().ToString()
     $server = $null
