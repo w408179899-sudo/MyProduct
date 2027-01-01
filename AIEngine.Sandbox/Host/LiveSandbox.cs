@@ -61,6 +61,11 @@ internal sealed class LiveSandbox : IPublishedHost, ITeacher
             state.LastError, pending, Interlocked.Read(ref decisions), Interlocked.Read(ref answers),
             pending > 0 ? "Reconciling" : state.Level == Level.Off ? "Mechanical" : "Shadow");
     }
+    internal static IBundleLoader Loader()
+    {
+        var path = Path.Combine(AppContext.BaseDirectory, "AIEngine.Runtime.dll");
+        return (IBundleLoader)Activator.CreateInstance(AssemblyLoadContext.Default.LoadFromAssemblyPath(path).GetType("AIEngine.Runtime.BundleLoader", true)!)!;
+    }
     public async Task<int> Run(string root, string instance, string? source, string? candidate, CancellationToken shutdown, string? follow = null)
     {
         string session = Guid.NewGuid().ToString("N");
@@ -73,11 +78,6 @@ internal sealed class LiveSandbox : IPublishedHost, ITeacher
         using var coordinator = new Coordinator(store, this, binding, () => clock.ElapsedTicks, TimeSpan.FromMilliseconds(50));
         using var stop = CancellationTokenSource.CreateLinkedTokenSource(shutdown);
         if (follow != null && (source == null || candidate != null)) throw new ArgumentException("Follow needs --source and excludes --bundle");
-        static IBundleLoader Loader()
-        {
-            var path = Path.Combine(AppContext.BaseDirectory, "AIEngine.Runtime.dll");
-            return (IBundleLoader)Activator.CreateInstance(AssemblyLoadContext.Default.LoadFromAssemblyPath(path).GetType("AIEngine.Runtime.BundleLoader", true)!)!;
-        }
         if (source != null && candidate != null)
         {
             await coordinator.SwitchAsync(candidate, async token =>

@@ -80,6 +80,18 @@ EpisodeStart.payload 可提供 ancestor（父轨迹的 root），冻结时沿祖
 - D 系列提供训练作业、版本条件发布与回退接口、经验库备份恢复、桌面查询及训练管理。自动任务只产候选，验证结果不能触发接管。已覆盖数据库作业竞争、恢复后暂停、过期回执、重复命令与模拟发布回滚。尚缺宿主联机交接、四档长稳压测和正式发布恢复。
 - E 系列为历史字段审计和通用离线比较。没有修改 WOWwow、部署或游戏实测。没有完成全部手册验收项。
 
+### 训练包接管试验
+
+复验脚本在独立发布目录使用本次训练的模型包执行两次限额试验。以下命令可重跑。
+
+~~~powershell
+$root = (Get-ChildItem artifacts/verify-* -Directory | Where-Object {Test-Path "$($_.FullName)/acceptance.json"} | Sort-Object LastWriteTime -Descending | Select-Object -First 1).FullName
+$report = Get-Content "$root/acceptance.json" -Raw -Encoding UTF8 | ConvertFrom-Json
+dotnet "$root/host/AIEngine.Sandbox.dll" learned-trial --source "$root/lab" --bundle $report.learnedTrial.bundle --output "$root/trials" --baseline recovery
+~~~
+
+只在固定格网使用三次 L3 试验授权，不改变发布指针。teacher 使用原机械路线，recovery 使用同图上的另一套合法机械策略。每次重跑建立独立目录，包含本次清单、日志、经验库与宿主账本。模型接管只认实际提交和正式反馈。输出 savedSteps 为机械单独运行步数减混合运行步数。当前模型在第一组打平，在第二组多走两步。该地图用于功能检查，不能作为独立晋升证据。
+
 ### 自动训练等待与恢复
 
 watch 首次扫描也会登记空目录，按项目、清单与算法保存等待作业。独立轨迹根不足三个会显示 WaitingForData。清单可选增加 `"trainingRequires":["energy"]`。列表中的字段须已声明，动作前后均已知才纳入训练。缺失值仍可回放，有效零值保留。因缺少这些字段而无法得到足够样本时显示 WaitingForCapability 和 missing。知识状态未就绪也会阻止训练。清单内容变化需新 ID 和对应事件。

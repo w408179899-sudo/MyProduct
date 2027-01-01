@@ -98,6 +98,20 @@ try {
     Copy-Item AIEngine.Runtime/bin/Release/net8.0/AIEngine.Runtime.dll "$root/host/"
     $on = Invoke-CheckedDotnet $hostDll handoff "$root/on" | ConvertFrom-Json
     if ($off.rebuilds -ne 0 -or $on.rebuilds -ne 1 -or $off.mode -ne 'mechanical' -or $off.route -ne 'RLURRRRD' -or $on.mode -ne 'sandbox-trial' -or $on.route -ne 'URRRRD' -or $on.late -ne $false -or $on.final -ne 'Off') { throw 'Handoff mismatch' }
+    $trialArgs = @('learned-trial','--source',"$root/lab",'--output',"$root/trials",'--bundle',$train.artifactId)
+    $trained = Invoke-CheckedDotnet $hostDll @trialArgs | ConvertFrom-Json
+    $alternate = Invoke-CheckedDotnet $hostDll @trialArgs --baseline recovery | ConvertFrom-Json
+    foreach ($trial in $trained,$alternate) {
+        if (!$trial.success -or !$trial.recovered -or $trial.activated -or $trial.policy -ne $result.digest -or
+            $trial.applied -ne 3 -or $trial.mechanical -ne 5 -or $trial.transitions -ne 8 -or
+            $trial.terminalLabels -ne 1 -or $trial.level -ne 'Off') { throw 'Trained handoff mismatch' }
+    }
+    if ($trained.savedSteps -ne 0 -or $trained.disagreements -ne 0 -or $alternate.savedSteps -ne -2 -or
+        $alternate.disagreements -ne 2) { throw 'Counterpart comparison mismatch' }
+    $run = $alternate.session
+    $decision = Invoke-CheckedDotnet $worker trace --project sandbox --data-root "$root/trials/$run" --session $run --instance trial --episode ep --decision d0 | ConvertFrom-Json
+    if ($decision.decision.payload.baseline -ne 'U' -or $decision.decision.payload.source -ne 'ai' -or
+        $decision.submission.payload.action -ne 'R' -or $decision.feedback[0].payload.outcome -ne 'confirmed') { throw 'Trial replay mismatch' }
     $priorPipe = $env:AIENGINE_PIPE_INSTANCE
     $env:AIENGINE_PIPE_INSTANCE = [guid]::NewGuid().ToString()
     $server = $null
@@ -187,7 +201,7 @@ try {
         revision=$revision; protocol=1; sdk=(dotnet --version); architecture=$env:PROCESSOR_ARCHITECTURE
         seed=17; tests=$trx.TestRun.ResultSummary.Counters.passed; evidence=$evidence
         inputs=$inputHashes; importWatermark=$day.watermark; evaluation=$score; gridVerdict=$grid.verdict
-        disabled=$off; trial=$on; offlineShadow=$comparison
+        disabled=$off; trial=$on; learnedTrial=$trained; alternateTrial=$alternate; offlineShadow=$comparison
         scope='Related tests only. No live deployment, benchmark rerun, human validation or promotion.'
     } | ConvertTo-Json -Depth 10 | Set-Content -Encoding UTF8 "$root/acceptance.json"
     Write-Output "PASS $root"

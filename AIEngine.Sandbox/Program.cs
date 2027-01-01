@@ -23,6 +23,18 @@ if (args.Length == 2 && args[0] == "collect")
     Console.WriteLine(JsonSerializer.Serialize(new { maps, transitions, manifest = "grid-off" }));
     return 0;
 }
+if (args.Length is 7 or 9 && args[0] == "learned-trial")
+{
+    var opts = args.Skip(1).Chunk(2).ToDictionary(x => x[0], x => x[1]);
+    string baseline = opts.GetValueOrDefault("--baseline", "teacher");
+    if (baseline is not ("teacher" or "recovery") || opts.Count == 4 && !opts.ContainsKey("--baseline") || !opts.ContainsKey("--source") || !opts.ContainsKey("--output") || !opts.ContainsKey("--bundle")) return 2;
+    try
+    {
+        Console.WriteLine(JsonSerializer.Serialize(await new AIEngine.Sandbox.Host.LearnedTrial(baseline == "recovery").Run(opts["--source"], opts["--bundle"], opts["--output"]), new JsonSerializerOptions(JsonSerializerDefaults.Web)));
+        return 0;
+    }
+    catch (Exception e) { Console.Error.WriteLine(e.Message); return e is InvalidDataException ? 3 : 5; }
+}
 if (args.Length == 2 && args[0] == "handoff")
 {
     Console.WriteLine(JsonSerializer.Serialize(await AIEngine.Sandbox.Host.Handoff.Run(args[1])));
