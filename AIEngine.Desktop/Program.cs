@@ -74,6 +74,9 @@ public sealed class MainForm : Form
         jobs.Click += (_, _) => { using var form = new JobForm(project.Text.Trim()); form.ShowDialog(this); };
         header.AutoSize = true;
         header.Controls.Add(jobs);
+        var knowledge = new Button { Text = "知识包", AutoSize = true, FlatStyle = FlatStyle.Flat, BackColor = Color.White, Margin = new(10, 1, 0, 0) };
+        knowledge.Click += (_, _) => { using var form = new KnowledgeForm(project.Text.Trim()); form.ShowDialog(this); };
+        header.Controls.Add(knowledge);
         list.Columns.Add("会话", 245); list.Columns.Add("任务", 95); list.Columns.Add("事件", 65); list.Columns.Add("实例", 110);
         list.DoubleClick += async (_, _) => await LoadView("replay");
         var split = new SplitContainer { Dock = DockStyle.Fill, Width = 1140, SplitterDistance = 520, Padding = new(12), SplitterWidth = 10 };

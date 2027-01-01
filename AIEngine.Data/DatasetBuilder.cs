@@ -52,7 +52,11 @@ public sealed partial class ExperienceStore
         if (id == null)
         {
             // Include feedback revisions and derived labels, not just the segment cursor.
-            id = "auto-" + Hash(JsonSerializer.SerializeToUtf8Bytes(new { project, manifestId, recipe = "clone-v1", data }));
+            var knowledge = CurrentKnowledge(tx, project, manifestId);
+            if (!knowledge.Ready) return null;
+            id = "auto-" + Hash(knowledge.Revision == 0
+                ? JsonSerializer.SerializeToUtf8Bytes(new { project, manifestId, recipe = "clone-v1", data })
+                : JsonSerializer.SerializeToUtf8Bytes(new { project, manifestId, recipe = "clone-v1", knowledge.Revision, data }));
             if (Scalar(tx, "SELECT 1 FROM evaluations WHERE project=$p0 AND dataset=$p1 AND scope=$p2",
                     project, id, "clone-v1/" + manifestId) != null) return null;
             if (Scalar(tx, "SELECT 1 FROM datasets WHERE project=$p0 AND dataset=$p1", project, id) != null)

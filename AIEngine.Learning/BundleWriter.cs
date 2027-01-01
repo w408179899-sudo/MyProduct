@@ -5,7 +5,7 @@ namespace AIEngine.Learning;
 
 public static class BundleWriter
 {
-    public static string Seal(string root, CountPolicy model, string digest, Dataset train, string source, Score metrics, RegistryState parent)
+    public static string Seal(string root, CountPolicy model, string digest, Dataset train, string source, Score metrics, RegistryState parent, long knowledgeRevision = 0)
     {
         var schema = new SchemaCatalog(source);
         if (schema.Project != model.Project || schema.Id != model.Manifest || train.Project != model.Project ||
@@ -33,7 +33,7 @@ public static class BundleWriter
             Put("metrics.json", JsonSerializer.SerializeToUtf8Bytes(metrics));
             Put("golden-predictions.json", JsonSerializer.SerializeToUtf8Bytes(examples));
             var manifest = new BundleManifest(1, model.Project, schema.Manifest.S("environment"), schema.Id, train.Id,
-                "clone-v1", digest, parent.Revision, parent.Bundle, files);
+                "clone-v1", digest, parent.Revision, parent.Bundle, files, knowledgeRevision);
             var raw = JsonSerializer.SerializeToUtf8Bytes(manifest);
             var revision = Bundle.Digest(raw);
             File.WriteAllBytes(Path.Combine(stage, "manifest.json"), raw);

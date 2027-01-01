@@ -132,6 +132,8 @@ public sealed partial class ExperienceStore
            PairedGate.Assess(proof.Plan, proof.Pairs, now).Verdict != "pass") return false;
         var spec = Bundle.Verify(Bundle.DirectoryFor(Path.GetDirectoryName(db.DataSource)!, lease.Project, candidate), candidate);
         var parent = Scalar(tx, "SELECT current_bundle FROM releases WHERE project=$p0 AND scope=$p1", lease.Project, scope) as string ?? "mechanical";
+        var knowledge = CurrentKnowledge(tx, lease.Project, spec.Manifest);
+        if (!knowledge.Ready || spec.KnowledgeRevision != knowledge.Revision) return false;
         if (spec.ParentRevision != revision || spec.ParentBundle != parent || spec.Dataset != dataset ||
            spec.Project != lease.Project || spec.Algorithm + "/" + spec.Manifest != scope) return false;
         using var job = Cmd(tx, """

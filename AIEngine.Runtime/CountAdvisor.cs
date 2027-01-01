@@ -18,6 +18,20 @@ public sealed class CountAdvisor : IAdvisor
             c.Counts == null || c.Counts.Count == 0 || c.Counts.Values.Any(n => n <= 0))) throw new InvalidDataException("Invalid counts");
         policy = digest;
     }
+    public static Task<CountAdvisor> LoadForHostAsync(string root, string revision, SchemaCatalog catalog, KnowledgeState knowledge, CancellationToken stop = default)
+    {
+        var dir = Bundle.DirectoryFor(root, catalog.Project, revision);
+        var spec = Bundle.Verify(dir, revision);
+        if (knowledge.Project != catalog.Project || knowledge.Manifest != catalog.Id || !knowledge.Ready || knowledge.Revision != spec.KnowledgeRevision)
+            throw new InvalidDataException("Stale knowledge");
+        foreach (var section in new[] { "features", "actions" })
+        {
+            var bytes = JsonSerializer.SerializeToUtf8Bytes(catalog.Manifest.GetProperty(section));
+            if (Bundle.Digest(bytes) != spec.Files[section + ".json"].Digest)
+                throw new InvalidDataException("Incompatible " + section);
+        }
+        return LoadBundleAsync(root, revision, catalog.Project, catalog.Manifest.S("environment"), catalog.Id, stop);
+    }
     public static async Task<CountAdvisor> LoadBundleAsync(string root, string revision, string project,
         string scenario, string manifest, CancellationToken stop = default)
     {

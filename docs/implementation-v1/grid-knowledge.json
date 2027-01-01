@@ -1,0 +1,43 @@
+{
+  "version": 1,
+  "project": "sandbox",
+  "manifest": "grid-off",
+  "entries": [
+    {
+      "id": "grid.position",
+      "kind": "observation",
+      "sourceRef": "AIEngine.Sandbox/GridHost.cs",
+      "dependsOn": [],
+      "features": {
+        "x": "cell",
+        "y": "cell",
+        "step": "count"
+      },
+      "actions": [],
+      "hypothesis": "Published grid observations record cell coordinates and a step counter.",
+      "falsifier": "A replayed step has a missing coordinate or inconsistent counter.",
+      "stopCondition": "Stop on the first inconsistent transition."
+    },
+    {
+      "id": "grid.route",
+      "kind": "strategy",
+      "sourceRef": "AIEngine.Sandbox/ExperimentRunner.cs",
+      "dependsOn": [
+        "grid.position"
+      ],
+      "features": {
+        "step": "count"
+      },
+      "actions": [
+        "L",
+        "R",
+        "U",
+        "D",
+        "W"
+      ],
+      "hypothesis": "History distinguishes repeat visits to the same cell.",
+      "falsifier": "A held-out loop cannot be disambiguated using the recorded history.",
+      "stopCondition": "Stop after twelve steps or reaching the goal."
+    }
+  ]
+}

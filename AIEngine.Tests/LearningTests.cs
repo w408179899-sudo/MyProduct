@@ -103,8 +103,10 @@ public sealed class LearningTests : IDisposable
         Assert.Equal(400, p.Times.Values.Single(t => t.Count == 3).Variance);
         Assert.Null(p.Predict("{\"new\":1}", ["a", "b"]).Action);
     }
-    [Fact]
-    public void LeaseAndPublish()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void LeaseAndPublish(bool invalidate)
     {
         using var a = new ExperienceStore(dir);
         Populate(a);
@@ -130,6 +132,21 @@ public sealed class LearningTests : IDisposable
         Assert.Equal("pass", b.CompareOutcomes(current, 12, "r2", revision, plan, pairs).Verdict);
         Assert.False(b.Publish(current, 16, "r2", scope, "ds", revision, 0));
         Assert.False(b.Publish(current, 13, "r2", scope, "ds", revision, 42));
+        if (invalidate)
+        {
+            var rule = new Core.KnowledgeRule("r", "observation", "s.cs", [], new() { { "x", "cell" } }, [], "hypothesis", "falsifier", "stop");
+            File.WriteAllText(Path.Combine(dir, "s.cs"), "// sample");
+            File.WriteAllText(Path.Combine(dir, "index.json"), System.Text.Json.JsonSerializer.Serialize(
+                new Core.KnowledgeIndex(1, "sandbox", "m1", [rule]), new System.Text.Json.JsonSerializerOptions(System.Text.Json.JsonSerializerDefaults.Web)));
+            var preview = a.InspectKnowledge("sandbox", "m1", dir, "index.json");
+            Assert.Contains(revision, preview.AffectedModels);
+            a.InspectKnowledge("sandbox", "m1", dir, "index.json", preview.Digest);
+            a.ReviewKnowledge("sandbox", "m1", "r", 1, "test", "fixture");
+            a.ReviewKnowledge("sandbox", "m1", "r", 2, "verify", "report");
+            Assert.False(b.Publish(current, 13, "r2", scope, "ds", revision, 0));
+            Assert.Equal("mechanical", a.ReadRelease("sandbox", scope).Bundle);
+            return;
+        }
         Assert.True(b.Publish(current, 13, "r2", scope, "ds", revision, 0));
         Assert.Equal(revision, a.ReadRelease("sandbox", scope).Bundle);
         Assert.False(a.Rollback("sandbox", scope, 0));
@@ -174,6 +191,11 @@ public sealed class LearningTests : IDisposable
         using var b = new ExperienceStore(restored);
         Assert.Equal(1, b.Replay("sandbox", "s0", "ep1").Transitions);
         Assert.False(b.Step(lease, 2, "Evaluating", "obsolete"));
+        var schema = b.ManifestSource("sandbox", "m1");
+        var knowledge = b.Knowledge("sandbox", "m1");
+        await Runtime.CountAdvisor.LoadForHostAsync(restored, rev, new(schema), knowledge);
+        Assert.Throws<InvalidDataException>(() => { _ = Runtime.CountAdvisor.LoadForHostAsync(restored, rev, new(schema.Replace("cell", "meters")), knowledge); });
+        Assert.Throws<InvalidDataException>(() => { _ = Runtime.CountAdvisor.LoadForHostAsync(restored, rev, new(schema), knowledge with { Revision = 1 }); });
         await Runtime.CountAdvisor.LoadBundleAsync(restored, rev, "sandbox", "grid-v1", "m1");
         await Assert.ThrowsAsync<InvalidDataException>(() => Runtime.CountAdvisor.LoadBundleAsync(restored, rev, "sandbox", "wrong", "m1"));
         var testFile = Path.Combine(Core.Bundle.DirectoryFor(restored, "sandbox", rev), "golden-predictions.json");

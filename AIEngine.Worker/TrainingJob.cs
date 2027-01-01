@@ -18,6 +18,12 @@ internal static class TrainingJob
         {
             stop.ThrowIfCancellationRequested();
             var train = store.Partition(project, id, "train");
+            var knowledge = store.Knowledge(project, train.Manifest);
+            if (!knowledge.Ready)
+            {
+                if (!store.DeferForKnowledge(lease, Now())) throw new InvalidOperationException("Lost lease");
+                return new { jobId = job, status = "WaitingForCapability", knowledge.Revision, activated = false };
+            }
             var model = CountPolicy.Fit(train);
             string digest = model.Save(root);
             if (!store.Step(lease, Now(), "Evaluating", digest)) throw new InvalidOperationException("Lost lease");
@@ -26,7 +32,7 @@ internal static class TrainingJob
             var metrics = restored.Evaluate(store.Partition(project, id, "validation"));
             var scope = "clone-v1/" + model.Manifest;
             var baseline = store.ReadRelease(project, scope);
-            var bundle = BundleWriter.Seal(root, restored, digest, train, store.ManifestSource(project, model.Manifest), metrics, baseline);
+            var bundle = BundleWriter.Seal(root, restored, digest, train, store.ManifestSource(project, model.Manifest), metrics, baseline, knowledge.Revision);
             string report = Guid.NewGuid().ToString("N");
             if (!store.RejectCandidate(lease, Now(), scope, report, id, digest, bundle, baseline.Revision, metrics.Verdict, JsonSerializer.Serialize(metrics)))
                 throw new InvalidOperationException("Lost lease or stale baseline");

@@ -7,7 +7,7 @@ namespace AIEngine.Core;
 public sealed record BundleFile(long Length, string Digest);
 public sealed record GoldenCase(string State, string[] Candidates, string? Answer, double? Probability);
 public sealed record BundleManifest(int Reader, string Project, string Scenario, string Manifest, string Dataset,
-    string Algorithm, string ModelRevision, long ParentRevision, string ParentBundle, Dictionary<string, BundleFile> Files);
+    string Algorithm, string ModelRevision, long ParentRevision, string ParentBundle, Dictionary<string, BundleFile> Files, long KnowledgeRevision = 0);
 public static class Bundle
 {
     public static string Digest(byte[] bytes) => Convert.ToHexString(SHA256.HashData(bytes));

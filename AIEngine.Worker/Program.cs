@@ -26,7 +26,8 @@ try
     {
         using var cancel = new CancellationTokenSource();
         Console.CancelKeyPress += (_, e) => { e.Cancel = true; cancel.Cancel(); };
-        return await ManagementServer.Run(Arg("data-root"), cancel.Token);
+        var source = pairs.ContainsKey("--source-root") ? new ManagementServer.Source(Arg("project"), Arg("manifest-id"), Arg("source-root"), Arg("index")) : null;
+        return await ManagementServer.Run(Arg("data-root"), cancel.Token, source);
     }
     if (args[0] == "audit-wow")
     {
@@ -54,6 +55,7 @@ try
         var seconds = int.Parse(pairs.GetValueOrDefault("--interval", "30"));
         if (seconds is < 0 or > 86400) throw new ArgumentException("Expected 0..86400 seconds");
         var known = new Dictionary<string, (long, DateTime)>();
+        long previousRevision = -1;
         bool scan = true;
         do
         {
@@ -67,7 +69,9 @@ try
                 inserted += stats.Inserted; quarantined += stats.Quarantined;
                 known[file.FullName] = stamp;
             }
-            var data = known.Count == 0 || !(scan || inserted > 0 || quarantined > 0) ? null : store.PendingTraining(project, catalog.Id);
+            var revision = store.Knowledge(project, catalog.Id).Revision;
+            var data = known.Count == 0 || !(scan || revision != previousRevision || inserted > 0 || quarantined > 0) ? null : store.PendingTraining(project, catalog.Id);
+            previousRevision = revision;
             scan = false;
             var training = data == null ? null : TrainingJob.Run(store, Arg("data-root"), project, data.Id, CancellationToken.None);
             Console.WriteLine(JsonSerializer.Serialize(new { inserted, quarantined, training }, options));
@@ -102,6 +106,8 @@ try
             var spec = AIEngine.Core.Bundle.Verify(source, candidate);
             if (spec.Project != project || spec.Dataset != dataset) throw new InvalidDataException("Wrong project or dataset");
             var scope = spec.Algorithm + "/" + spec.Manifest;
+            var knowledge = store.Knowledge(project, spec.Manifest);
+            if (!knowledge.Ready || knowledge.Revision != spec.KnowledgeRevision) throw new InvalidOperationException("Stale knowledge");
             var parent = store.ReadRelease(project, scope);
             if (parent.Revision != spec.ParentRevision || parent.Bundle != Arg("baseline") || spec.ParentBundle != parent.Bundle)
                 throw new InvalidOperationException("Stale baseline");
@@ -134,6 +140,12 @@ try
     object output = args[0] switch
     {
         "pipeline" => TrainingJob.Run(store, Arg("data-root"), project, Arg("dataset"), CancellationToken.None),
+        "knowledge-preview" => store.InspectKnowledge(project, Arg("manifest-id"), Arg("source-root"), Arg("index")),
+        "knowledge-apply" => store.InspectKnowledge(project, Arg("manifest-id"), Arg("source-root"), Arg("index"), Arg("digest")),
+        "knowledge" => store.Knowledge(project, Arg("manifest-id")),
+        "knowledge-review" => store.KnowledgeCommand(new(Guid.NewGuid(), "knowledge-" + Arg("operation"), project, Dataset: Arg("entry"),
+            Scope: Arg("manifest-id"), ExpectedRevision: long.Parse(Arg("revision")), CommandId: Guid.Parse(Arg("command")),
+            Digest: Arg("digest"), Args: Arg("evidence")), Arg("manifest-id"), Arg("source-root"), Arg("index")),
         "overview" => store.Overview(project),
         "day" => store.Day(project, DateOnly.ParseExact(Arg("date"), "yyyy-MM-dd", System.Globalization.CultureInfo.InvariantCulture)),
         "reports" => store.Reports(project),

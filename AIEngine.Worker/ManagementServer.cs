@@ -18,14 +18,15 @@ internal static class ManagementServer
             await Task.Delay(500, stop);
         }
     }
-    public static async Task<int> Run(string root, CancellationToken cancel)
+    public sealed record Source(string Project, string Manifest, string Root, string Index);
+    public static async Task<int> Run(string root, CancellationToken cancel, Source? source = null)
     {
         using var stop = CancellationTokenSource.CreateLinkedTokenSource(cancel);
         var scheduler = Task.Run(() => Schedule(root, stop.Token));
-        try { return await Serve(root, stop.Token); }
+        try { return await Serve(root, stop.Token, source); }
         finally { stop.Cancel(); try { await scheduler; } catch (OperationCanceledException) { } }
     }
-    static async Task<int> Serve(string root, CancellationToken cancel)
+    static async Task<int> Serve(string root, CancellationToken cancel, Source? source)
     {
         using var store = new ExperienceStore(root);
         while (!cancel.IsCancellationRequested)
@@ -44,6 +45,9 @@ internal static class ManagementServer
                     if (r.Protocol != 1 || r.Id == Guid.Empty || string.IsNullOrWhiteSpace(r.Project)) throw new ArgumentException("Invalid protocol");
                     object result = r.Method switch
                     {
+                        "knowledge-preview" when source?.Project == r.Project => store.InspectKnowledge(r.Project, source.Manifest, source.Root, source.Index),
+                        "knowledge-apply" or "knowledge-test" or "knowledge-verify" or "knowledge-dispute" when source?.Project == r.Project =>
+                            store.KnowledgeCommand(r, source.Manifest, source.Root, source.Index),
                         "work" => store.Work(r.Project),
                         "submit" or "pause" or "resume" or "rollback" => store.Command(r),
                         "overview" => store.Overview(r.Project),

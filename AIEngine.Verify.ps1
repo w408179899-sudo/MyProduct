@@ -57,12 +57,33 @@ try {
     $env:AIENGINE_PIPE_INSTANCE = [guid]::NewGuid().ToString()
     $server = $null
     try {
-        $server = Start-Process -FilePath dotnet -ArgumentList "$worker serve --data-root $root/recovered" -WindowStyle Hidden -PassThru
+        $knowledge = @('--data-root', "$root/recovered", '--project', 'sandbox', '--manifest-id', 'grid-off', '--source-root', '.', '--index', 'docs/implementation-v1/grid-knowledge.json')
+        $preview = Invoke-CheckedDotnet $worker knowledge-preview @knowledge | ConvertFrom-Json
+        if ($preview.added.Count -ne 2 -or $preview.missingFields.Count -ne 0) { throw 'Knowledge preview mismatch' }
+        $applied = Invoke-CheckedDotnet $worker knowledge-apply @knowledge --digest $preview.digest | ConvertFrom-Json
+        if ($applied.candidate.ready) { throw 'Unverified rules cannot be active' }
+        $waiting = Invoke-CheckedDotnet $worker pipeline --project sandbox --dataset lab --data-root "$root/recovered" | ConvertFrom-Json
+        if ($waiting.status -ne 'WaitingForCapability') { throw 'Expected blocked training' }
+        $serveArgs = "$worker serve --data-root $root/recovered --project sandbox --manifest-id grid-off --source-root . --index docs/implementation-v1/grid-knowledge.json"
+        $server = Start-Process -FilePath dotnet -ArgumentList $serveArgs -WindowStyle Hidden -PassThru
         $endpoint = @('manage', '--project', 'sandbox')
         $command = @('--method', 'submit', '--scope', 'lab', '--revision', '0', '--command', [guid]::NewGuid().ToString())
         $submitted = Invoke-CheckedDotnet $worker @endpoint @command | ConvertFrom-Json
         $again = Invoke-CheckedDotnet $worker @endpoint @command | ConvertFrom-Json
         if (!$submitted.Payload -or $submitted.Code -ne 'OK' -or $submitted.Payload -ne $again.Payload) { throw 'Command replay mismatch' }
+        if ($waiting.jobId -ne $submitted.Payload) { throw 'Duplicate waiting job' }
+        $readBack = Invoke-CheckedDotnet $worker @endpoint --method knowledge-preview | ConvertFrom-Json
+        if ($readBack.Parent -ne 1) { throw 'Knowledge pipe mismatch' }
+        Stop-Process -Id $server.Id
+        $server.WaitForExit()
+        foreach ($entry in 'grid.position','grid.route') {
+            foreach ($operation in 'test','verify') {
+                $current = Invoke-CheckedDotnet $worker knowledge-preview @knowledge | ConvertFrom-Json
+                $review = Invoke-CheckedDotnet $worker knowledge-review @knowledge --entry $entry --operation $operation --evidence "fixture-$entry-$operation" --revision $current.parent --digest $current.digest --command ([guid]::NewGuid().ToString()) | ConvertFrom-Json
+                if ($review.code -ne 'OK') { throw 'Knowledge review mismatch' }
+            }
+        }
+        $server = Start-Process -FilePath dotnet -ArgumentList $serveArgs -WindowStyle Hidden -PassThru
         $until = [DateTime]::UtcNow.AddSeconds(15)
         do {
             Start-Sleep -Milliseconds 200

@@ -94,6 +94,8 @@ public sealed partial class ExperienceStore : IDisposable
             using var tx = db.BeginTransaction();
             long cursor = (long?)Scalar(tx, "SELECT offset_bytes FROM cursors WHERE project=$p0 AND file_generation=$p1", project, gen) ?? 0;
             if (cursor != offset) throw new InvalidOperationException("cursor:concurrent import");
+            var rules = CurrentKnowledge(tx, project, catalog.Id).Items.Where(i => i.Status == "Verified" && i.Rule.Range != null).ToArray();
+            var counterexamples = new Dictionary<string, string>();
             foreach (var line in lines)
             {
                 read++;
@@ -118,6 +120,17 @@ public sealed partial class ExperienceStore : IDisposable
                         project, eid, e.S("instance"), e.S("session"), e.S("stream"), e.GetProperty("seq").GetInt64(),
                         e.S("episode"), e.S("event"), raw, hash);
                     inserted++;
+                    if (rules.Length > 0 && e.S("event") == "Observation")
+                    {
+                        var payload = e.GetProperty("payload");
+                        if (payload.GetProperty("valid").GetBoolean())
+                            foreach (var item in rules)
+                            {
+                                var range = item.Rule.Range!;
+                                var value = payload.GetProperty("state").GetProperty(range.Feature).GetDouble();
+                                if (value < range.Minimum || value > range.Maximum) counterexamples.TryAdd(item.Rule.Id, eid);
+                            }
+                    }
                 }
                 catch (Exception ex) when (ex is JsonException or InvalidDataException or DecoderFallbackException or FormatException)
                 {
@@ -125,6 +138,11 @@ public sealed partial class ExperienceStore : IDisposable
                     Execute(tx, "INSERT INTO quarantine(project,source_ref,reason,observed_digest) VALUES($p0,$p1,$p2,$p3)",
                         project, gen + "@" + line.Start, ex.Message, hash);
                 }
+            }
+            foreach (var (id, eid) in counterexamples)
+            {
+                var state = CurrentKnowledge(tx, project, catalog.Id);
+                Review(tx, project, catalog.Id, id, state.Revision, "dispute", "event:" + eid);
             }
             Execute(tx, "INSERT OR REPLACE INTO cursors VALUES($p0,$p1,$p2)", project, gen, end);
             Execute(tx, "INSERT OR REPLACE INTO segments VALUES($p0,$p1,$p2)", project, gen, Prefix(file, end));
