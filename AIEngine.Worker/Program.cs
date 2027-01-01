@@ -1,0 +1,112 @@
+using AIEngine.Data;
+using AIEngine.Learning;
+using System.Text.Json;
+using System.Text;
+
+Console.OutputEncoding = new UTF8Encoding(false);
+var options = new JsonSerializerOptions(JsonSerializerDefaults.Web);
+try
+{
+    if (args.Length < 1 || args.Length % 2 == 0) throw new ArgumentException("import|replay --project ID --data-root DIR [--manifest FILE --input FILE | --session ID --episode ID]");
+    var pairs = args.Skip(1).Chunk(2).ToDictionary(x => x[0], x => x[1]);
+    string Arg(string name) => pairs.TryGetValue("--" + name, out var s) && !string.IsNullOrWhiteSpace(s) ? s : throw new ArgumentException("Missing --" + name);
+    if (args[0] == "serve")
+    {
+        using var cancel = new CancellationTokenSource();
+        Console.CancelKeyPress += (_, e) => { e.Cancel = true; cancel.Cancel(); };
+        return await ManagementServer.Run(Arg("data-root"), cancel.Token);
+    }
+    if (args[0] == "audit-wow")
+    {
+        Console.WriteLine(JsonSerializer.Serialize(HistoricalReader.Audit(Arg("input")), options));
+        return 0;
+    }
+    var project = Arg("project");
+    if (args[0] == "restore")
+    {
+        ExperienceStore.RestoreIsolated(Arg("backup"), Arg("data-root"));
+        Console.WriteLine("{\"restored\":true}"); return 0;
+    }
+    using var store = new ExperienceStore(Arg("data-root"));
+    if (args[0] == "watch")
+    {
+        using var cancel = new CancellationTokenSource();
+        Console.CancelKeyPress += (_, e) => { e.Cancel = true; cancel.Cancel(); };
+        var path = Arg("input");
+        var manifest = File.ReadAllText(Arg("manifest"));
+        var catalog = new AIEngine.Core.SchemaCatalog(manifest);
+        if (project != catalog.Project) throw new InvalidDataException("Project mismatch");
+        var seconds = int.Parse(pairs.GetValueOrDefault("--interval", "30"));
+        if (seconds is < 0 or > 86400) throw new ArgumentException("Expected 0..86400 seconds");
+        var known = new Dictionary<string, (long, DateTime)>();
+        bool scan = true;
+        do
+        {
+            int inserted = 0, quarantined = 0;
+            foreach (var file in new DirectoryInfo(path).EnumerateFiles("*.jsonl").OrderBy(f => f.Name, StringComparer.Ordinal))
+            {
+                cancel.Token.ThrowIfCancellationRequested();
+                var stamp = (file.Length, file.LastWriteTimeUtc);
+                if (known.TryGetValue(file.FullName, out var prior) && prior == stamp) continue;
+                var stats = store.Import(project, manifest, file.FullName);
+                inserted += stats.Inserted; quarantined += stats.Quarantined;
+                known[file.FullName] = stamp;
+            }
+            var data = known.Count == 0 || !(scan || inserted > 0 || quarantined > 0) ? null : store.PendingTraining(project, catalog.Id);
+            scan = false;
+            var training = data == null ? null : TrainingJob.Run(store, Arg("data-root"), project, data.Id, CancellationToken.None);
+            Console.WriteLine(JsonSerializer.Serialize(new { inserted, quarantined, training }, options));
+            if (seconds == 0 || cancel.IsCancellationRequested) break;
+            await Task.Delay(TimeSpan.FromSeconds(seconds), cancel.Token);
+        } while (!cancel.IsCancellationRequested);
+        return 0;
+    }
+    object Freeze()
+    {
+        var data = store.Freeze(project, Arg("manifest-id"), Arg("dataset"));
+        return new { data.Id, samples = data.Rows.Length, roots = data.Rows.Select(x => x.Root).Distinct().Count() };
+    }
+    object Train()
+    {
+        var model = CountPolicy.Fit(store.Partition(project, Arg("dataset"), "train"));
+        var digest = model.Save(Arg("data-root"));
+        return new { model.DatasetId, model.Manifest, cells = model.Cells.Count, digest };
+    }
+    object Evaluate()
+    {
+        var dataset = Arg("dataset");
+        var model = CountPolicy.Load(Arg("data-root"), project, dataset, Arg("digest"));
+        var part = Arg("partition");
+        if (part is not ("validation" or "test")) throw new ArgumentException("Expected validation or test");
+        var held = store.Partition(project, dataset, part);
+        return args[0] == "transitions" ? model.EvaluateTransitions(held) : model.Evaluate(held);
+    }
+    object output = args[0] switch
+    {
+        "pipeline" => TrainingJob.Run(store, Arg("data-root"), project, Arg("dataset"), CancellationToken.None),
+        "overview" => store.Overview(project),
+        "day" => store.Day(project, DateOnly.ParseExact(Arg("date"), "yyyy-MM-dd", System.Globalization.CultureInfo.InvariantCulture)),
+        "reports" => store.Reports(project),
+        "backup" => new { path = store.Backup(Arg("destination")) },
+        "freeze" => Freeze(),
+        "train" => Train(),
+        "evaluate" or "transitions" => Evaluate(),
+        "import" => store.Import(project, File.ReadAllText(Arg("manifest")), Arg("input"), pairs.GetValueOrDefault("--generation")),
+        "replay" => store.Replay(project, Arg("session"), Arg("episode"), pairs.GetValueOrDefault("--instance")),
+        _ => throw new ArgumentException("Expected import, replay, overview, freeze, pipeline, train, evaluate, day, reports, backup, restore, serve or audit-wow")
+    };
+    Console.WriteLine(JsonSerializer.Serialize(output, options));
+    return 0;
+}
+catch (Exception e)
+{
+    Console.Error.WriteLine(JsonSerializer.Serialize(new { error = e.Message }));
+    return e switch
+    {
+        InvalidOperationException => 4,
+        OperationCanceledException => 6,
+        InvalidDataException or FileNotFoundException => 3,
+        ArgumentException or JsonException or KeyNotFoundException => 2,
+        _ => 5
+    };
+}

@@ -1,0 +1,59 @@
+# AIEngine · Windows x64 离线开发版
+
+基于 MyProduct/main 的 1cdd684。使用 [实施手册](docs/AIEngine-开发实施与验收手册-V1.0.md) 和 [协议样本](docs/implementation-v1/golden.jsonl)。本分支保留原仓库文件，开发目录用 Git 稀疏检出。引擎自有项目均以 AIEngine. 开头。
+
+## 复验
+
+Windows PowerShell，安装 global.json 对应的 .NET SDK 11.0.1xx 和 .NET 8 Desktop Runtime。在本目录执行
+
+~~~powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File .\AIEngine.Verify.ps1
+~~~
+
+本机已有锁定包缓存时可加 -Offline，仅该模式关闭联网依赖审计。每次在 artifacts/verify-随机值 下隔离输出。脚本检查锁定还原、Release 构建、单元测试、金样重复导入和回放、四种机械执行路径、训练和重载、自动训练重启、独立发布目录物理拔插。grid 子目录含探索记录、Q 表和配对报告。PASS 表示程序验证通过，策略晋升需独立证据。
+
+## 运行自己的离线实验
+
+~~~powershell
+$w = 'AIEngine.Worker/bin/Release/net8.0/AIEngine.Worker.dll'
+$s = 'AIEngine.Sandbox/bin/Release/net8.0/AIEngine.Sandbox.dll'
+$run = "artifacts/run-$([guid]::NewGuid())"
+dotnet $s collect "$run/source"
+dotnet $w watch --project sandbox --data-root "$run/store" --manifest "$run/source/manifests/grid-off.json" --input "$run/source/events" --interval 0
+dotnet $w reports --project sandbox --data-root "$run/store"
+dotnet $w serve --data-root "$run/store"
+~~~
+
+最后一条命令维持本机当前用户的命名管道。在另一窗口执行以下命令，项目选 sandbox。关闭界面不会退出 Worker。用 Ctrl+C 停止服务。
+
+~~~powershell
+dotnet AIEngine.Desktop/bin/Release/net8.0-windows/AIEngine.Desktop.dll
+~~~
+
+watch 只扫描同项目、同清单目录的封口 *.jsonl，每个分段使用唯一文件名且封口后不可改写。间隔单位秒，0 表示单次，默认 30。独立根组不足三个时等待。新样本按组分区，训练候选、重载并评估验证集。内容相同且已有评估的自动批次跳过。每个目录只启动一个采集训练进程。手动评估使用 evaluate 或 transitions，参数见 [验证脚本](AIEngine.Verify.ps1)。模型在数据目录 models 下。备份经验库时另行保留模型、清单和原始日志。
+
+## 接入约定
+
+宿主保留机械规划、合法动作筛选、最后核验和执行。只静态引用 Core 即可提交已发布快照、候选集、会话与策略版本。可选 Runtime.CountAdvisor 加载受信任文件，核验摘要和绑定。Core.ShadowAdapter 仅用于离线比较，只返回统计。接管实验限 Sandbox，参见 [拔插夹具](AIEngine.Sandbox/Host/Handoff.cs)。宿主不得把模拟动作、历史建议或未确认操作写成成功示范。
+
+## 本轮实测与限制
+
+- A 系列已跑通最小闭环。金样首次插入 10 行，重复 0 行，一次分歧，一个 120 ms 转移，无终局标签。关闭、影子、异常和超时均执行 RLURRRRD。队列溢出有丢弃计数，显式 Gap 自动补记和完整断电矩阵待验。
+- B 系列已验证运行库缺失、沙盒试用一步、撤回与迟到拒绝。画像、近效策略选择和模型引用生命周期有独立实现。未证明真实玩家风格或多实例长期差异。
+- C 系列示例为 20 张地图 210 个转移。计数模仿测试集回答 38/48，38 次与示范一致，10 次拒答。一步预测覆盖 38/48，位置误差为零，耗时固定，无法证明耗时收益。Q-learning 种子 17 训练 5500 局，相关变体上完成 9/18，机械完成 18/18。平均节省 −0.389 步，描述性区间 [−0.833, 0.167]。不晋升。实验内 clone 是查表对照，独立于 Worker 的计数模型。尚缺完整五组实验和独立泛化验收。
+- D 系列提供训练作业、版本条件发布与回退接口、经验库备份恢复、只读桌面查询。自动任务只产候选，验证结果不能触发接管。未验收完整管理写操作、长稳压测或正式发布恢复。
+- E 系列为历史字段审计和通用离线比较。没有修改 WOWwow、部署或游戏实测。没有完成全部手册验收项。
+
+## WOWwow 历史字段审计
+
+使用 dotnet $w audit-wow --input 文件路径 只读审计 combat-training-v2 压缩导出。数据不进入训练库。
+
+| 来源 | 可用事实 | 限制 |
+|---|---|---|
+| CombatLearningStore.Training 的 BattleId、EndedAt | 战斗标识、结束时间 | 不能恢复正式快照、会话或动作的单调时钟 |
+| Steps 的 SpellId、Candidates、Baseline、Suggested | 技能 ID 与集合，实际值和基线均在集合内才能比较 | RoguePlanner 和 CombatLearningSession 的历史决策可能混合旧学习逻辑，不能证明纯机械来源或建议采纳 |
+| Clean、Contested、Feedback | 仅干净无争抢且 confirmed 的步骤参与差异统计 | SkillRotation.Rogue 的待确认、已发出与最终确认分开，pending 和 kill_pending 不补成功 |
+| CombatLearningSession 的 Off、Collect、Shadow、Adaptive | 前三项含义分别为关闭、采集、影子，旧 Adaptive 存在可信度判断 | 不按枚举数值映射，旧 Adaptive 不授予新引擎执行权限 |
+| CombatProgress、ModelBundle | 旧模型和历史统计归原宿主 | 新模型仅写入显式数据根目录，不覆盖个人档案 |
+
+真实固定输入比较仍缺同一正式快照下的纯机械答案、提交回执和可关联反馈。离线双行夹具验证了一个建议分歧和零提交变化，不能外推到游戏。

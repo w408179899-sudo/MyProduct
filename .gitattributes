@@ -1,0 +1,3 @@
+AIEngine.*/*.cs text eol=lf
+docs/implementation-v1/*.jsonl text eol=lf
+docs/implementation-v1/*.json text eol=lf

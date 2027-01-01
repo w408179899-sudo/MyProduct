@@ -1,0 +1,16 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net8.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <LangVersion>12.0</LangVersion>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+    <RestorePackagesWithLockFile>true</RestorePackagesWithLockFile>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="../AIEngine.Core/AIEngine.Core.csproj" />
+    <PackageReference Include="Microsoft.Data.Sqlite.Core" Version="[10.0.12]" />
+    <PackageReference Include="SQLitePCLRaw.bundle_e_sqlite3" Version="[2.1.12]" />
+  </ItemGroup>
+<ItemGroup><EmbeddedResource Include="../docs/implementation-v1/001-experience.sql" LogicalName="experience.sql" /></ItemGroup>
+</Project>

@@ -1,0 +1,34 @@
+{
+  "id": "m1",
+  "project": "sandbox",
+  "hostBuild": "fixture-1",
+  "schema": 1,
+  "config": "shadow-v1",
+  "environment": "grid-v1",
+  "objective": "reach",
+  "features": {
+    "x": {
+      "type": "int",
+      "unit": "cell"
+    },
+    "goalX": {
+      "type": "int",
+      "unit": "cell"
+    }
+  },
+  "actions": [
+    "right",
+    "wait"
+  ],
+  "profile": {
+    "id": "p1",
+    "generator": "fixed-v1",
+    "seed": "17",
+    "weights": {
+      "cost": 1
+    }
+  },
+  "policy": "always-wait-v1",
+  "trialArm": "shadow",
+  "maxTransitionMs": 500
+}

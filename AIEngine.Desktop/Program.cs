@@ -1,0 +1,112 @@
+using AIEngine.Core;
+using System.Text.Json;
+using System.Drawing;
+using System.Windows.Forms;
+
+namespace AIEngine.Desktop;
+
+static class Program
+{
+    [STAThread]
+    static int Main(string[] args)
+    {
+        ApplicationConfiguration.Initialize();
+        if (args.Contains("--probe"))
+        {
+            var text = Management.Query(new(Guid.NewGuid(), "overview", "sandbox"), CancellationToken.None).GetAwaiter().GetResult();
+            using var report = JsonDocument.Parse(text);
+            return report.RootElement.TryGetProperty("totals", out _) ? 0 : 1;
+        }
+        Application.Run(new MainForm());
+        return 0;
+    }
+}
+
+public sealed class MainForm : Form
+{
+    readonly TextBox project = new() { Text = "sandbox", Width = 180 };
+    readonly Label status = new() { Dock = DockStyle.Bottom, Height = 40, Padding = new(12, 8, 0, 0) };
+    readonly ListView list = new() { Dock = DockStyle.Fill, FullRowSelect = true, View = View.Details, HideSelection = false, MultiSelect = false };
+    readonly TextBox details = new()
+    {
+        Dock = DockStyle.Fill,
+        Multiline = true,
+        ReadOnly = true,
+        ScrollBars = ScrollBars.Both,
+        Font = new Font("Consolas", 10),
+        WordWrap = false,
+        BackColor = Color.White,
+        BorderStyle = BorderStyle.None
+    };
+    readonly Label totals = new()
+    {
+        Dock = DockStyle.Top,
+        Height = 56,
+        Padding = new(16, 14, 0, 0),
+        ForeColor = Color.FromArgb(0, 95, 87),
+        Font = new Font("Microsoft YaHei UI", 11, FontStyle.Bold)
+    };
+    readonly System.Windows.Forms.Timer refresh = new() { Interval = 3000 };
+    readonly CancellationTokenSource closing = new();
+    bool busy;
+    public MainForm()
+    {
+        Text = "AIEngine  /  实验与回放";
+        BackColor = Color.FromArgb(242, 246, 247);
+        Font = new Font("Microsoft YaHei UI", 10);
+        MinimumSize = new Size(900, 550); Size = new Size(1180, 700);
+        StartPosition = FormStartPosition.CenterScreen;
+        var header = new FlowLayoutPanel { Dock = DockStyle.Top, Height = 68, Padding = new(12, 15, 0, 0), BackColor = Color.FromArgb(24, 45, 61) };
+        header.Controls.Add(new Label { Text = "AIEngine     /     项目", AutoSize = true, ForeColor = Color.White, Padding = new(0, 5, 8, 0) });
+        header.Controls.Add(project);
+        foreach (var pair in new[] { ("刷新", "overview"), ("回放所选任务", "replay"), ("隔离记录", "quarantine"), ("训练报告", "reports"), ("今日统计", "day") })
+        {
+            var button = new Button { Text = pair.Item1, AutoSize = true, FlatStyle = FlatStyle.Flat, BackColor = Color.White, Margin = new(10, 1, 0, 0) };
+            button.Click += async (_, _) => await LoadView(pair.Item2);
+            header.Controls.Add(button);
+        }
+        list.Columns.Add("会话", 290); list.Columns.Add("任务", 105); list.Columns.Add("事件", 72);
+        list.DoubleClick += async (_, _) => await LoadView("replay");
+        var split = new SplitContainer { Dock = DockStyle.Fill, Width = 1140, SplitterDistance = 520, Padding = new(12), SplitterWidth = 10 };
+        split.Panel1.Controls.Add(list); split.Panel2.Controls.Add(details);
+        Controls.Add(split); Controls.Add(totals); Controls.Add(status); Controls.Add(header);
+        Shown += async (_, _) => { await LoadView("overview"); refresh.Start(); };
+        refresh.Tick += async (_, _) => await LoadView("overview");
+        FormClosed += (_, _) => { refresh.Dispose(); closing.Cancel(); };
+    }
+    async Task LoadView(string method)
+    {
+        if (busy || closing.IsCancellationRequested) return;
+        var selected = list.SelectedItems.Count == 1 ? list.SelectedItems[0] : null;
+        if (method == "replay" && selected == null) { status.Text = "请选择一场任务"; return; }
+        busy = true;
+        try
+        {
+            using var timeout = CancellationTokenSource.CreateLinkedTokenSource(closing.Token);
+            timeout.CancelAfter(5000);
+            var json = await Management.Query(new(Guid.NewGuid(), method, project.Text.Trim(), selected?.Text ?? "", selected?.SubItems[1].Text ?? ""), timeout.Token);
+            if (method == "overview")
+            {
+                var root = Wire.Parse(json);
+                var counts = root.GetProperty("totals");
+                totals.Text = $"事件  {counts.GetProperty("events")}      隔离  {counts.GetProperty("invalid")}      冲突  {counts.GetProperty("conflicts")}      数据集  {counts.GetProperty("datasets")}      作业  {counts.GetProperty("jobs")}";
+                list.BeginUpdate();
+                var key = selected?.Name;
+                list.Items.Clear();
+                foreach (var e in root.GetProperty("rows").EnumerateArray())
+                {
+                    var item = new ListViewItem(new[] { e.S("session"), e.S("episode"), e.GetProperty("events").ToString() });
+                    item.Name = e.GetRawText();
+                    list.Items.Add(item); item.Selected = item.Name == key;
+                }
+                list.EndUpdate();
+            }
+            else details.Text = json.ReplaceLineEndings();
+            status.Text = $"只读连接    ·    最近刷新 {DateTime.Now:T}    ·    仅供离线实验";
+        }
+        catch (Exception ex) when (!closing.IsCancellationRequested)
+        { status.Text = "未取得最新数据    ·    " + ex.Message; totals.Text = "连接未知，请检查 Worker serve 是否运行"; }
+        catch (OperationCanceledException) { }
+        finally { busy = false; }
+    }
+}

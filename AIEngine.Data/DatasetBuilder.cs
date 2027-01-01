@@ -1,0 +1,91 @@
+using AIEngine.Core;
+using System.Text.Json;
+
+namespace AIEngine.Data;
+
+public sealed record Example(string Root, string Episode, string Source, string State, string[] Candidates,
+    string Action, long CostMs, string Next, string[] Lineage);
+public sealed record Dataset(string Id, string Project, string Manifest, Example[] Rows);
+
+public sealed partial class ExperienceStore
+{
+    public Dataset Freeze(string project, string manifestId, string id) =>
+        BuildDataset(project, manifestId, id) ?? throw new InvalidDataException("Insufficient: require at least three independent roots");
+
+    public Dataset? PendingTraining(string project, string manifestId) => BuildDataset(project, manifestId, null);
+
+    Dataset? BuildDataset(string project, string manifestId, string? id)
+    {
+        using var tx = db.BeginTransaction();
+        var manifest = Scalar(tx, "SELECT content FROM manifests WHERE project=$p0 AND manifest=$p1", project, manifestId) as string
+            ?? throw new InvalidDataException("No manifest");
+        long window = Wire.Parse(manifest).GetProperty("maxTransitionMs").GetInt64();
+        var all = new List<JsonElement>();
+        using (var q = Cmd(tx, """
+           SELECT e.payload FROM events e WHERE project=$p0 AND json_extract(e.payload,'$.manifest')=$p1
+           AND NOT EXISTS (SELECT 1 FROM events x JOIN conflicts c ON c.project=x.project AND c.eid=x.eid
+             WHERE e.project=x.project AND e.instance=x.instance AND e.session=x.session AND e.episode=x.episode)
+           ORDER BY instance,session,episode,stream,seq
+           """, project, manifestId))
+        using (var reader = q.ExecuteReader())
+            while (reader.Read()) all.Add(Wire.Parse(reader.GetString(0)));
+        var data = new List<Example>();
+        foreach (var group in all.GroupBy(e => (e.S("instance"), e.S("session"), e.S("episode"))))
+        {
+            var rows = group.ToArray();
+            var starts = rows.Where(e => e.S("event") == "EpisodeStart").ToArray();
+            if (starts.Length != 1) continue;
+            var root = starts[0].GetProperty("payload").S("root");
+            var replay = Correlator.Build(rows, window);
+            var payload = rows.ToDictionary(e => e.S("eid"), e => e.GetProperty("payload"));
+            foreach (var sample in replay.Samples)
+            {
+                var ids = sample.EventIds;
+                var decision = payload[ids[1]];
+                var candidates = decision.GetProperty("candidates").EnumerateArray().Select(e => e.GetString()!).Order(StringComparer.Ordinal).ToArray();
+                data.Add(new(root, ids[1], decision.S("source"), payload[ids[0]].GetProperty("state").GetRawText(),
+                    candidates, sample.Action, sample.CostMs, payload[ids[3]].GetProperty("state").GetRawText(), ids));
+            }
+        }
+        var groups = data.Select(x => x.Root).Distinct().Order(StringComparer.Ordinal).ToArray();
+        if (groups.Length < 3) return null;
+        if (id == null)
+        {
+            // Include feedback revisions and derived labels, not just the segment cursor.
+            id = "auto-" + Hash(JsonSerializer.SerializeToUtf8Bytes(new { project, manifestId, recipe = "clone-v1", data }));
+            if (Scalar(tx, "SELECT 1 FROM evaluations WHERE project=$p0 AND dataset=$p1 AND scope=$p2",
+                    project, id, "clone-v1/" + manifestId) != null) return null;
+            if (Scalar(tx, "SELECT 1 FROM datasets WHERE project=$p0 AND dataset=$p1", project, id) != null)
+                return new(id, project, manifestId, data.ToArray());
+        }
+        Execute(tx, "INSERT INTO datasets VALUES($p0,$p1,$p2,$p3)", project, id, manifestId, DateTimeOffset.UtcNow.ToString("O"));
+        int train = Math.Clamp(groups.Length * 6 / 10, 1, groups.Length - 2);
+        int valid = Math.Clamp(groups.Length * 8 / 10, train + 1, groups.Length - 1);
+        for (int n = 0; n < groups.Length; n++)
+            Execute(tx, "INSERT INTO splits VALUES($p0,$p1,$p2,$p3)", project, id, groups[n], n < train ? "train" : n < valid ? "validation" : "test");
+        foreach (var row in data)
+        {
+            Execute(tx, "INSERT INTO samples VALUES($p0,$p1,$p2,$p3,'transition','confirmed',$p4)",
+                project, id, row.Episode, row.Root, JsonSerializer.Serialize(row));
+            foreach (var eid in row.Lineage) Execute(tx, "INSERT INTO lineage VALUES($p0,$p1,$p2,$p3)", project, id, row.Episode, eid);
+        }
+        tx.Commit();
+        return new(id, project, manifestId, data.ToArray());
+    }
+
+    public Dataset Partition(string project, string id, string part)
+    {
+        if (part is not ("train" or "validation" or "test")) throw new ArgumentException("Unknown partition");
+        using var tx = db.BeginTransaction(deferred: true);
+        var manifest = Scalar(tx, "SELECT manifest FROM datasets WHERE project=$p0 AND dataset=$p1", project, id) as string
+            ?? throw new InvalidDataException("Unknown dataset");
+        using var q = Cmd(tx, """
+            SELECT s.label_json FROM samples s JOIN splits p USING(project,dataset,root_id)
+            WHERE s.project=$p0 AND s.dataset=$p1 AND p.part=$p2 ORDER BY s.sample
+            """, project, id, part);
+        using var reader = q.ExecuteReader();
+        List<Example> list = [];
+        while (reader.Read()) list.Add(JsonSerializer.Deserialize<Example>(reader.GetString(0))!);
+        return new(id, project, manifest, list.ToArray());
+    }
+}

@@ -1,0 +1,58 @@
+{
+  "Core": {},
+  "Data": {
+    "refs": [
+      "Core"
+    ],
+    "packages": {
+      "Microsoft.Data.Sqlite.Core": "10.0.12",
+      "SQLitePCLRaw.bundle_e_sqlite3": "2.1.12"
+    }
+  },
+  "Runtime": {
+    "refs": [
+      "Core"
+    ]
+  },
+  "Learning": {
+    "refs": [
+      "Core",
+      "Data"
+    ]
+  },
+  "Worker": {
+    "refs": [
+      "Core",
+      "Data",
+      "Learning"
+    ],
+    "output": "Exe"
+  },
+  "Desktop": {
+    "refs": [
+      "Core"
+    ],
+    "output": "WinExe"
+  },
+  "Sandbox": {
+    "refs": [
+      "Core",
+      "Data"
+    ],
+    "output": "Exe"
+  },
+  "Tests": {
+    "refs": [
+      "Core",
+      "Data",
+      "Learning",
+      "Runtime",
+      "Sandbox"
+    ],
+    "packages": {
+      "Microsoft.NET.Test.Sdk": "17.12.0",
+      "xunit": "2.9.3",
+      "xunit.runner.visualstudio": "2.8.2"
+    }
+  }
+}

@@ -1,0 +1,4 @@
+<Project><PropertyGroup>
+  <Deterministic>true</Deterministic>
+  <DefaultItemExcludes>$(DefaultItemExcludes);**/artifacts/**</DefaultItemExcludes>
+</PropertyGroup></Project>

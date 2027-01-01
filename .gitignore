@@ -1,1 +1,10 @@
 LaunchGUI.zip
+
+# AIEngine
+**/bin/
+**/obj/
+**/TestResults/
+.vs/
+**/__pycache__/
+/artifacts/
+/docs/*.zip
