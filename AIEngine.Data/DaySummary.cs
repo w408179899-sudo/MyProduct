@@ -65,6 +65,18 @@ public sealed partial class ExperienceStore
         using (var reader = q.ExecuteReader())
             while (reports.Count < 50 && reader.Read())
                 if (inputs.ContainsKey(reader.GetString(2))) reports.Add(new { reportDigest = Hash(Utf8.GetBytes(reader.GetString(0))), verdict = reader.GetString(1), manifest = reader.GetString(2) });
+        var reviews = new List<JsonElement>();
+        using (var q = Cmd(tx, """
+            SELECT r.manifest,m.digest FROM revisions r
+            JOIN datasets d ON d.project=r.project AND d.dataset=json_extract(CASE WHEN json_valid(r.manifest) THEN r.manifest ELSE '{}' END,'$.dataset')
+            JOIN manifests m ON m.project=d.project AND m.manifest=d.manifest
+            WHERE r.project=$p0 AND r.scope LIKE 'review-report/%'
+            AND NOT EXISTS(SELECT 1 FROM lineage l JOIN conflicts c USING(project,eid) WHERE l.project=d.project AND l.dataset=d.dataset)
+            ORDER BY r.rowid DESC
+            """, project))
+        using (var reader = q.ExecuteReader())
+            while (reviews.Count < 20 && reader.Read())
+                if (inputs.ContainsKey(reader.GetString(1))) reviews.Add(AIEngine.Core.Wire.Parse(reader.GetString(0)).GetProperty("report"));
         string Display(long? n) => n?.ToString(System.Globalization.CultureInfo.InvariantCulture) ?? "未知";
         long? samples = ended.Count == invalid ? null : valid;
         long? costMs = valid == 0 ? null : cost;
@@ -85,6 +97,7 @@ public sealed partial class ExperienceStore
             costMs,
             gain = (double?)null,
             regression = (double?)null,
+            relatedBlindReviews = reviews,
             humanEvaluation = "unverified",
             summary = $"{Stamp(day)} ({tz.Id})  结束任务 {ended.Count}，异常 {invalid}，有效转移 {Display(samples)}，累计动作耗时 {Display(costMs)} ms。未闭合 {incomplete}，待归因 {pending}。收益、退化和拟人程度待验证。"
         };

@@ -98,6 +98,21 @@ dotnet "$root/host/AIEngine.Sandbox.dll" learned-trial --source "$root/lab" --bu
 
 只在固定格网使用三次 L3 试验授权，不改变发布指针。teacher 使用原机械路线，recovery 使用同图上的另一套合法机械策略。每次重跑建立独立目录，包含本次清单、日志、经验库与宿主账本。模型接管只认实际提交和正式反馈。输出 savedSteps 为机械单独运行步数减混合运行步数。当前模型在第一组打平，在第二组多走两步。该地图用于功能检查，不能作为独立晋升证据。
 
+### 独立人工盲评
+
+使用独立封存分区。事先在项目清单登记 authorizedHumanSessions 和 review。后者示例如下。只列出明确获准评审的会话、数字或布尔状态字段和中性动作名称。
+
+~~~json
+{"review":{"sessions":["sample-a","sample-b"],"fields":["x","y"],"actions":{"R":"向右","U":"向上"}}}
+~~~
+
+~~~powershell
+dotnet $w review-pack --project sandbox --data-root $dataRoot --dataset $dataset --output $deck
+dotnet $w review-score --project sandbox --data-root $dataRoot --dataset $dataset --deck $deck --ratings $ratings
+~~~
+
+生成前排除训练和验证会话、混合操作者、截断或关联不完整的轨迹。缺少授权人工与 AI 任一组时返回 unverified。生成成功后 reviewer 目录包含打乱的 cases.json 和评分模板 ratings.json。匿名编号与来源映射只保存在原经验库。每位评审使用独立代号，合并其评分为一个 JSON 数组。按场景一致性、纠错、目标连贯性、适应性四项分别给 1 至 5 分，弃评填 abstain=true 且四项均为 null。每个案例至少两份有效评分才汇总为 reviewed，此门槛用于判断评审流程完整性。各组先按案例再按来源平均，报告评委两两绝对分差。摘要进入同清单相关日报。评分不参与训练、发布或自动认定拟人达标。
+
 ### 风险与整场结果
 
 清单可以预登记 `"risk":{"feature":"danger","definition":"latched","windowMs":120}`。danger 必须是同一任务中发生后保持为真的布尔值。重复切换的瞬时状态不符合此定义。以实际提交为窗口起点，只有提交前已知为假、窗口内明确观察到变真的记录可标正例。负例需要窗口结束时或之后仍为假的观察。跨时钟、截断、锁存值回退及首次阳性过晚均不能推断相应标签。未配置的清单没有风险标签。

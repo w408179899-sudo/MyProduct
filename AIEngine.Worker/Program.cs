@@ -188,6 +188,8 @@ try
     }
     object output = args[0] switch
     {
+        "review-pack" => store.CreateReview(project, Arg("dataset"), Arg("output")),
+        "review-score" => store.ScoreReview(project, Arg("dataset"), Arg("deck"), Arg("ratings")),
         "pipeline" => TrainingJob.Run(store, Arg("data-root"), project, Arg("dataset"), CancellationToken.None, resources: resources),
         "knowledge-preview" => store.InspectKnowledge(project, Arg("manifest-id"), Arg("source-root"), Arg("index")),
         "knowledge-apply" => store.InspectKnowledge(project, Arg("manifest-id"), Arg("source-root"), Arg("index"), Arg("digest")),
