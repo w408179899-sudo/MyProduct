@@ -218,6 +218,8 @@ internal static partial class Program
             ("主城双Buff 飞往奥格瑞玛并等齐后飞回原站", () => HuntTests.CityBuffFlightAsync().GetAwaiter().GetResult()),
             ("主城双Buff 铁炉堡炉石落地后前往飞行师", () => HuntTests.CityBuffHearthstoneAsync().GetAwaiter().GetResult()),
             ("主城双Buff 定时到飞行师等待并返回挂机点", () => HuntTests.CityBuffAsync().GetAwaiter().GetResult()),
+            ("炉石落地停机 普通满包", () => HuntTests.HearthstoneWorkAsync(false, stop: true).GetAwaiter().GetResult()),
+            ("炉石落地停机 全拍卖未绑拍卖师跨会话", () => HuntTests.HearthstoneWorkAsync(true, true, true).GetAwaiter().GetResult()),
             ("炉石整备 铁炉堡全拍卖保留雷姆斯并等待背包恢复", () => HuntTests.HearthstoneWorkAsync(true, true).GetAwaiter().GetResult()),
             ("炉石整备 满包回城跨会话保留出售并等待复核", () => HuntTests.HearthstoneWorkAsync(false).GetAwaiter().GetResult()),
             ("炉石整备 丢弃检查失败仍回城且不重复交易", () => HuntTests.HearthstoneWorkAsync(true).GetAwaiter().GetResult()),
@@ -597,6 +599,8 @@ internal static partial class Program
             ("按需读取 动作页与技能物品冷却链", SkillTests.ActionCooldownReads),
             ("技能名称索引短读保留已核实的技能名称", SkillTests.SpellNamesSurviveShortIndex),
             ("维护消耗品悬停后堆叠变化禁止右键", () => MerchantSaleTests.CareBagItemAsync(false, changeStack: true).GetAwaiter().GetResult()),
+            ("维护消耗品 卷轴背包右键", () => MerchantSaleTests.CareBagItemAsync(false, method: CareMethod.Scroll).GetAwaiter().GetResult()),
+            ("维护消耗品 药剂背包右键", () => MerchantSaleTests.CareBagItemAsync(false, method: CareMethod.Elixir).GetAwaiter().GetResult()),
             ("维护消耗品通过背包右键使用", () => MerchantSaleTests.CareBagItemAsync(false).GetAwaiter().GetResult()),
             ("维护消耗品悬停名称不符时禁止右键", () => MerchantSaleTests.CareBagItemAsync(true).GetAwaiter().GetResult()),
             ("维护消耗品悬停期间进入冷却时禁止右键", () => MerchantSaleTests.CareBagItemAsync(false, cooldownOnHover: true).GetAwaiter().GetResult()),
@@ -605,6 +609,7 @@ internal static partial class Program
             ("维护血量在原地等待、缺值和换宠时重新核实", () => HuntTests.HealthBeforePullRetryAsync().GetAwaiter().GetResult()),
             ("维护血量限制复活回程主动选怪", () => HuntTests.HealthBeforeRevivePullAsync().GetAwaiter().GetResult()),
             ("维护血量未达恢复线禁止主动开怪但保留反击", () => HuntTests.HealthBeforePullAsync().GetAwaiter().GetResult()),
+            ("原地恢复等待期间按脱战规则使用食品", () => HuntTests.CareWhileWaitingAsync().GetAwaiter().GetResult()),
             ("维护原地恢复按血蓝恢复线等待，进战退出，回血慢时继续等待", () => HuntTests.CareRestWaitsForHealthAndManaAndYieldsAsync().GetAwaiter().GetResult()),
             ("原地恢复宝宝血量按独立触发线及恢复线等待", () => HuntTests.CareRestWaitsForPetHealthAsync().GetAwaiter().GetResult()),
             ("原地恢复宝宝血量保护死亡缺宠和换宠", () => HuntTests.CareRestSkipsMissingDeadOrReplacedPetsAsync().GetAwaiter().GetResult()),
@@ -3725,6 +3730,9 @@ internal static partial class Program
                 var autoPoor = Find<CheckBox>(dialog, "maintenanceAutoDiscardPoor");
                 Require(autoPoor.Checked && autoPoor.Visible && autoPoor.Enabled);
                 autoPoor.Checked = false;
+                var stopAfterReturn = Find<CheckBox>(dialog, "maintenanceStopAfterBagHearth");
+                Require(!stopAfterReturn.Checked && stopAfterReturn.Visible && stopAfterReturn.Enabled);
+                stopAfterReturn.Checked = true;
                 Require(limitDiscard.Checked && discardLevel.Value == 4 && discardLevel.Visible && discardLevel.Enabled);
                 discardLevel.Value = 5;
                 limitDiscard.Checked = false;
@@ -3992,6 +4000,7 @@ internal static partial class Program
                 Find<ComboBox>(dialog, "maintenanceDiscountCommon").SelectedIndex == 10 &&
                 Find<ComboBox>(dialog, "maintenanceDiscountUncommon").SelectedIndex == 20);
             Require(!Find<CheckBox>(dialog, "maintenanceAutoDiscardPoor").Checked);
+            Require(Find<CheckBox>(dialog, "maintenanceStopAfterBagHearth").Checked);
             Require(Find<NumericUpDown>(dialog, "maintenanceDiscardMinLevel") is { Value: 5, Enabled: false });
             Require(Find<TextBox>(dialog, "maintenanceArrowNpc").Text.Contains(arrows.Name) &&
                 BagEntries(Find<DataGridView>(dialog, "maintenanceBagSell")).SequenceEqual(["零件", "Cloth"]));
@@ -4163,7 +4172,7 @@ internal static partial class Program
                     Require(guide.Visible && guide.Parent == bindingRow.Parent && guide.Bottom <= bindingRow.Top);
                     foreach (var name in new[] { "maintenanceCityBuffEnabled", "maintenanceCityBuffMinutes",
                         "maintenanceAllAuction", "maintenanceDiscardMinLevelEnabled",
-                        "maintenanceDiscardMinLevel", "maintenanceAutoDiscardPoor", "maintenanceDiscountPoor",
+                        "maintenanceDiscardMinLevel", "maintenanceAutoDiscardPoor", "maintenanceStopAfterBagHearth", "maintenanceDiscountPoor",
                         "maintenanceDiscountCommon", "maintenanceDiscountUncommon" })
                     {
                         var setting = dialog.Controls.Find(name, true).Single();
@@ -4253,9 +4262,11 @@ internal static partial class Program
             [new(4, false, SkillBarActionKind.Spell, 136, []), new(5, false, SkillBarActionKind.Spell, 13165, []),
                 new(6, false, SkillBarActionKind.Spell, 5116, []), new(1, true, SkillBarActionKind.PetSpell, 2649, ["Ctrl+D1"])]);
         var potion = new BagItem(Guid.NewGuid(), 118, "初级治疗药水", 0, null, 1, 5);
+        var scroll = new BagItem(Guid.NewGuid(), 954, "力量卷轴", 0, null, 2, 1);
+        var elixir = new BagItem(Guid.NewGuid(), 2454, "狮王之力药剂", 0, null, 3, 1);
         var schemes = new JsonAccountSchemeStore(new WowDataPaths(fixture.Root).AccountSchemes);
         using var form = new AccountSettingsForm(accounts.Load().Single(), accounts, schemes,
-            readSkills: _ => Task.FromResult(skills), readInventory: _ => Task.FromResult(new BagInventory([potion])));
+            readSkills: _ => Task.FromResult(skills), readInventory: _ => Task.FromResult(new BagInventory([potion, scroll, elixir])));
         DriveDialog(() => form.ShowDialog(), dialog => dialog == form, dialog =>
         {
             Find<TabControl>(dialog, "accountSettingsTabs").SelectedTab = Find<TabPage>(dialog, "careSettingsPage");
@@ -4281,12 +4292,24 @@ internal static partial class Program
             item.Cells["method"].Value = CareMethod.Potion;
             item.Cells["actionChoice"].Value = 118u;
             Require(Convert.ToString(item.Cells["actionChoice"].FormattedValue) == potion.Name);
+            foreach (var (kind, labelText, bagItem) in new[] { (CareMethod.Scroll, "卷轴", scroll), (CareMethod.Elixir, "药剂", elixir) })
+            {
+                add.PerformClick();
+                var row = grid.Rows[grid.Rows.Count - 1];
+                var method = (DataGridViewComboBoxCell)row.Cells["method"];
+                Require(method.Items.Count == 5);
+                method.Value = kind;
+                Require(Equals(method.FormattedValue, labelText));
+                row.Cells["actionChoice"].Value = bagItem.EntryId;
+                Require(Equals(row.Cells["actionChoice"].FormattedValue, bagItem.Name));
+            }
             var save = Find<Button>(dialog, "saveAccountSettings");
             save.PerformClick();
             PumpUntil(() => form.HasSaved && save.Enabled);
         });
         Require(accounts.Load().Single().Automation.Care.Rules.Select(rule => rule.Action)
-            .SequenceEqual([new(CareMethod.Skill, 136), new(CareMethod.Potion, 118)]));
+            .SequenceEqual([new(CareMethod.Skill, 136), new(CareMethod.Potion, 118),
+                new(CareMethod.Scroll, 954), new(CareMethod.Elixir, 2454)]));
     }
 
     private static void CareSettingsFlow()
@@ -4305,7 +4328,7 @@ internal static partial class Program
                 Find<TabControl>(dialog, "accountSettingsTabs").SelectedTab = page;
                 Require(Find<TabPage>(dialog, "maintenanceSettingsPage").Text == "整备");
                 Find<CheckBox>(dialog, "careRestEnabled").Checked = true;
-                Require(dialog.Controls.Find("careRestKey", true).Length == 1 && dialog.Controls.Find("careStandKey", true).Length == 0);
+                Require(dialog.Controls.Find("careRestKey", true).Length == 0 && dialog.Controls.Find("careStandKey", true).Length == 0);
                 Find<NumericUpDown>(dialog, "careLowHealth").Value = 55;
                 Find<NumericUpDown>(dialog, "careLowMana").Value = 35;
                 Find<NumericUpDown>(dialog, "careResumeHealth").Value = 92;
@@ -4330,7 +4353,27 @@ internal static partial class Program
                 rule.Cells["method"].Value = CareMethod.Skill;
                 rule.Cells["aura"].Value = "136";
                 rule.Cells["actionId"].Value = "136";
-                rule.Cells["key"].Value = "Ctrl+D4";
+                Require(rule.Cells["key"] is DataGridViewButtonCell);
+                void Pick(Action<Form> choose) => DriveDialog(() =>
+                    typeof(DataGridView).GetMethod("OnCellContentClick", BindingFlags.Instance | BindingFlags.NonPublic)!
+                        .Invoke(grid, [new DataGridViewCellEventArgs(grid.Columns["key"].Index, 0)]),
+                    picker => picker is KeyboardPickerDialog, choose);
+                void PickFour() => Pick(picker => picker.Controls.OfType<Button>()
+                    .Single(button => Equals(button.Tag, "Ctrl+D4")).PerformClick());
+                PickFour();
+                Pick(picker => Find<Button>(picker, "cancelKeySelection").PerformClick());
+                Require(Equals(rule.Cells["key"].Value, "Ctrl+D4"));
+                Pick(picker => Find<Button>(picker, "clearKeySelection").PerformClick());
+                Require(Equals(rule.Cells["key"].Value, "") && Equals(rule.Cells["actionChoice"].Value, 136u));
+                Pick(picker =>
+                {
+                    Find<TextBox>(picker, "customKey").Text = "Alt+2";
+                    Find<Button>(picker, "confirmCustomKey").PerformClick();
+                });
+                Require(Equals(rule.Cells["key"].Value, "Alt+D2"));
+                Pick(picker => picker.Controls.OfType<Button>().Single(button => Equals(button.Tag, "F12")).PerformClick());
+                Require(Equals(rule.Cells["key"].Value, "F12"));
+                PickFour();
                 rule.Cells["interval"].Value = "8";
                 add.PerformClick();
                 var remove = grid.Columns["remove"].Index;
@@ -4351,11 +4394,12 @@ internal static partial class Program
         {
             Find<TabControl>(dialog, "accountSettingsTabs").SelectedTab = Find<TabPage>(dialog, "careSettingsPage");
             var grid = Find<DataGridView>(dialog, "careRules");
-            Require(dialog.Controls.Find("careRestKey", true).Length == 1 &&
+            Require(dialog.Controls.Find("careRestKey", true).Length == 0 &&
                 Find<NumericUpDown>(dialog, "careResumeMana").Value == 89 && grid.Rows.Count == 1 &&
                 Find<NumericUpDown>(dialog, "careLowPetHealth").Value == 50 &&
                 Find<NumericUpDown>(dialog, "careResumePetHealth").Value == 84 &&
-                Equals(grid.Rows[0].Cells["subject"].Value, CareSubject.PetAura));
+                Equals(grid.Rows[0].Cells["subject"].Value, CareSubject.PetAura) &&
+                Equals(grid.Rows[0].Cells["key"].FormattedValue, "C+4"));
         });
 
         static void Verify(HuntCareSettings saved)
@@ -4378,6 +4422,14 @@ internal static partial class Program
         }, dialog => dialog is KeyboardPickerDialog, picker =>
         {
             var keys = picker.Controls.OfType<Button>().Where(button => button.Tag is string).ToArray();
+            var functions = Enumerable.Range(1, 12).Select(i => Key($"F{i}")).ToArray();
+            Require(functions.All(button => button.Top == functions[0].Top && button.Bottom <= Key("Ctrl+D1").Top));
+            for (var i = 0; i < functions.Length; i++)
+            {
+                Require(functions[i].Text == $"F{i + 1}" && (i == 0 || functions[i - 1].Right <= functions[i].Left));
+                Require(Wow.Infrastructure.Input.InputKeyMap.TryResolveHidCode(functions[i].Text, out var code) &&
+                    code == 0x3A + i);
+            }
             var letterRows = keys.Where(button => button.Tag is string { Length: 1 } key && key[0] is >= 'A' and <= 'Z')
                 .GroupBy(button => button.Top).OrderBy(row => row.Key)
                 .Select(row => string.Concat(row.OrderBy(button => button.Left).Select(button => button.Text)));
@@ -4554,6 +4606,13 @@ internal static partial class Program
         Require(grid.Columns["runDuration"].HeaderText == "运行时长" && grid.Columns["deathCount"].HeaderText == "死亡次数" &&
             grid.Columns["runDuration"].ReadOnly && grid.Columns["deathCount"].ReadOnly && SessionStats(first) == ("—", "—"));
 
+        runtime.SetBagStop(first);
+        var style = Row(first).DefaultCellStyle;
+        PumpUntil(() => !style.BackColor.IsEmpty && style.BackColor.G > style.BackColor.R, 5);
+        Require(style.SelectionBackColor == style.BackColor && Row(second).DefaultCellStyle.BackColor.IsEmpty);
+        PumpUntil(() => style.BackColor.IsEmpty);
+        PumpUntil(() => !style.BackColor.IsEmpty);
+        runtime.StopAsync(first, default).GetAwaiter().GetResult();
         runtime.StartAsync(first, default).GetAwaiter().GetResult();
         runtime.StartAsync(second, default).GetAwaiter().GetResult();
         runtime.SetKills(first, 4, DateTimeOffset.UtcNow.AddMinutes(-30));
@@ -4564,6 +4623,7 @@ internal static partial class Program
         runtime.SetCharacter(second, new(default, "乙", 11, 3, 0));
         PumpUntil(() => Stats(first) == ("4", "8") && Stats(second) == ("9", "9") &&
             SessionStats(first).Deaths == "0" && SessionStats(second).Deaths == "3");
+        Require(style.BackColor.IsEmpty && style.SelectionBackColor.IsEmpty);
         Require(Row(first).Cells["state"].Value?.ToString()?.StartsWith("选择目标 01:") == true &&
             Row(second).Cells["state"].Value is "后台运行中" &&
             grid.Columns["state"].Width >= Row(first).Cells["state"].PreferredSize.Width);
@@ -5293,6 +5353,7 @@ internal static partial class Program
             _active.TryAdd(id, new("后台运行中", 42, DateTimeOffset.UtcNow, true, KillCount: 0, DeathCount: 0));
             return Task.CompletedTask;
         }
+        internal void SetBagStop(Guid id) => _active[id] = new("包满炉石已落地，脚本已停止") { BagReturnStopped = true };
         internal void SetKills(Guid id, long count, DateTimeOffset started) =>
             _active[id] = _active[id] with { KillCount = count, Started = started };
         internal void SetActivity(Guid id, string name) =>

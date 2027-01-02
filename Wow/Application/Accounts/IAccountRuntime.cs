@@ -7,6 +7,7 @@ internal sealed record AccountWorkerView(string Status, int? ProcessId = null, D
     bool Active = false, long? KillCount = null, CharacterIdentity? Character = null, long? DeathCount = null,
     WorkerActivity? Activity = null)
 {
+    internal bool BagReturnStopped { get; init; }
     internal AccountRunStats? Stats => Active && Started is { } start ? new(start, KillCount, DeathCount) : null;
 }
 

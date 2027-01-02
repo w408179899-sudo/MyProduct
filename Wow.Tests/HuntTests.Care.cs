@@ -408,6 +408,44 @@ internal static partial class HuntTests
         Check(low.Spells.Count > 0, "低血等待中仍能反击");
     }
 
+    internal static async Task CareWhileWaitingAsync()
+    {
+        var food = new CareRule(CareSubject.PlayerHealth, CareTiming.AfterCombat,
+            new(CareMethod.Food, Key: "Alt+OemMinus"), BelowPercent: 80, RepeatSeconds: 18);
+        var game = new Fake { Care = CareFrame(false) };
+        var clock = new Clock();
+        var bot = NewBot(game, clock, Settings with
+        {
+            Care = new() { Rest = new() { Enabled = true, BelowHealth = 80 }, Rules = [food] }
+        });
+        await bot.TickAsync(default);
+        Check(bot.IsRecovering && game.CareActions.Count == 0 && game.Inputs.Count == 0, "无可用按键时原地等待。");
+        game.Care = game.Care with { ReadyKeys = game.Care.ReadyKeys.Add(food.Action, food.Action.Key) };
+        clock.Advance(1000);
+        await bot.TickAsync(default);
+        Check(game.CareActions.SequenceEqual([food]), "等待期间食品可用时按脱战规则使用。");
+        clock.Advance(1000);
+        await bot.TickAsync(default);
+        Check(game.CareActions.Count == 1 && game.Inputs.Count == 0, "不重复使用食品，不额外发姿势键。");
+
+        var potion = food with { Action = CarePotion };
+        game = new Fake { Care = CareFrame(false) };
+        bot = NewBot(game, clock, Settings with
+        {
+            Care = new() { Rest = new() { Enabled = true, BelowHealth = 80 }, Rules = [potion] }
+        });
+        await bot.TickAsync(default);
+        game.Care = game.Care with { Player = game.Care.Player with { Health = new(50, 100) } };
+        clock.Advance(1000);
+        await bot.TickAsync(default);
+        clock.Advance(16999);
+        await bot.TickAsync(default);
+        Check(bot.IsRecovering && game.CareActions.SequenceEqual([potion]), "原地等待期间未到间隔不重复用药。");
+        clock.Advance(1);
+        await bot.TickAsync(default);
+        Check(game.CareActions.SequenceEqual([potion, potion]), "间隔满 18 秒仍低于阈值时按规则再次用药。");
+    }
+
     internal static async Task CareRestWaitsForHealthAndManaAndYieldsAsync()
     {
         var rest = new CareRestSettings
@@ -419,13 +457,13 @@ internal static partial class HuntTests
         var game = new Fake { Care = CareFrame(inCombat: false) };
         var bot = NewBot(game, clock, Settings with { Care = new() { Rest = rest } });
         await bot.TickAsync(default);
-        Check(bot.IsRecovering && game.Inputs.Count == 0 && game.CarePosture.SequenceEqual([true]) && bot.State == HuntState.Care, "脱战低血蓝时按一次 X 坐下。");
+        Check(bot.IsRecovering && game.Inputs.Count == 0 && game.CareActions.Count == 0 && bot.State == HuntState.Care, "脱战低血蓝时原地等待，不发按键。");
         SetPlayer(90, 84);
         await bot.TickAsync(default);
-        Check(bot.IsRecovering && game.CarePosture.SequenceEqual([true]), "血量到目标但蓝量没到时继续等待。");
+        Check(bot.IsRecovering, "血量到目标但蓝量没到时继续等待。");
         SetPlayer(90, 85);
         await bot.TickAsync(default);
-        Check(!bot.IsRecovering && game.CarePosture.SequenceEqual([true, false]), "血蓝达到各自目标时结束等待。");
+        Check(!bot.IsRecovering, "血蓝达到各自目标时结束等待。");
 
         clock.Advance(8000);
         SetPlayer(30, 20);
@@ -505,7 +543,7 @@ internal static partial class HuntTests
         Check(bot.IsRecovering, "低血量的当前宝宝触发原地恢复。");
         game.Care = initial with { Pet = pet with { Id = Guid.NewGuid() } };
         await bot.TickAsync(default);
-        Check(!bot.IsRecovering && game.CarePosture.SequenceEqual([true, false]), "更换宝宝后结束为原宝宝启动的原地恢复。");
+        Check(!bot.IsRecovering, "更换宝宝后结束为原宝宝启动的原地恢复。");
 
         var hunter = new Fake { Care = initial, World = FrameWorld() with { PlayerLevel = 15, HasActivePet = true } };
         var hunting = NewBot(hunter, new Clock(), Settings with { HunterEnabled = true, Care = new() { Rest = rest } });
@@ -539,13 +577,13 @@ internal static partial class HuntTests
         Check(snapshot.Player.Health == new CareResource(100, 100) && snapshot.Pet?.Id == memory.Pet &&
             snapshot.LivePetHealth == new CareResource(53, 100), "只配置原地恢复也要发布本人活宝宝的血量。");
 
-        Check(snapshot.ShouldRest(rest) && await provider.TryCarePostureAsync(snapshot, rest, true, default) && input.Keys.SequenceEqual(["X"]), "宝宝低血量触发按 X 坐下。");
+        Check(snapshot.ShouldRest(rest) && input.Keys.Count == 0, "宝宝低血量触发原地等待。");
         memory.SetPetHealth(55);
         Check(!(await provider.ReadCareAsync(default)).ShouldRest(rest), "达到触发线时无需等待。");
         memory.SetPetHealth(53);
         memory.SetOwner(Guid.NewGuid());
         Check((await provider.ReadCareAsync(default)).Pet is null &&
-            !await provider.TryCarePostureAsync(snapshot, rest, true, default) && input.Keys.SequenceEqual(["X"]), "不使用其他角色的宝宝血量。");
+            input.Keys.Count == 0, "不使用其他角色的宝宝血量。");
     }
 
     internal static async Task CareFoodAndCombatSkillsUseTheRightPhaseAsync()

@@ -11,6 +11,7 @@ internal sealed partial class HuntController
     private const double HearthstonePositionJump = 40;
     private bool _hearthstoneTried;
     private DateTimeOffset? _hearthstonePrepareUntil;
+    internal Action? StopAfterBagReturn { get; init; }
     private HearthstoneAttempt? _hearthstoneAttempt;
     private RoutePosition? _hearthstoneResume;
     internal sealed record HearthstoneWork(bool BagsFull, bool NeedsRepair, string? FixedCity);
@@ -95,6 +96,14 @@ internal sealed partial class HuntController
                 PathRecordingBuffer.Distance(point.Point, attempt.Origin.Point) >= HearthstonePositionJump;
             if (returned)
             {
+                if (_hearthstoneWork is { BagsFull: true } && settings.Maintenance.StopAfterBagHearthstone &&
+                    StopAfterBagReturn is { } stop)
+                {
+                    logger.Info("hunt.maintenance.bag_hearthstone_stop",
+                        new Dictionary<string, object?> { ["mapId"] = point.MapId });
+                    stop();
+                    return true;
+                }
                 _hearthstoneResume = attempt.Resume;
                 _hearthstoneAttempt = null;
                 _nextSupplyCheck = default;

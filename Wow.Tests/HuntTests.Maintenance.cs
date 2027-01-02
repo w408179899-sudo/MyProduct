@@ -109,9 +109,10 @@ internal static partial class HuntTests
         var clock = new Clock();
         var config = Settings with
         {
-            Maintenance = new() { FixedCity = city.Key, CityBuffEnabled = true, CityBuffMinutes = 1, UseCityHearthstone = true }
+            Maintenance = new() { FixedCity = city.Key, CityBuffEnabled = true, CityBuffMinutes = 1, UseCityHearthstone = true, StopAfterBagHearthstone = true }
         };
-        var bot = new HuntController(config, game, new InMemoryAppLogger(), [], [], clock, new FakeHuntNavigation(), service);
+        var bot = new HuntController(config, game, new InMemoryAppLogger(), [], [], clock, new FakeHuntNavigation(), service)
+        { StopAfterBagReturn = () => throw new InvalidOperationException("定时回城拿 Buff 不应停机") };
         await bot.TickAsync(default);
         clock.Advance(60000);
         await bot.TickAsync(default);
@@ -122,7 +123,7 @@ internal static partial class HuntTests
         Check(service.HearthCalls == 1 && service.Work.Count == 0, "炉石落地后直接去铁炉堡飞行师");
     }
 
-    internal static async Task HearthstoneWorkAsync(bool deferred, bool allAuction = false)
+    internal static async Task HearthstoneWorkAsync(bool deferred, bool allAuction = false, bool stop = false)
     {
         var city = IronforgeMaintenance.GunRoute;
         var game = MaintenanceGame();
@@ -142,25 +143,39 @@ internal static partial class HuntTests
         var clock = new Clock();
         var settings = Settings with { HunterEnabled = false, Maintenance = new()
         {
-            FixedCity = city.Key, UseCityHearthstone = true, BagFilter = new() { Discard = ["破布"], AllAuction = allAuction },
-            AuctionNpc = allAuction ? new(8720, "拍卖师雷姆斯", 0)
+            FixedCity = city.Key, UseCityHearthstone = true, StopAfterBagHearthstone = stop, BagFilter = new() { Discard = ["破布"], AllAuction = allAuction },
+            AuctionNpc = allAuction && !stop ? new(8720, "拍卖师雷姆斯", 0)
                 { CanAuction = true, Position = new(-4963.188m, -904.619m, 505.0881m) } : null
         } };
         var folder = Directory.CreateTempSubdirectory();
         try
         {
             var store = new WorkerWorkflowStore(folder.FullName);
+            var stopped = false;
             HuntController Launch() => new(settings, game, log, [], [], clock, new FakeHuntNavigation(),
-                service, cleanup, workflows: store);
+                service, cleanup, workflows: store)
+            {
+                StopAfterBagReturn = () => { store.MarkBagReturnStopped(); stopped = true; }
+            };
             var bot = Launch();
             await TickUntilAsync(bot, clock, () => service.HearthCalls == 1);
-            Check(cleanup.FullChecks == 1 && game.Moves.Count == 0, "出发前至多一次满包清理");
+            Check(!stopped && cleanup.FullChecks == 1 && game.Moves.Count == 0, "出发前至多一次满包清理");
             game.World = game.World with { Position = new(0, new(-4840.62m, -862.73m, 501.91m), Now.AddSeconds(13)) };
             service.Supplies = Supplies(2, 2000) with { Session = session };
             service.SupplyTimeout = true;
             clock.Advance(13000);
             bot = Launch();
             await bot.TickAsync(default);
+            if (stop)
+            {
+                Check(stopped && service.Work.Count == 0 && game.Moves.Count == 0, "包满炉石落地应停止且不再整备");
+                store.Begin(true);
+                store.Begin(false, true);
+                Check(WorkerWorkflowStore.BagReturnStopped(folder.FullName), "恢复和定时任务保留停机");
+                store.Begin(false);
+                Check(!WorkerWorkflowStore.BagReturnStopped(folder.FullName), "手动启动清除停机");
+                return;
+            }
             Check(log.Entries.Any(e => e.EventName == "hunt.maintenance.hearthstone_confirmed") &&
                 bot.State == HuntState.MaintenanceBlocked && game.Moves.Count == 0, "落地短读等待整备");
             service.SupplyTimeout = false;
@@ -209,10 +224,11 @@ internal static partial class HuntTests
             {
                 Maintenance = scenario == "local"
                     ? new() { RepairNpc = Merchant(3488, 40) with { CanRepair = true } }
-                    : new() { FixedCity = scenario == "cross" ? "Stormwind" : "Orgrimmar", UseCityHearthstone = true }
+                    : new() { FixedCity = scenario == "cross" ? "Stormwind" : "Orgrimmar", UseCityHearthstone = true, StopAfterBagHearthstone = true }
             };
             var log = new InMemoryAppLogger();
-            var bot = new HuntController(config, game, log, [], [], new Clock(), new FakeHuntNavigation(), service);
+            var bot = new HuntController(config, game, log, [], [], new Clock(), new FakeHuntNavigation(), service)
+            { StopAfterBagReturn = () => throw new InvalidOperationException("单独修理不应停机") };
             await bot.TickAsync(default);
             await bot.TickAsync(default);
             Check(bot.State == HuntState.HearthstoneReturn && service.HearthCalls == 1 &&

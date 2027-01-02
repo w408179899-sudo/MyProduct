@@ -6,12 +6,12 @@ public sealed class KeyboardPickerDialog : Form
 {
     private sealed record KeyChoice(string Label, string Value);
     private static readonly KeyChoice[][] Rows = BuildRows();
-    private static readonly int[] RowOffsets = [4, 4, 0, 6, 7, 9];
+    private static readonly int[] RowOffsets = [4, 4, 4, 0, 6, 7, 9];
     private const int KeyboardLeft = 19;
     private const int KeyWidth = 50;
     private const int KeyPitch = 56;
 
-    public KeyboardPickerDialog(string? currentKey = null, string? title = null)
+    public KeyboardPickerDialog(string? currentKey = null, string? title = null, bool allowCustomKey = false)
     {
         Text = title ?? UiText.Get("选择按键");
         Name = nameof(KeyboardPickerDialog);
@@ -22,7 +22,9 @@ public sealed class KeyboardPickerDialog : Form
         MaximizeBox = false;
         MinimizeBox = false;
         ShowInTaskbar = false;
-        ClientSize = new Size(760, 309);
+        const int rowPitch = 36;
+        var footerTop = 44 + Rows.Length * rowPitch + 8;
+        ClientSize = new Size(760, footerTop + 41);
 
         var label = DisplayKey(currentKey);
         Controls.Add(new Label
@@ -37,7 +39,7 @@ public sealed class KeyboardPickerDialog : Form
         for (var rowIndex = 0; rowIndex < Rows.Length; rowIndex++)
         {
             var x = KeyboardLeft + RowOffsets[rowIndex] * KeyPitch / 4;
-            var y = 44 + rowIndex * 36 + (rowIndex >= 2 ? 5 : 0);
+            var y = 44 + rowIndex * rowPitch + (rowIndex >= 3 ? 5 : 0);
             foreach (var choice in Rows[rowIndex])
             {
                 var button = new RoundedButton
@@ -57,10 +59,39 @@ public sealed class KeyboardPickerDialog : Form
             }
         }
 
+        if (allowCustomKey)
+        {
+            var input = new TextBox
+            {
+                Name = "customKey", Text = currentKey ?? "", AccessibleName = UiText.Get("手动按键"),
+                PlaceholderText = UiText.Get("手动按键"), Location = new Point(KeyboardLeft, footerTop + 3), Width = 190
+            };
+            var confirm = new RoundedButton
+            {
+                Name = "confirmCustomKey", Text = UiText.Get("确定"),
+                Location = new Point(218, footerTop), Size = new Size(80, 30)
+            };
+            var clear = new RoundedButton
+            {
+                Name = "clearKeySelection", Text = UiText.Get("清空"),
+                Location = new Point(307, footerTop), Size = new Size(80, 30)
+            };
+            confirm.Click += (_, _) => SelectCustomKey(input.Text.Trim());
+            clear.Click += (_, _) => SelectCustomKey("");
+            Controls.AddRange([input, confirm, clear]);
+            AcceptButton = confirm;
+
+            void SelectCustomKey(string key)
+            {
+                SelectedKey = key;
+                DialogResult = DialogResult.OK;
+            }
+        }
+
         var cancel = new RoundedButton
         {
             Text = UiText.Get("取消"), Name = "cancelKeySelection", DialogResult = DialogResult.Cancel,
-            Size = new Size(80, 30), Location = new Point(ClientSize.Width - KeyboardLeft - 80, 268)
+            Size = new Size(80, 30), Location = new Point(ClientSize.Width - KeyboardLeft - 80, footerTop)
         };
         Controls.Add(cancel);
         CancelButton = cancel;
@@ -79,6 +110,7 @@ public sealed class KeyboardPickerDialog : Form
         var backquote = ((char)96).ToString();
         return
         [
+            Enumerable.Range(1, 12).Select(i => new KeyChoice($"F{i}", $"F{i}")).ToArray(),
             numbers.Select(choice => new KeyChoice("C+" + choice.Label, "Ctrl+" + choice.Value)).ToArray(),
             numbers.Select(choice => new KeyChoice("A+" + choice.Label, "Alt+" + choice.Value)).ToArray(),
             [new(backquote, backquote), ..numbers],

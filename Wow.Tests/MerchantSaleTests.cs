@@ -302,10 +302,18 @@ internal static class MerchantSaleTests
             Equals(summary.GetValueOrDefault("bagFeedbackCount"), 1), "只记录开包后新发布的格位反馈");
     }
 
-    internal static async Task CareBagItemAsync(bool wrongTooltip, bool cooldownOnHover = false, bool enterCombatOnHover = false, bool changeStack = false)
+    internal static async Task CareBagItemAsync(bool wrongTooltip, bool cooldownOnHover = false, bool enterCombatOnHover = false,
+        bool changeStack = false, CareMethod method = CareMethod.Potion)
     {
-        var item = Item("初级治疗药水", ItemQuality.Common, 7) with { EntryId = 118, Quantity = 5 };
-        var action = new CareAction(enterCombatOnHover ? CareMethod.Food : CareMethod.Potion, item.EntryId);
+        var (name, id) = method switch
+        {
+            CareMethod.Scroll => ("力量卷轴", 954u),
+            CareMethod.Elixir => ("狮王之力药剂", 2454u),
+            _ => ("初级治疗药水", 118u)
+        };
+        var item = Item(name, ItemQuality.Common, 7) with { EntryId = id, Quantity = 5 };
+        var action = new CareAction(enterCombatOnHover ? CareMethod.Food : method, item.EntryId);
+        Check(action.UsesBagItem && !(action with { Key = "D5" }).UsesBagItem, "手动按键优先于背包右键");
         var rule = new CareRule(CareSubject.PlayerHealth, CareTiming.Always, action);
         var source = new CareBagSource(item, action)
         {
@@ -315,7 +323,7 @@ internal static class MerchantSaleTests
         {
             HandleOutsideMerchantClick = button =>
                 Check(button == InputMouseButton.Right && source.BagsOpen && Source.Hit(item.Slot).Contains(source.Cursor),
-                    "药水必须在对应背包格用右键使用。")
+                    "消耗品必须在对应背包格用右键使用。")
         };
         using var provider = new WowSkillSnapshotProvider(source, new InMemoryAppLogger(), input);
         var session = new DmaHuntSession(provider, input, input);

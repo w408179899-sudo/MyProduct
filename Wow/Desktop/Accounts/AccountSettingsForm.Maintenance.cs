@@ -36,6 +36,7 @@ internal sealed partial class AccountSettingsForm
     private readonly CheckBox _sellWhiteEquipment = Check(UiText.Get("自动出售白色装备"), "maintenanceSellWhiteEquipment");
     private readonly CheckBox _sellGreenEquipment = Check(UiText.Get("自动出售绿色装备"), "maintenanceSellGreenEquipment");
     private BagFilterSettings _bagBaseline = new();
+    private readonly CheckBox _stopAfterBagHearth = Check(UiText.Get("包满炉石回程，落地后停止脚本"), "maintenanceStopAfterBagHearth");
     private readonly CheckBox _autoDiscardPoor = Check(UiText.Get("4级起自动丢弃灰色物品（单价铜币数 ≤ 角色等级）"), "maintenanceAutoDiscardPoor");
     private readonly CheckBox _cityBuff = Check(UiText.Get("每"), "maintenanceCityBuffEnabled");
     private readonly NumericUpDown _cityBuffMinutes = Number("maintenanceCityBuffMinutes", 1, MaintenanceSettings.MaxCityBuffMinutes);
@@ -125,7 +126,7 @@ internal sealed partial class AccountSettingsForm
         var controls = new List<Control>
         {
             guide, Row(_cityBuff, _cityBuffMinutes, Caption(UiText.Get("分钟回主城飞行师，等两个 Buff 到齐再挂机（需固定整备路线）"))),
-            Row(_discardMinLevelEnabled, _discardMinLevel), Row(_autoDiscardPoor),
+            Row(_discardMinLevelEnabled, _discardMinLevel), Row(_autoDiscardPoor, _stopAfterBagHearth),
             Row(_allAuction),
             Row(Caption(UiText.Get("灰色折扣")), _poorDiscount, Caption(UiText.Get("白色折扣")), _commonDiscount),
             Row(Caption(UiText.Get("绿色折扣")), _uncommonDiscount),
@@ -165,7 +166,7 @@ internal sealed partial class AccountSettingsForm
         _allAuction.CheckedChanged += (_, _) => ApplySaleMode();
         ApplySaleMode();
         TrackChanges(_allAuction, _poorDiscount, _commonDiscount, _uncommonDiscount);
-        TrackChanges(_sellWhiteEquipment, _sellGreenEquipment, _discardMinLevelEnabled, _discardMinLevel, _autoDiscardPoor);
+        TrackChanges(_sellWhiteEquipment, _sellGreenEquipment, _discardMinLevelEnabled, _discardMinLevel, _autoDiscardPoor, _stopAfterBagHearth);
 
         void UpdateHunterSettings() => arrows.Enabled = !_fixedCity.Checked;
     }
@@ -678,6 +679,7 @@ internal sealed partial class AccountSettingsForm
         _sellGreenEquipment.Checked = settings.BagFilter.SellGreenEquipment;
         _discardMinLevel.Value = settings.BagFilter.DiscardMinLevel;
         _discardMinLevelEnabled.Checked = settings.BagFilter.DiscardMinLevelEnabled;
+        _stopAfterBagHearth.Checked = settings.StopAfterBagHearthstone;
         _autoDiscardPoor.Checked = settings.BagFilter.AutoDiscardPoor;
         ApplyBagLists(settings.BagFilter);
     }
@@ -743,6 +745,7 @@ internal sealed partial class AccountSettingsForm
         return draft with
         {
             Enabled = _maintenanceEnabled.Checked,
+            StopAfterBagHearthstone = _stopAfterBagHearth.Checked,
             CityBuffEnabled = _cityBuff.Checked,
             CityBuffMinutes = (int)_cityBuffMinutes.Value,
             SchemeId = MaintenanceNpcSettings.From(draft) == _maintenanceSchemeBaseline ? draft.SchemeId : null,

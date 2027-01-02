@@ -2990,7 +2990,7 @@
   <data name="正在读取背包…" xml:space="preserve"><value>Reading bags…</value></data>
   <data name="已读 {0} 种背包物品。" xml:space="preserve"><value>Found {0} distinct bag items.</value></data>
   <data name="等待背包读取超时。" xml:space="preserve"><value>Reading bags timed out.</value></data>
-  <data name="刷新后从下拉选择技能或物品。技能自动匹配快捷栏按键，药水和食品使用背包右键。" xml:space="preserve"><value>Refresh to choose a skill or item. Skills use their action bar keys. Potions and food are right-clicked in your bags.</value></data>
+  <data name="刷新后从下拉选择技能或物品。技能自动匹配快捷栏按键，药水、食品、卷轴和药剂使用背包右键。" xml:space="preserve"><value>Refresh to choose a skill or item. Skills use their action bar keys. Potions, food, scrolls and elixirs are right-clicked in your bags.</value></data>
   <data name="手动按键可用于游戏内宏，例如给宝宝施法。" xml:space="preserve"><value>Use a manual key for a game macro, such as casting on your pet.</value></data>
   <data name="状态规则在指定光环缺失时执行。光环 ID 与使用的技能或物品 ID 可不同。" xml:space="preserve"><value>Effect rules run when the selected aura is absent. Its ID can differ from the spell or item ID.</value></data>
   <data name="启用" xml:space="preserve"><value>Enabled</value></data>
@@ -3006,6 +3006,8 @@
   <data name="战斗后" xml:space="preserve"><value>After combat</value></data>
   <data name="全时" xml:space="preserve"><value>Always</value></data>
   <data name="使用方式" xml:space="preserve"><value>Method</value></data>
+  <data name="卷轴" xml:space="preserve"><value>Scroll</value></data>
+  <data name="药剂" xml:space="preserve"><value>Elixir</value></data>
   <data name="药水" xml:space="preserve"><value>Potion</value></data>
   <data name="食品" xml:space="preserve"><value>Food</value></data>
   <data name="低于 %" xml:space="preserve"><value>Below %</value></data>
@@ -3310,6 +3312,8 @@
     <value>Checking</value>
   </data>
   <data name="使用固定整备路线" xml:space="preserve"><value>Fixed service route</value></data>
+  <data name="包满炉石回程，落地后停止脚本" xml:space="preserve"><value>Stop after hearthing with full bags</value></data>
+  <data name="包满炉石已落地，脚本已停止" xml:space="preserve"><value>Full bags, stopped on arrival</value></data>
   <data name="使用炉石回程" xml:space="preserve"><value>Use Hearthstone</value></data>
   <data name="暴风城" xml:space="preserve"><value>Stormwind</value></data>
   <data name="商人 → 按需前往邮箱和拍卖师 → 飞行师（挂机返程）" xml:space="preserve"><value>Vendor → Mailbox and auctioneer if needed → Flight master (auto return)</value></data>

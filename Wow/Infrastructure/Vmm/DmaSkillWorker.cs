@@ -50,7 +50,7 @@ internal sealed class DmaSkillWorker(DeviceProbeGuard guard, string installRoot,
     Action<string>? reportActivity = null, WorkerLiveSettings? live = null,
     Func<AccountRunConfiguration, INavigationRadarStore>? updateNavigation = null, HuntBehavior? behavior = null,
     Action<WorkerBehavior?>? reportBehavior = null, Func<DateTimeOffset?>? restUntil = null,
-    Guid learningAccount = default)
+    Guid learningAccount = default, Action? stopAfterBagReturn = null)
 {
     internal Task RunAsync(AccountAutomationSettings automation, HardwareProfile hardware, Func<bool> authorized,
         IReadOnlyList<string> excludedNames, IReadOnlyList<string> priorities, CancellationToken token,
@@ -499,7 +499,8 @@ internal sealed class DmaSkillWorker(DeviceProbeGuard guard, string installRoot,
                                             onKillConfirmed();
                                         }, taxi: game, progressMonitor: stall.Progress,
                                         observeIdle: collector is null ? null :
-                                            (frame, ct) => collector.IdleAsync(frame, session.ReadCampNpcsAsync, ct), workflows: workflows, settingsPending: SettingsPending);
+                                            (frame, ct) => collector.IdleAsync(frame, session.ReadCampNpcsAsync, ct), workflows: workflows, settingsPending: SettingsPending)
+                                { StopAfterBagReturn = stopAfterBagReturn };
                                 if (combatStore is not null && learningOwner is { } owner &&
                                     CombatLearningStore.Profile(learningAccount, owner.Item1.Player, owner.Item2,
                                         owner.Item2==4 ? CombatProgress.BaselineVersion : CombatProgress.BuiltInVersion) is { } scope &&

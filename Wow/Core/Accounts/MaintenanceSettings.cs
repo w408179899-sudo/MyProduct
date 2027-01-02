@@ -14,6 +14,7 @@ internal sealed record MaintenanceSettings
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public string? FixedCity { get; init; }
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public bool StopAfterBagHearthstone { get; init; }
     public bool UseCityHearthstone { get; init; }
     internal const int MaxCityBuffMinutes = 9999;
     public bool CityBuffEnabled { get; init; }

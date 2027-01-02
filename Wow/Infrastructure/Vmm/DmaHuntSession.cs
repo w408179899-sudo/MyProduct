@@ -206,9 +206,6 @@ internal sealed partial class DmaHuntSession(WowSkillSnapshotProvider snapshots,
     public Task<bool> TryStatusSkillAsync(StatusSkillFrame expected, StatusSkill skill, StatusSkillAction action, CancellationToken token) =>
         snapshots.TryStatusSkillAsync(expected, skill, action, token);
 
-    public Task<bool> TryCarePostureAsync(HuntCareSnapshot expected, CareRestSettings rest, bool sit, CancellationToken token) =>
-        snapshots.TryCarePostureAsync(expected, rest, sit, token);
-
     public Task<bool> TryCareActionAsync(HuntCareSnapshot expected, CareRule rule, CancellationToken token) =>
         rule.Action.UsesBagItem ? TryUseCareBagItemAsync(expected, rule, token) : snapshots.TryCareActionAsync(expected, rule, token);
 

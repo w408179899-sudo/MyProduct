@@ -586,21 +586,21 @@ internal static class Program
             var recoveryRequested = 0;
             var worldRestarts = 0;
             var requestedWorldRestart = 0;
-            using var deathStop = new CancellationTokenSource();
+            using var workerStop = new CancellationTokenSource();
             Core.Hunting.HuntDeathCounter deaths = null!;
             var workflows = new WorkerWorkflowStore(folder);
 
             void Begin(bool recovery, bool scheduled)
             {
                 workflows.Begin(recovery, scheduled);
-                deaths = WorkerDeathGuard.Create(folder, workerId, logger, deathStop.Cancel);
+                deaths = WorkerDeathGuard.Create(folder, workerId, logger, workerStop.Cancel);
             }
 
             return WorkerProcessHost.RunAsync(file, async (id, token) =>
             {
-                if (deaths.Stopped)
+                if (deaths.Stopped || WorkerWorkflowStore.BagReturnStopped(folder))
                 {
-                    deathStop.Cancel();
+                    workerStop.Cancel();
                     return;
                 }
                 if (!Authorized())
@@ -645,6 +645,11 @@ internal static class Program
                         readCache.Read, paths.CampNpcs, workflows, worldRestarts,
                         attempt => Volatile.Write(ref requestedWorldRestart, attempt), readRhythm: rhythm.Read, scheduledAction: rhythm.ScheduledAction,
                         restUntil: rhythm.RestUntil, learningAccount: id,
+                        stopAfterBagReturn: () =>
+                        {
+                            try { workflows.MarkBagReturnStopped(); }
+                            finally { workerStop.Cancel(); }
+                        },
                         reportActivity: activity.Report, reportBehavior: activity.ReportBehavior, live: live, updateNavigation: run =>
                         {
                             automation = run.Automation;
@@ -675,7 +680,7 @@ internal static class Program
                 }
                 await Task.Delay(100, token);
             }, logger,
-                TimeSpan.FromSeconds(2), token: deathStop.Token, expectedProduct: product.PackageId, expectedPipe: expectedPipe,
+                TimeSpan.FromSeconds(2), token: workerStop.Token, expectedProduct: product.PackageId, expectedPipe: expectedPipe,
                 readSnapshot: (method, cancellation) => Authorized() ? snapshotAccess.ReadAsync(method, cancellation) :
                     throw new InvalidOperationException(UiText.Get("主界面的授权会话已结束。")),
                 readActivity: () => activity.Current,

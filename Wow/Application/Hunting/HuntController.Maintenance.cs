@@ -189,7 +189,7 @@ internal sealed partial class HuntController
                 }
             }
             var resume = MaintenanceResume(frame);
-            var canReturnForBags = serviceBags && (!allAuction || localAuction);
+            var canReturnForBags = serviceBags && (!allAuction || localAuction || effective.StopAfterBagHearthstone);
             if (pending is null && await TryStartHearthstoneAsync(frame, lowDurability, canReturnForBags, resume, token).ConfigureAwait(false)) return true;
             var auction = effective.AuctionNpc;
             var autoSell = !allAuction && serviceBags && cleanup is null;

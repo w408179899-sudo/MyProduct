@@ -1288,14 +1288,6 @@ internal static partial class HuntTests
             CareReads++;
             return Task.FromResult(Care);
         }
-        public Task<bool> TryCarePostureAsync(HuntCareSnapshot expected, CareRestSettings rest, bool sit, CancellationToken token)
-        {
-            CarePosture.Add(sit);
-            return Task.FromResult(true);
-        }
-
-        internal readonly List<bool> CarePosture = [];
-
         public Task<bool> TryCareActionAsync(HuntCareSnapshot expected, CareRule rule, CancellationToken token)
         {
             CareActions.Add(rule);

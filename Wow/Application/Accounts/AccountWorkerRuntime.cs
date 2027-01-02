@@ -3,6 +3,7 @@ using Wow.Application.Licensing;
 using Wow.Core.Accounts;
 using Wow.Core.Diagnostics;
 using Wow.Core.Localization;
+using Wow.Infrastructure.Config;
 using Wow.Infrastructure.Vmm;
 using Wow.Infrastructure.WorkerProcesses;
 
@@ -59,6 +60,11 @@ internal sealed class AccountWorkerRuntime(WorkerProcessManager workers, License
             {
                 state.Disarm(generation);
                 state.Previous = null;
+                if (WorkerWorkflowStore.BagReturnStopped(workers.WorkerFolder(accountId)))
+                {
+                    _statuses[accountId] = new("包满炉石已落地，脚本已停止") { BagReturnStopped = true };
+                    return;
+                }
                 if (ReadDeathStop(accountId) is { } rule)
                 {
                     _statuses[accountId] = new(UiText.Format("{0}分钟内死亡{1}次，已停止", rule.Minutes, rule.Count));

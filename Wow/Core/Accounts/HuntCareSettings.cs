@@ -1,16 +1,15 @@
-using System.Text.Json.Serialization;
-
 namespace Wow.Core.Accounts;
 
 internal enum CareSubject { PlayerHealth, PlayerMana, PetHealth, PetMana, PlayerAura, PetAura }
 internal enum CareTiming { InCombat, AfterCombat, Always }
-internal enum CareMethod { Skill, Potion, Food }
+internal enum CareMethod { Skill, Potion, Food, Scroll, Elixir }
 
 internal sealed record CareAction(CareMethod Method, uint ActionId = 0, string Key = "")
 {
     internal bool IsConfigured => ActionId != 0 || Key.Length != 0;
     internal bool IsMendPetSkill => Method == CareMethod.Skill && ActionId == CareRule.MendPetSpellId;
-    internal bool UsesBagItem => Method is CareMethod.Potion or CareMethod.Food && ActionId != 0 && Key.Length == 0;
+    internal bool UsesBagItem => ActionId != 0 && Key.Length == 0 &&
+        Method is CareMethod.Potion or CareMethod.Food or CareMethod.Scroll or CareMethod.Elixir;
     internal CareAction Normalize() => this with { Key = NormalizeKey(Key) };
 
     internal static string NormalizeKey(string? key) => string.Join("+",
@@ -40,12 +39,9 @@ internal sealed record CareRule(CareSubject Subject, CareTiming Timing, CareActi
 
 internal sealed record CareRestSettings
 {
-    internal const string DefaultToggleKey = "X";
-
     public bool Enabled { get; init; }
-    [JsonPropertyName("sitKey")]
-    public string ToggleKey { get; init; } = DefaultToggleKey;
-    // Accept the retired field in existing account and cloud settings.
+    // Accept retired keys from existing account and cloud settings.
+    public string? SitKey { init { } }
     public string? StandKey { init { } }
     public int BelowHealth { get; init; } = 60;
     public int BelowMana { get; init; } = 40;
@@ -53,11 +49,10 @@ internal sealed record CareRestSettings
     public int ResumeHealth { get; init; } = 90;
     public int ResumeMana { get; init; } = 85;
     public int ResumePetHealth { get; init; } = 90;
-    internal bool IsConfigured => Enabled && ToggleKey.Length != 0;
+    internal bool IsConfigured => Enabled;
 
     internal CareRestSettings Normalize() => this with
     {
-        ToggleKey = CareAction.NormalizeKey(ToggleKey) is { Length: > 0 } key ? key : DefaultToggleKey,
         BelowHealth = Math.Clamp(BelowHealth, 0, 99),
         BelowMana = Math.Clamp(BelowMana, 0, 99),
         BelowPetHealth = Math.Clamp(BelowPetHealth, 0, 99),

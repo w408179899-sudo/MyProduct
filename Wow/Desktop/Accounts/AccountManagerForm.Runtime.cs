@@ -16,6 +16,8 @@ internal sealed partial class AccountManagerForm
     private readonly MainWindowOperations _operations = new();
     private readonly SemaphoreSlim _configurationGate = new(1);
     private readonly HashSet<Guid> _workerToggles = [];
+    private readonly System.Windows.Forms.Timer _bagAlert = new() { Interval = 600 };
+    private bool _showBagAlert = true;
     private readonly System.Windows.Forms.Timer _poll = new() { Interval = 2000 };
     private readonly System.Windows.Forms.Timer _schedulePoll = new() { Interval = 2000 };
     private NotifyIcon? _tray;
@@ -30,6 +32,22 @@ internal sealed partial class AccountManagerForm
     private void BindRuntimeEvents()
     {
         _workspace.License.StateChanged += LicenseChanged;
+        _bagAlert.Tick += (_, _) =>
+        {
+            var any = false;
+            _showBagAlert = !_showBagAlert;
+            foreach (DataGridViewRow row in _grid.Rows)
+                if (row.Tag is AccountProfile account && _workspace.Runtime.Get(account.Id).BagReturnStopped)
+                {
+                    any = true;
+                    PaintBagAlert(row, _showBagAlert);
+                }
+            if (!any)
+            {
+                _bagAlert.Stop();
+                _showBagAlert = true;
+            }
+        };
         _poll.Tick += async (_, _) => await RefreshWorkersAsync();
         _schedulePoll.Tick += async (_, _) => await TickSchedulesAsync();
         Shown += async (_, _) =>
@@ -63,6 +81,7 @@ internal sealed partial class AccountManagerForm
         foreach (var monitor in _combatWindows.Values.ToArray()) monitor.Dispose();
         foreach (var form in _settingsWindows.Values.ToArray()) form.Dispose();
         _workspace.License.StateChanged -= LicenseChanged;
+        _bagAlert.Dispose();
         _poll.Dispose();
         _schedulePoll.Dispose();
         if (_tray is not null)
@@ -144,9 +163,18 @@ internal sealed partial class AccountManagerForm
                 UpdateWorkerRow(row, account);
     }
 
+    private static void PaintBagAlert(DataGridViewRow row, bool show)
+    {
+        var color = show ? Color.FromArgb(115, 235, 150) : Color.Empty;
+        row.DefaultCellStyle.BackColor = color;
+        row.DefaultCellStyle.SelectionBackColor = color;
+    }
+
     private void UpdateWorkerRow(DataGridViewRow row, AccountProfile account)
     {
         var worker = _workspace.Runtime.Get(account.Id);
+        PaintBagAlert(row, worker.BagReturnStopped && _showBagAlert);
+        if (worker.BagReturnStopped) _bagAlert.Start();
         if (_settingsWindows.TryGetValue(account.Id, out var settings) && !settings.IsDisposed)
             settings.UpdateSettingsReceipt(worker);
         var character = worker.Active ? worker.Character : null;
@@ -156,7 +184,7 @@ internal sealed partial class AccountManagerForm
         var level = character?.Level?.ToString(CultureInfo.InvariantCulture) ?? "—";
         var name = character?.Name ?? account.CharacterName;
         SetValue("role", $"{level} | {CharacterClassName(character?.ClassId)} | {(string.IsNullOrWhiteSpace(name) ? "—" : name)}");
-        var pendingSchedule = !worker.Active && _workspace.Schedules.HasPendingWork(account.Id);
+        var pendingSchedule = !worker.BagReturnStopped && !worker.Active && _workspace.Schedules.HasPendingWork(account.Id);
         var state = pendingSchedule ? UiText.Get("定时任务执行中或等待重试") : FormatActivity(worker, DateTimeOffset.UtcNow);
         SetValue("state", state);
         if (_radarWindows.TryGetValue(account.Id, out var radar)) radar.UpdateAccountState(state);

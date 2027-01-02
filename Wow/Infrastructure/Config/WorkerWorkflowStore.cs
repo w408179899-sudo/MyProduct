@@ -38,11 +38,18 @@ internal sealed class WorkerWorkflowStore(string folder) : IWorkflowStore
         _inheritedTrades.Remove(key);
     }
 
+    private const string BagStopKey = "bag-hearthstone-stop";
+    internal static bool BagReturnStopped(string folder) =>
+        File.Exists(Path.Combine(folder, $"workflow-{BagStopKey}.json"));
+
+    internal void MarkBagReturnStopped() => Save(BagStopKey, new { Stopped = true });
+
     internal void Begin(bool recovery, bool scheduled = false)
     {
         _inheritedTrades.Clear();
         if (!recovery) Clear("hunt");
         if (recovery || scheduled) return;
+        Clear(BagStopKey);
         Clear("death");
         foreach (var file in Directory.EnumerateFiles(folder, "workflow-trade-*.json"))
             _inheritedTrades.Add(Path.GetFileNameWithoutExtension(file)["workflow-".Length..]);
