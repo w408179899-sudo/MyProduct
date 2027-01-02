@@ -3075,7 +3075,7 @@
   <data name="角色仍在飞行中。" xml:space="preserve"><value>The character is still in flight.</value></data>
   <data name="背包处理名单" xml:space="preserve"><value>Bag item lists</value></data>
   <data name="品质处理" xml:space="preserve"><value>Item quality</value></data>
-  <data name="4级起自动丢弃灰色物品（单价铜币数 ≤ 角色等级）" xml:space="preserve"><value>Auto-discard poor items from level 4 (unit price in copper ≤ level)</value></data>
+  <data name="4级起自动丢弃灰色物品（单价铜币数 ≤ 角色等级）" xml:space="preserve"><value>Auto-discard grays at level 4+ (copper each ≤ level)</value></data>
   <data name="每" xml:space="preserve"><value>Every</value></data>
   <data name="分钟回主城飞行师，等两个 Buff 到齐再挂机（需固定整备路线）" xml:space="preserve"><value>min, wait at the city flight master for both buffs (fixed route)</value></data>
   <data name="前往主城飞行师" xml:space="preserve"><value>Going to the city flight master</value></data>
